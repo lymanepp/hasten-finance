@@ -5,6 +5,7 @@ find_package(Qt6 6.12 REQUIRED COMPONENTS Widgets Sql)
 
 qt_add_executable(register_prototype WIN32
     main.cpp
+    dateedit.cpp dateedit.h
     registerdelegate.cpp registerdelegate.h
     registermodel.cpp registermodel.h
     registerview.cpp registerview.h

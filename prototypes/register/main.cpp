@@ -2,6 +2,7 @@
 // Register prototype for check 4. Opens a made-up 7,600-transaction account.
 // With --smoke-test it checks the balances and an edit, prints timings, and exits.
 // --light and --dark override the system color scheme.
+#include "dateedit.h"
 #include "registermodel.h"
 #include "registerwindow.h"
 #include "sampledata.h"
@@ -9,6 +10,7 @@
 
 #include <QApplication>
 #include <QElapsedTimer>
+#include <QKeyEvent>
 #include <QSqlDatabase>
 #include <QSqlQuery>
 #include <QTimer>
@@ -66,6 +68,30 @@ void runChecks(RegisterModel& model, const QSqlDatabase& db)
            "three decimal places refused");
 }
 
+void press(QWidget& widget, Qt::Key key, const QString& text)
+{
+    QKeyEvent event(QEvent::KeyPress, key, Qt::NoModifier, text);
+    QCoreApplication::sendEvent(&widget, &event);
+}
+
+void runDateChecks()
+{
+    DateEdit edit;
+    edit.setDate(QDate(2024, 3, 15));
+    press(edit, Qt::Key_M, u"m"_s);
+    expect(edit.date() == QDate(2024, 3, 1), "date key m: first of the month");
+    press(edit, Qt::Key_M, u"m"_s);
+    expect(edit.date() == QDate(2024, 2, 1), "date key m again: month before");
+    press(edit, Qt::Key_Minus, u"-"_s);
+    expect(edit.date() == QDate(2024, 1, 31), "date key -: previous day");
+    press(edit, Qt::Key_BracketRight, u"]"_s);
+    expect(edit.date() == QDate(2024, 2, 29), "date key ]: next month, clamped");
+    press(edit, Qt::Key_X, u"x"_s);
+    expect(edit.date() == QDate(2024, 2, 29), "other letters ignored");
+    edit.setText(u"5"_s);
+    expect(edit.date() == QDate(2024, 2, 5), "typed day uses the month being edited");
+}
+
 } // namespace
 
 int main(int argc, char* argv[])
@@ -119,6 +145,7 @@ int main(int argc, char* argv[])
         std::printf("Generate data: %.1f ms\nLoad register with balances: %.1f ms (budget 100)\n",
                     generateMs, loadMs);
         runChecks(model, db);
+        runDateChecks();
         std::printf("Final balance: %s\n", qPrintable(RegisterModel::formatCents(lastBalance(model))));
         QTimer::singleShot(0, &application, &QCoreApplication::quit);
         QApplication::exec();

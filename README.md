@@ -86,7 +86,8 @@ Outside the container, add `-DENABLE_SANITIZERS=ON` on Linux to run the tests wi
 | Key | Action |
 | --- | --- |
 | Type, Enter or F2 | Edit the current cell. Enter saves and moves down; Tab moves across |
-| + and - | Change a date by one day while editing it |
+| In a date | + and - change it by a day; T today; M and H the first and last day of the month; Y and R the first and last day of the year; [ and ] a month back or forward; { and } a year. Pressing M, H, Y or R again keeps going. F4 opens a calendar |
+| Typing a date | "5" is the 5th of the month being edited, "12/5" is December 5 of its year, and two-digit years work |
 | Ctrl+N | New transaction |
 | Ctrl+S, or Enter on "Split" | Edit the split lines |
 | Space on Clr, or Ctrl+K | Mark cleared |

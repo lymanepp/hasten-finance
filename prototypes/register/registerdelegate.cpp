@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "registerdelegate.h"
 
+#include "dateedit.h"
 #include "registermodel.h"
 #include "theme.h"
 
 #include <QCompleter>
-#include <QDateEdit>
-#include <QKeyEvent>
 #include <QLineEdit>
 #include <QPainter>
 
@@ -62,9 +61,7 @@ QWidget* RegisterDelegate::createEditor(QWidget* parent, const QStyleOptionViewI
 {
     switch (index.column()) {
     case RegisterModel::Date: {
-        auto* edit = new QDateEdit(parent);
-        edit->setDisplayFormat(RegisterModel::dateFormat());
-        edit->setCalendarPopup(true);
+        auto* edit = new DateEdit(parent);
         edit->setFrame(false);
         return edit;
     }
@@ -95,7 +92,7 @@ QWidget* RegisterDelegate::createEditor(QWidget* parent, const QStyleOptionViewI
 void RegisterDelegate::setEditorData(QWidget* editor, const QModelIndex& index) const
 {
     const QVariant value = index.data(Qt::EditRole);
-    if (auto* dateEdit = qobject_cast<QDateEdit*>(editor))
+    if (auto* dateEdit = qobject_cast<DateEdit*>(editor))
         dateEdit->setDate(value.toDate());
     else if (auto* lineEdit = qobject_cast<QLineEdit*>(editor))
         lineEdit->setText(value.toString());
@@ -104,8 +101,10 @@ void RegisterDelegate::setEditorData(QWidget* editor, const QModelIndex& index) 
 void RegisterDelegate::setModelData(QWidget* editor, QAbstractItemModel* model,
                                     const QModelIndex& index) const
 {
-    if (auto* dateEdit = qobject_cast<QDateEdit*>(editor))
-        model->setData(index, dateEdit->date());
+    if (auto* dateEdit = qobject_cast<DateEdit*>(editor)) {
+        if (dateEdit->date().isValid()) // Text that isn't a date leaves the date alone.
+            model->setData(index, dateEdit->date());
+    }
     else if (auto* lineEdit = qobject_cast<QLineEdit*>(editor))
         model->setData(index, lineEdit->text());
 }
@@ -114,19 +113,4 @@ void RegisterDelegate::updateEditorGeometry(QWidget* editor, const QStyleOptionV
                                             const QModelIndex&) const
 {
     editor->setGeometry(option.rect.adjusted(2, 2, -2, -2));
-}
-
-bool RegisterDelegate::eventFilter(QObject* object, QEvent* event)
-{
-    // + and - move a date one day, as in most finance programs.
-    if (event->type() == QEvent::KeyPress) {
-        if (auto* dateEdit = qobject_cast<QDateEdit*>(object)) {
-            const int key = static_cast<QKeyEvent*>(event)->key();
-            if (key == Qt::Key_Plus || key == Qt::Key_Equal || key == Qt::Key_Minus) {
-                dateEdit->setDate(dateEdit->date().addDays(key == Qt::Key_Minus ? -1 : 1));
-                return true;
-            }
-        }
-    }
-    return QStyledItemDelegate::eventFilter(object, event);
 }
