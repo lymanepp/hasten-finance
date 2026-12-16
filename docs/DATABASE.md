@@ -40,7 +40,7 @@ erDiagram
 | `invest` | For investment transactions: action, security, quantity, price, commission, split ratio | Action from the list; quantity and security present when the action needs them (see below) |
 | `security` | Name, symbol, kind, goal, cash-equivalent flag | Symbol unique when present |
 | `price` | Security, date, price | One price per security per day |
-| `reconciliation` | Account, statement date, statement ending balance | Ending balance equals the sum of the account's reconciled lines up to that date |
+| `reconciliation` | Account, statement date, statement ending balance | Checking that the ending balance still adds up is decided in phase 4, with the rule for transactions dated after the statement |
 | `memorized_payee` | Payee, its usual split lines and amount, for autofill | Payee unique |
 | `import_file`, `source_line` | Each import: file name, SHA-256 and time; each record's original text and line number. Permanent (see below) | Same file can't be imported twice by accident |
 | `review` | The importer's exception list: kind, transaction, detail, resolved flag | |
@@ -78,6 +78,18 @@ SQLite can check one row at a time (constraints and triggers), but it can't chec
 3. **One write path.** All changes go through the core library's write function. It runs the change inside a transaction, checks `violations` for the rows it touched, and rolls everything back if anything is listed. The validator and the daily health check read the same view.
 
 This means a bug in the interface can't save a bad transaction. A different program writing to the file directly (such as an SQLite browser) could; the daily check would then report it. The alternative is to route every write through `INSTEAD OF` triggers on views that take a whole change as JSON, so even outside programs are refused. That is stricter, but it is much more SQL and is harder to change. **Approved:** the view plus the single write path. Phase 1 proves it by trying to save unbalanced, orphaned and half-finished changes in tests.
+
+## Schema files and upgrades
+
+The schema lives in plain SQL files, not in C++:
+
+- `src/core/sql/migrations/0001-initial.sql`, `0002-….sql` and so on. A new file runs every migration from the first; an older file runs the ones it is missing, after a backup is saved beside it. `PRAGMA user_version` records how many have run. A released migration never changes.
+- `src/core/sql/connection.sql`: temporary triggers that every connection sets up for the write path. Not part of the saved file.
+- `src/core/sql/schema.sql`: the resulting schema, for reading and review. It is generated, and a test fails when it no longer matches the migrations.
+
+The build turns the SQL files into data inside the program (`cmake/embed_sql.cmake`), and checks that migrations are numbered from 0001 with none missing.
+
+**To change the schema:** add the next numbered migration file, run `tools/dev/run build/debug/tests/schema_test src/core/sql/schema.sql --update`, and commit both. The diff of `schema.sql` shows exactly what changed.
 
 ## The eight decisions from the plan
 

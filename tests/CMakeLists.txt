@@ -14,3 +14,7 @@ add_test(NAME dates COMMAND date_test)
 add_executable(ledger_test ledger_test.cpp)
 target_link_libraries(ledger_test PRIVATE core project_options)
 add_test(NAME ledger COMMAND ledger_test)
+
+add_executable(schema_test schema_test.cpp)
+target_link_libraries(schema_test PRIVATE core project_options)
+add_test(NAME schema COMMAND schema_test ${PROJECT_SOURCE_DIR}/src/core/sql/schema.sql)
