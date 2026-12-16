@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Build, test and run Hasten natively on Windows with MSVC, started from WSL.
+#
+#   tools/dev/run-windows build     [release|debug]             configure and build (default: release)
+#   tools/dev/run-windows test      [release|debug]             build, then run the tests
+#   tools/dev/run-windows app       [release|debug] [options]   build, then open the app on Windows
+#   tools/dev/run-windows prototype [release|debug] [options]   build, then open the register prototype
+#   tools/dev/run-windows deploy    [release|debug]             build, then make a folder that runs
+#                                                               anywhere, in %LOCALAPPDATA%\hasten-dev\deploy
+#
+# Needs Build Tools for Visual Studio and Qt 6.12 for MSVC 2022 under C:\Qt
+# (see README). The source is copied to %LOCALAPPDATA%\hasten-dev\src first,
+# because MSVC is slow and unreliable on \\wsl$ paths. Builds go to
+# %LOCALAPPDATA%\hasten-dev\build\<kind>.
+set -euo pipefail
+
+repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+ps=/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe
+if [[ ! -x "$ps" ]]; then
+    echo "Windows PowerShell wasn't found. This script runs only under WSL." >&2
+    exit 1
+fi
+
+command="${1:-}"
+case "$command" in
+    build|test|app|prototype|deploy) shift ;;
+    *) sed -n '2,15p' "$0"; exit 2 ;;
+esac
+kind=release
+if [[ "${1:-}" =~ ^(release|debug)$ ]]; then
+    kind="$1"
+    shift
+fi
+
+work_win="$("$ps" -NoProfile -Command '[Environment]::GetFolderPath("LocalApplicationData")' | tr -d '\r')\\hasten-dev"
+work="$(wslpath -u "$work_win")"
+mkdir -p "$work/src"
+rsync -a --delete --exclude /.git/ --exclude '/[Bb]uild/' --exclude '/[Bb]uild-*/' "$repo/" "$work/src/"
+
+exec "$ps" -NoProfile -ExecutionPolicy Bypass -File "$work_win\\src\\tools\\dev\\windows.ps1" \
+    -Command "$command" -Kind "$kind" -Work "$work_win" "$@"
