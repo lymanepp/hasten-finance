@@ -2,7 +2,7 @@
 # Builds, tests and runs Hasten with MSVC. Started by tools/dev/run-windows
 # from WSL, but it also works on its own from PowerShell.
 param(
-    [Parameter(Mandatory)][ValidateSet('build', 'test', 'app', 'prototype')][string]$Command,
+    [Parameter(Mandatory)][ValidateSet('build', 'test', 'app', 'prototype', 'deploy')][string]$Command,
     [ValidateSet('release', 'debug')][string]$Kind = 'release',
     [Parameter(Mandatory)][string]$Work,
     [Parameter(ValueFromRemainingArguments)][string[]]$AppArgs = @()
@@ -44,4 +44,24 @@ switch ($Command) {
     'test' { Invoke-Checked ctest @('--test-dir', $build, '--output-on-failure') }
     'app' { & (Join-Path $build 'src\app\hasten.exe') @AppArgs }
     'prototype' { & (Join-Path $build 'prototypes\register\register_prototype.exe') @AppArgs }
+    'deploy' {
+        # A folder that runs anywhere: the programs plus the Qt and MSVC
+        # runtime files they need, so they open with a double-click.
+        $deploy = Join-Path $Work "deploy\$Kind"
+        if (Test-Path $deploy) { Remove-Item $deploy -Recurse -Force }
+        New-Item -ItemType Directory $deploy | Out-Null
+        foreach ($exe in @('src\app\hasten.exe', 'prototypes\register\register_prototype.exe')) {
+            $path = Join-Path $build $exe
+            if (-not (Test-Path $path)) { continue }
+            Copy-Item $path $deploy
+            Invoke-Checked (Join-Path $qt 'bin\windeployqt.exe') @('--no-compiler-runtime', '--no-translations',
+                '--no-opengl-sw', '--no-system-d3d-compiler', '--verbose', '0', (Join-Path $deploy (Split-Path $path -Leaf)))
+        }
+        # The MSVC runtime DLLs go beside the programs, so nothing needs installing.
+        $crt = Get-ChildItem (Join-Path $env:VCToolsRedistDir 'x64') -Directory -Filter 'Microsoft.VC*.CRT' |
+            Select-Object -First 1
+        if (-not $crt) { throw 'The MSVC runtime files were not found.' }
+        Copy-Item (Join-Path $crt.FullName '*.dll') $deploy
+        Write-Host "Deployed to $deploy"
+    }
 }

@@ -73,7 +73,10 @@ The aqtinstall commit is pinned because its newest release, 3.3.0, can't find Qt
 tools/dev/run-windows test              # build and run the tests on Windows
 tools/dev/run-windows prototype         # build and open the register prototype on Windows
 tools/dev/run-windows app debug         # a debug build of the app
+tools/dev/run-windows deploy            # a folder with the programs and the Qt and MSVC files they need
 ```
+
+The `deploy` folder, `%LOCALAPPDATA%\hasten-dev\deploy\release`, runs with a double-click and can be copied to another Windows computer. Programs in the build folder need Qt's `bin` folder on the path.
 
 It copies the source to `%LOCALAPPDATA%\hasten-dev\src` and builds in `%LOCALAPPDATA%\hasten-dev\build`, because MSVC is slow and unreliable on `\\wsl$` paths.
 

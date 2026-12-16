@@ -5,6 +5,8 @@
 #   tools/dev/run-windows test      [release|debug]             build, then run the tests
 #   tools/dev/run-windows app       [release|debug] [options]   build, then open the app on Windows
 #   tools/dev/run-windows prototype [release|debug] [options]   build, then open the register prototype
+#   tools/dev/run-windows deploy    [release|debug]             build, then make a folder that runs
+#                                                               anywhere, in %LOCALAPPDATA%\hasten-dev\deploy
 #
 # Needs Build Tools for Visual Studio and Qt 6.12 for MSVC 2022 under C:\Qt
 # (see README). The source is copied to %LOCALAPPDATA%\hasten-dev\src first,
@@ -21,8 +23,8 @@ fi
 
 command="${1:-}"
 case "$command" in
-    build|test|app|prototype) shift ;;
-    *) sed -n '2,13p' "$0"; exit 2 ;;
+    build|test|app|prototype|deploy) shift ;;
+    *) sed -n '2,15p' "$0"; exit 2 ;;
 esac
 kind=release
 if [[ "${1:-}" =~ ^(release|debug)$ ]]; then
