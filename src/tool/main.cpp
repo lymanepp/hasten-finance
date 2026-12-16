@@ -9,9 +9,11 @@
 //   hasten-tool import <file.qif> <new.hasten>
 //       Imports a QIF file into a new database and prints counts only.
 //
-//   hasten-tool validate <file.qif> <file.hasten> [--balances <report.csv>] [--details]
+//   hasten-tool validate <file.qif> <file.hasten> [--balances <report.csv>]
+//                        [--portfolio <report.txt>] [--details]
 //       Checks an import: every record is accounted for, the database's
-//       rules hold, and balances equal Quicken's Account Balances report.
+//       rules hold, balances equal Quicken's Account Balances report, and
+//       shares and cash equal its Portfolio Value report (tab-separated).
 //       Prints counts only; --details also lists each failure, which names
 //       accounts and amounts. Exits 1 if any check fails.
 #include "core/database.h"
@@ -159,7 +161,7 @@ int importCommand(const std::string& qifPath, const std::string& dbPath)
 }
 
 int validateCommand(const std::string& qifPath, const std::string& dbPath, const std::string& balancesPath,
-                    bool details)
+                    const std::string& portfolioPath, bool details)
 {
     if (!std::filesystem::exists(dbPath)) {
         std::cerr << "Error: " << dbPath << " doesn't exist\n";
@@ -172,6 +174,8 @@ int validateCommand(const std::string& qifPath, const std::string& dbPath, const
     std::vector<validate::Check> checks{validate::everyRecord(db, file), validate::rulesHold(ledger)};
     if (!balancesPath.empty())
         checks.push_back(validate::balancesMatch(db, validate::readBalanceReport(readBytes(balancesPath))));
+    if (!portfolioPath.empty())
+        checks.push_back(validate::holdingsMatch(db, validate::readPortfolioReport(readBytes(portfolioPath))));
 
     bool passed = true;
     for (std::size_t i = 0; i < checks.size(); ++i) {
@@ -184,11 +188,14 @@ int validateCommand(const std::string& qifPath, const std::string& dbPath, const
             for (const std::string& line : check.details)
                 std::printf("     - %s\n", line.c_str());
         } else if (!check.details.empty()) {
-            std::printf("     (%zu failures; --details lists them)\n", check.details.size());
+            std::printf("     (%zu %s; --details lists them)\n", check.details.size(),
+                        check.passed ? "notes" : "failures");
         }
     }
     if (balancesPath.empty())
         std::printf("Balances not checked: give --balances <Account Balances report.csv>\n");
+    if (portfolioPath.empty())
+        std::printf("Shares not checked: give --portfolio <Portfolio Value report.txt>\n");
     return passed ? 0 : 1;
 }
 
@@ -196,7 +203,8 @@ int usage()
 {
     std::cerr << "Usage: hasten-tool qif-stats <file.qif> [--problems]\n"
                  "       hasten-tool import <file.qif> <new.hasten>\n"
-                 "       hasten-tool validate <file.qif> <file.hasten> [--balances <report.csv>] [--details]\n";
+                 "       hasten-tool validate <file.qif> <file.hasten> [--balances <report.csv>]\n"
+                 "                            [--portfolio <report.txt>] [--details]\n";
     return 2;
 }
 
@@ -211,18 +219,20 @@ int main(int argc, char* argv[])
         if (command == "import" && argc == 4)
             return importCommand(argv[2], argv[3]);
         if (command == "validate" && argc >= 4) {
-            std::string balances;
+            std::string balances, portfolio;
             bool details = false;
             for (int i = 4; i < argc; ++i) {
                 const std::string option = argv[i];
                 if (option == "--balances" && i + 1 < argc)
                     balances = argv[++i];
+                else if (option == "--portfolio" && i + 1 < argc)
+                    portfolio = argv[++i];
                 else if (option == "--details")
                     details = true;
                 else
                     return usage();
             }
-            return validateCommand(argv[2], argv[3], balances, details);
+            return validateCommand(argv[2], argv[3], balances, portfolio, details);
         }
         return usage();
     } catch (const std::exception& error) {

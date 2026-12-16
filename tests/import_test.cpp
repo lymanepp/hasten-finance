@@ -88,6 +88,21 @@ const char* kReport = "Account Balances - As of 12/16/2026,,\n,,\n,Account,\"12/
                       ",Credit Card Accounts,\n,Card,420.00\n"
                       ",Investment Accounts,\n,Brokerage,\"1,138.50\"\n,401k,521.00\n,OVERALL TOTAL,\"4,454.50\"\n";
 
+// Tab-separated, as Quicken saves it. The sweep fund (below zero) and the
+// option (no shares) aren't shown; cash is 1,000 - 815 + 3 + 100.
+const char* kPortfolio =
+    "Portfolio Value - As of 12/16/2026\r\n\r\n"
+    "\tSecurity\tSymbol\tShares\tQuote/Price\test\tCost\xA0" "Basis\tGain/Loss\tBalance\t\r\n"
+    "\tBrokerage\t\t\t\t\t\t\t\t\r\n"
+    "\tIndex Fund\tIDX\t81.0000\t10.5000\t*\t815.00\t35.50\t850.50\t\r\n"
+    "\t-Cash-\t\t\t\t\t288.00\t0.00\t288.00\t\r\n"
+    "\tTOTAL Brokerage\t\t\t\t\t1,103.00*\t*\t1,138.50\t\r\n"
+    "\t401k\t\t\t\t\t\t\t\t\r\n"
+    "\tIndex Fund\tIDX\t2.0000\t10.5000\t*\t0.00\t21.00\t21.00\t\r\n"
+    "\t-Cash-\t\t\t\t\t500.00\t0.00\t500.00\t\r\n"
+    "\tTOTAL 401k\t\t\t\t\t500.00\t21.00\t521.00\t\r\n"
+    "\t*Placeholder Entries for missing data are used in these calculations. Show me.\t\t\t\t\t\t\t\t\r\n";
+
 void testSha256()
 {
     check(core::sha256Hex("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "sha256 empty");
@@ -162,6 +177,20 @@ void testImport()
     wrong.replace(wrong.find("420.00"), 6, "421.00");
     const auto off = validate::balancesMatch(db, validate::readBalanceReport(wrong));
     check(!off.passed && off.details.size() == 1 && off.details[0].starts_with("Card:"), "a wrong balance is caught");
+    // The Portfolio Value report: shares and cash per account.
+    const auto portfolio = validate::readPortfolioReport(kPortfolio);
+    check(portfolio.asOf == 2026y / December / 16 && portfolio.accounts.size() == 2
+              && portfolio.accounts[0].holdings.size() == 1 && portfolio.accounts[0].holdings[0].shares == 81000000
+              && portfolio.accounts[0].cashCents == 28800,
+          "Portfolio Value report read");
+    const auto holdings = validate::holdingsMatch(db, portfolio);
+    check(holdings.passed, "shares and cash match the Portfolio Value report");
+    for (const std::string& detail : holdings.details)
+        std::cerr << "  " << detail << '\n';
+    std::string fewer = kPortfolio;
+    fewer.replace(fewer.find("81.0000"), 7, "80.0000");
+    check(!validate::holdingsMatch(db, validate::readPortfolioReport(fewer)).passed, "a wrong share count is caught");
+
     db.exec("DELETE FROM price WHERE security_id = 1");
     check(!validate::everyRecord(db, file).passed, "a missing price is caught");
 

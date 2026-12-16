@@ -33,6 +33,57 @@ std::string money(int64_t cents) { return Money::fromCents(cents).toString(); }
 
 } // namespace
 
+namespace {
+
+Date reportDate(const std::string& title, const char* report)
+{
+    const std::regex asOf(R"(As of (\d{1,2})/(\d{1,2})/(\d{4}))");
+    std::smatch match;
+    if (!std::regex_search(title, match, asOf))
+        throw std::runtime_error(std::string("Not a ") + report + " report: no \"As of\" date in the first row");
+    return std::chrono::year{std::stoi(match[3])} / std::chrono::month{static_cast<unsigned>(std::stoi(match[1]))}
+           / std::chrono::day{static_cast<unsigned>(std::stoi(match[2]))};
+}
+
+std::string_view stripMark(std::string_view text)
+{
+    while (!text.empty() && (text.back() == '*' || text.back() == ' '))
+        text.remove_suffix(1);
+    return text;
+}
+
+// To 4 decimals, as the report shows shares and prices.
+int64_t toFourPlaces(int64_t millionths)
+{
+    return millionths >= 0 ? (millionths + 50) / 100 : -((-millionths + 50) / 100);
+}
+
+// Holdings as the report shows them: to 4 decimals, so a remainder such as
+// 0.000005 of a share after an uneven split is none, and without holdings
+// below zero, which are worth nothing (each is on the review list).
+std::map<int64_t, int64_t> shown(std::map<int64_t, int64_t> held)
+{
+    std::erase_if(held, [](const auto& entry) { return toFourPlaces(entry.second) <= 0; });
+    return held;
+}
+
+// The one account outside investments whose balance is `cents`, if exactly one.
+std::optional<std::string> linkedCash(Database& db, int64_t cents, Date asOf)
+{
+    Statement query = db.prepare("SELECT id, name FROM account WHERE kind <> 'investment'");
+    std::optional<std::string> found;
+    int count = 0;
+    while (query.step()) {
+        if (cashBalance(db, query.integer(0), asOf) == cents) {
+            found = query.text(1);
+            ++count;
+        }
+    }
+    return count == 1 && cents != 0 ? found : std::nullopt;
+}
+
+} // namespace
+
 std::vector<std::vector<std::string>> readCsv(std::string_view text)
 {
     if (text.starts_with("\xEF\xBB\xBF"))
@@ -68,13 +119,10 @@ std::vector<std::vector<std::string>> readCsv(std::string_view text)
 BalanceReport readBalanceReport(std::string_view csv)
 {
     const auto rows = readCsv(csv);
+    if (rows.empty())
+        throw std::runtime_error("The Account Balances report is empty");
     BalanceReport report;
-    const std::regex asOf(R"(As of (\d{1,2})/(\d{1,2})/(\d{4}))");
-    std::smatch match;
-    if (rows.empty() || !std::regex_search(rows[0][0], match, asOf))
-        throw std::runtime_error("Not an Account Balances report: no \"As of\" date in the first row");
-    report.asOf = std::chrono::year{std::stoi(match[3])} / std::chrono::month{static_cast<unsigned>(std::stoi(match[1]))}
-                  / std::chrono::day{static_cast<unsigned>(std::stoi(match[2]))};
+    report.asOf = reportDate(rows[0][0], "Account Balances");
     for (std::size_t i = 1; i < rows.size(); ++i) {
         const auto& row = rows[i];
         if (row.size() < 3 || row[1].empty() || row[2].empty())
@@ -89,6 +137,169 @@ BalanceReport readBalanceReport(std::string_view csv)
     if (report.accounts.empty())
         throw std::runtime_error("No accounts found in the Account Balances report");
     return report;
+}
+
+PortfolioReport readPortfolioReport(std::string_view text)
+{
+    const std::string utf8 = text.starts_with("\xEF\xBB\xBF") ? std::string(text.substr(3)) : qif::fromWindows1252(text);
+    std::vector<std::vector<std::string>> rows;
+    std::size_t start = 0;
+    while (start < utf8.size()) {
+        std::size_t end = utf8.find('\n', start);
+        if (end == std::string::npos)
+            end = utf8.size();
+        std::string line = utf8.substr(start, end - start);
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+        std::vector<std::string> cells(1);
+        for (const char c : line) {
+            if (c == '\t')
+                cells.emplace_back();
+            else
+                cells.back() += c;
+        }
+        rows.push_back(std::move(cells));
+        start = end + 1;
+    }
+    if (rows.empty())
+        throw std::runtime_error("The Portfolio Value report is empty");
+
+    PortfolioReport report;
+    report.asOf = reportDate(rows[0][0], "Portfolio Value");
+    const auto cell = [](const std::vector<std::string>& row, std::size_t i) {
+        return i < row.size() ? std::string(stripMark(row[i])) : std::string();
+    };
+    for (std::size_t i = 1; i < rows.size(); ++i) {
+        const auto& row = rows[i];
+        const std::string name = cell(row, 1);
+        if (name.empty() || name.starts_with("TOTAL") || name.starts_with("*") || name == "Security")
+            continue;
+        const std::string shares = cell(row, 3), balance = cell(row, 8);
+        if (name == "-Cash-") {
+            if (report.accounts.empty())
+                throw std::runtime_error("Portfolio Value report: cash before any account");
+            if (const auto cash = Money::parse(balance))
+                report.accounts.back().cashCents = cash->cents();
+        } else if (!shares.empty()) {
+            if (report.accounts.empty())
+                throw std::runtime_error("Portfolio Value report: a holding before any account");
+            const auto quantity = qif::parseMillionths(shares);
+            const auto price = qif::parseMillionths(cell(row, 4));
+            if (!quantity || !price)
+                throw std::runtime_error("Portfolio Value report: unreadable shares or price on row " + std::to_string(i + 1));
+            report.accounts.back().holdings.push_back({name, *quantity, *price});
+        } else if (balance.empty()) {
+            report.accounts.push_back({name, std::nullopt, {}});
+        }
+    }
+    return report;
+}
+
+Check holdingsMatch(Database& db, const PortfolioReport& report)
+{
+    Check check{"Shares and cash match Quicken's Portfolio Value report as of " + isoDate(report.asOf), true, {}, {}};
+    std::map<std::string, std::pair<int64_t, std::string>> accounts;
+    {
+        Statement q = db.prepare("SELECT id, name FROM account WHERE kind = 'investment'");
+        while (q.step())
+            accounts[fold(q.text(1))] = {q.integer(0), q.text(1)};
+    }
+    std::map<int64_t, std::string> securityName;
+    {
+        Statement q = db.prepare("SELECT id, name FROM security");
+        while (q.step())
+            securityName[q.integer(0)] = q.text(1);
+    }
+
+    int sharesMatch = 0, sharesDiffer = 0, cashMatch = 0, cashLinked = 0, cashDiffer = 0, pricesMatch = 0,
+        pricesDiffer = 0;
+    std::set<int64_t> reported;
+    for (const auto& account : report.accounts) {
+        const auto found = accounts.find(fold(account.name));
+        if (found == accounts.end()) {
+            check.passed = false;
+            check.details.push_back("In the report but not an investment account here: " + account.name);
+            continue;
+        }
+        const int64_t id = found->second.first;
+        reported.insert(id);
+        auto held = shown(holdings(db, id, report.asOf));
+        for (const auto& holding : account.holdings) {
+            int64_t security = 0;
+            for (const auto& [sid, name] : securityName) {
+                if (fold(name) == fold(holding.security))
+                    security = sid;
+            }
+            const auto mine = held.find(security);
+            const int64_t shares = mine == held.end() ? 0 : mine->second;
+            if (mine != held.end())
+                held.erase(mine);
+            if (toFourPlaces(shares) == toFourPlaces(holding.shares)) {
+                ++sharesMatch;
+            } else {
+                ++sharesDiffer;
+                check.passed = false;
+                check.details.push_back(account.name + ", " + holding.security + ": Quicken "
+                                        + std::to_string(holding.shares) + " millionths of a share, here "
+                                        + std::to_string(shares));
+            }
+            const auto price = security ? priceOn(db, security, report.asOf) : std::nullopt;
+            if (price && toFourPlaces(*price) == toFourPlaces(holding.price)) {
+                ++pricesMatch;
+            } else {
+                ++pricesDiffer;
+                check.details.push_back(account.name + ", " + holding.security + ": price in Quicken "
+                                        + std::to_string(holding.price) + " millionths, here "
+                                        + (price ? std::to_string(*price) : std::string("none")) + " from "
+                                        + (security ? priceDate(db, security, report.asOf).value_or("nowhere")
+                                                    : std::string("an unknown security")));
+            }
+        }
+        for (const auto& [security, shares] : held) {
+            ++sharesDiffer;
+            check.passed = false;
+            check.details.push_back(account.name + ", " + securityName[security] + ": not in the report, here "
+                                    + std::to_string(shares) + " millionths of a share");
+        }
+        const int64_t cash = cashBalance(db, id, report.asOf);
+        const int64_t quickenCash = account.cashCents.value_or(0);
+        if (cash == quickenCash) {
+            ++cashMatch;
+        } else if (const auto linked = cash == 0 ? linkedCash(db, quickenCash, report.asOf) : std::nullopt) {
+            // Older Quicken versions keep an investment account's cash in a
+            // linked bank account and report its balance as the cash. QIF
+            // doesn't record the link, so it's recognized by a unique balance.
+            ++cashLinked;
+            check.details.push_back(account.name + ": cash is the balance of linked account " + *linked);
+        } else {
+            ++cashDiffer;
+            check.passed = false;
+            check.details.push_back(account.name + ": cash in Quicken " + money(account.cashCents.value_or(0))
+                                    + ", here " + money(cash));
+        }
+    }
+    int empty = 0, notEmpty = 0;
+    for (const auto& [key, account] : accounts) {
+        if (reported.contains(account.first))
+            continue;
+        if (shown(holdings(db, account.first, report.asOf)).empty() && cashBalance(db, account.first, report.asOf) == 0) {
+            ++empty;
+        } else {
+            ++notEmpty;
+            check.passed = false;
+            check.details.push_back(account.second + ": not in the report, but holds shares or cash here");
+        }
+    }
+    check.summary.push_back("Accounts in the report " + std::to_string(report.accounts.size()));
+    check.summary.push_back("Holdings: shares match " + std::to_string(sharesMatch) + ", differ "
+                            + std::to_string(sharesDiffer));
+    check.summary.push_back("Cash: matches " + std::to_string(cashMatch) + ", is a linked account's balance "
+                            + std::to_string(cashLinked) + ", differs " + std::to_string(cashDiffer));
+    check.summary.push_back("Prices (not part of the import): match " + std::to_string(pricesMatch) + ", differ "
+                            + std::to_string(pricesDiffer));
+    check.summary.push_back("Other investment accounts: empty " + std::to_string(empty) + ", not empty "
+                            + std::to_string(notEmpty));
+    return check;
 }
 
 Check everyRecord(Database& db, const qif::File& file)

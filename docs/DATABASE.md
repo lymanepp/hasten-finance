@@ -142,11 +142,12 @@ A command-line tool, run after every import:
 
 1. **Every record is accounted for:** each QIF transaction, price and security was imported or is on the review list.
 2. **The database's own rules hold:** `violations` is empty.
-Run it with `hasten-tool validate <file.qif> <file.hasten> --balances <report.csv>`. It prints counts only; `--details` lists each failure by account and amount.
+3. **Balances match Quicken:** account balances on a given date equal Quicken's Account Balances report, saved as CSV. Investment balances there are market value, so they also need the security prices on that date. Every account in the report must match to the cent, and every other account must be zero.
+4. **Shares and cash match Quicken:** each investment account's share counts (to the 4 decimals Quicken shows) and cash equal the Portfolio Value report, saved as tab-separated text, and investment accounts not in it hold nothing. Older Quicken versions can keep an investment account's cash in a linked bank account and report that account's balance as the cash; QIF doesn't record the link, so a cash figure that equals exactly one other account's balance is accepted and listed. Prices that differ are listed but don't fail the check, since they come from Quicken's price history rather than the import.
 
-On the reference export, checks 1 and 2 pass. For check 3, 24 of the 25 accounts in the report match to the cent and all 97 others are zero. The one left holds a security with no symbol, whose latest price in the QIF is a February 2026 transaction price. Quicken's Portfolio Value report, which lists prices, will settle it.
+Run it with `hasten-tool validate <file.qif> <file.hasten> --balances <report.csv> --portfolio <report.txt>`. It prints counts only; `--details` lists each failure or note by account and amount.
 
-3. **It matches Quicken:** account balances and share counts on a given date equal Quicken's own Account Balances and Portfolio Value reports, saved as CSV. Investment balances in the Account Balances report are market value, so they also need the security prices on that date. Active accounts must match to the cent and every share count exactly. Each difference in a closed account must be explained.
+On the reference export, checks 1, 2 and 4 pass: every record is accounted for, no rule is broken, and all 6 holdings, 12 cash balances and 21 empty investment accounts match. For check 3, 121 of 122 accounts match to the cent. The one left holds a security with no symbol, so the QIF has no price lines for it and its latest price is from a February 2026 transaction; with the price the Portfolio Value report shows, it matches too.
 
 ## Hard cases
 
