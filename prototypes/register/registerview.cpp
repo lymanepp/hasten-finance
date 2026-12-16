@@ -32,7 +32,7 @@ RegisterView::RegisterView(QWidget* parent)
 void RegisterView::styleHeader()
 {
     horizontalHeader()->setStyleSheet(
-        u"QHeaderView::section { background: palette(window); color: palette(placeholder-text);"
+        u"QHeaderView::section { background: palette(window); color: palette(window-text); font-weight: 600;"
         " border: none; border-bottom: 1px solid palette(mid); padding: 6px %1px; }"_s
             .arg(kCellPadding));
 }

@@ -39,6 +39,17 @@ if [[ -n "${DISPLAY:-}" && -d /tmp/.X11-unix ]]; then
     args+=(-e "DISPLAY=$DISPLAY" -v /tmp/.X11-unix:/tmp/.X11-unix)
 fi
 
+# WSLg draws Linux apps at 100% whatever the Windows display scaling is, so
+# pass the Windows scaling to Qt. Set QT_SCALE_FACTOR yourself to override.
+scale="${QT_SCALE_FACTOR:-}"
+reg=/mnt/c/Windows/System32/reg.exe
+if [[ -z "$scale" && -x "$reg" ]]; then
+    dpi="$("$reg" query 'HKCU\Control Panel\Desktop\WindowMetrics' /v AppliedDPI 2>/dev/null \
+        | tr -d '\r' | awk '/AppliedDPI/ { print strtonum($3) }')"
+    [[ -n "$dpi" && "$dpi" != 96 ]] && scale="$(awk -v d="$dpi" 'BEGIN { printf "%.2f", d / 96 }')"
+fi
+[[ -n "$scale" ]] && args+=(-e "QT_SCALE_FACTOR=$scale")
+
 in_container() { docker run "${args[@]}" "$image" "$@"; }
 
 configure_and_build() {

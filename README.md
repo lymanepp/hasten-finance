@@ -33,7 +33,7 @@ tools/dev/run prototype       # build and open the register prototype
 tools/dev/run shell           # a shell inside the container
 ```
 
-The first run builds the image, which takes a few minutes. Build output goes to `build/debug`, `build/release` or `build/checked`.
+On WSL2, the script passes the Windows display scaling to the app, because WSLg draws Linux apps at 100%. Set `QT_SCALE_FACTOR` to override it. The first run builds the image, which takes a few minutes. Build output goes to `build/debug`, `build/release` or `build/checked`.
 
 **Linux, without a container**
 

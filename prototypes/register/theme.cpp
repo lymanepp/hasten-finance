@@ -13,12 +13,12 @@ namespace {
 
 const Colors kLight{
     .window = QColor(0xf4f5f7), .base = QColor(0xffffff), .band = QColor(0xf5f7fa),
-    .text = QColor(0x1d232b), .dim = QColor(0x6b7480), .grid = QColor(0xe4e8ed),
+    .text = QColor(0x1d232b), .dim = QColor(0x555e6a), .grid = QColor(0xe4e8ed),
     .accent = QColor(0x2f6fde), .selection = QColor(0xdae6fb), .negative = QColor(0xc0392b)};
 
 const Colors kDark{
     .window = QColor(0x1c1f24), .base = QColor(0x23272d), .band = QColor(0x282d34),
-    .text = QColor(0xe6e9ee), .dim = QColor(0x9aa3ad), .grid = QColor(0x343a42),
+    .text = QColor(0xe6e9ee), .dim = QColor(0xaeb6c0), .grid = QColor(0x343a42),
     .accent = QColor(0x5b9bff), .selection = QColor(0x2c4772), .negative = QColor(0xff7468)};
 
 Mode currentMode = Mode::System;
