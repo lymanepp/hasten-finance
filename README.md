@@ -59,7 +59,15 @@ Install Microsoft's C++ compiler (MSVC) with the "Desktop development with C++" 
 
 The Community license is free for individuals and open-source work, and it also covers Build Tools.
 
-Then install Qt 6.12 (the current long-term release) for MSVC 2022. The 2026 compiler can use it. Run these commands from a Developer PowerShell, and change the Qt path to match yours.
+Then install Qt 6.12 (the current long-term release) for MSVC 2022. The 2026 compiler can use it. One way, with [uv](https://docs.astral.sh/uv/) (`winget install -e --id astral-sh.uv`):
+
+```powershell
+uvx --from git+https://github.com/miurahr/aqtinstall.git@4c759852b1108cc801d8e24979136b895b5155d4 aqt install-qt windows desktop 6.12.1 win64_msvc2022_64 -O C:\Qt
+```
+
+The aqtinstall commit is pinned because its newest release, 3.3.0, can't find Qt 6.12 for Windows. Qt's online installer also works.
+
+Run these commands from a Developer PowerShell, and change the Qt path to match yours.
 
 ```powershell
 cmake -S . -B build -A x64 -DCMAKE_PREFIX_PATH=C:\Qt\6.12.0\msvc2022_64
