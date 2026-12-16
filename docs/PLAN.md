@@ -4,7 +4,7 @@
 
 Build a desktop replacement for Quicken that keeps data private, holds decades of history and never makes you wait. Linux and Windows are both permanent, equal targets. Commit to the full build only after four checks pass: bank coverage, a one-month feed trial, a clean import of the old data, and a register prototype that works well on both systems.
 
-Bank coverage is confirmed, and a first import test of a large real-world file looks good. Feed quality and the register prototype are the main unknowns.
+Bank coverage is confirmed, and a first import test of a large real-world file looks good. The register prototype is built and looks good on Windows 11; Linux testing remains. Feed quality is now the main unknown.
 
 **In the first release:** registers, splits, transfers, categories, tags, payee autofill, reconciliation, bank feeds, core reports and investment accounts.
 
@@ -60,7 +60,8 @@ One C++ desktop program with a SQLite file beside it, built from the same source
 | Part | Choice | Why |
 | --- | --- | --- |
 | Language | Modern C++ (C++20) | Fast, and it gives full access to Qt |
-| Interface | Qt 6 with Qt Widgets | Mature editable tables and solid support on both systems. It doesn't depend on the GPU |
+| Interface | Qt 6.12, the current long-term release, with Qt Widgets | Mature editable tables and solid support on both systems. It doesn't depend on the GPU. Both systems use the same Qt release, so they behave the same |
+| Compilers | GCC on Linux, MSVC (Build Tools for Visual Studio 2026) on Windows | Each compiler catches mistakes the other misses, and MSVC is Qt's best-supported choice on Windows |
 | Look | One custom theme, light and dark, with a custom-drawn register | The app looks equally finished on both systems and doesn't lean on either one's default style |
 | Database | SQLite, on the computer's local disk | Fast enough with large headroom. Keep the live file off network shares and cloud-synced folders |
 | Bank feed | Background SimpleFIN sync, at most once a day | Each request can reach back 90 days, so days when the app is closed leave no gaps |
@@ -86,7 +87,13 @@ Ubuntu and Kubuntu now use Wayland for their standard desktops, and Qt supports 
 | Windows 11, native build | Permanent target | Full: the same tests and the same standard |
 | WSLg | Development only | Functional: cosmetic flaws found only here are not fixed |
 
-Every change is built and tested automatically on Linux and Windows, and a failure on either one blocks it. Each release ships a Windows installer and a Linux package. The database file is identical on both, so moving between systems means copying one file while the app is closed.
+Every change is built and tested automatically on Linux and Windows, and a failure on either one blocks it. Each release ships a Windows installer and a Linux package. Ubuntu's own Qt is older than 6.12 (6.4 in 24.04), so the Linux package bundles its own Qt, as the Windows installer does. The database file is identical on both, so moving between systems means copying one file while the app is closed.
+
+### Development setup
+
+- **Linux:** builds, tests and runs happen in a Docker container (`tools/dev/run`), so the development machine needs only Docker. On WSL2 the app shows through WSLg, at the Windows display scaling.
+- **Windows:** `tools/dev/run-windows`, started from WSL, builds and tests natively with MSVC and opens the app on the Windows desktop. Build Tools and Qt are installed on Windows, not in WSL.
+- **Windows deploy folder:** `tools/dev/run-windows deploy` makes a folder with the programs, their Qt files and the MSVC runtime that runs on any Windows PC with a double-click. It is the starting point for the installer.
 
 ### Data model
 
@@ -139,10 +146,10 @@ flowchart TD
 ### Check 4: Register prototype
 
 - [ ] Set up a Kubuntu virtual machine for testing
-- [ ] Build the register in Qt with a 7,600-row generated account: scrolling, inline editing, splits and search
-- [ ] Run it on Kubuntu, Ubuntu and native Windows 11, at 100%, 125%, 150% and 200% display scaling
-- [ ] Confirm that it works on WSLg for development
-- [ ] Make the final check of looks and smoothness on real hardware, since a virtual machine can distort both
+- [x] Build the register in Qt with a 7,600-row generated account: scrolling, inline editing, splits and search. **Completed** in `prototypes/register`, which also has payee autofill, Quicken's date keys and a light and dark theme. Loading every row with running balances takes 10 to 14 ms (budget 100) and saving an edit under 0.1 ms (budget 50), on Linux and Windows, not counting drawing
+- [ ] Run it on Kubuntu, Ubuntu and native Windows 11, at 100%, 125%, 150% and 200% display scaling. *Windows 11 at 175% looks good. Still to do: Kubuntu and Ubuntu, and the four listed levels on each system*
+- [x] Confirm that it works on WSLg for development. **Completed.** WSLg draws Linux apps at 100%, so the run script passes the Windows display scaling to Qt
+- [ ] Make the final check of looks and smoothness on real hardware, since a virtual machine can distort both. *Windows 11 on real hardware looks good. Linux remains*
 
 **Pass:** it meets the speed budgets, stays sharp at every scaling level, works entirely from the keyboard, and looks good on both Linux and Windows.
 
@@ -179,7 +186,7 @@ Turn the one-time analysis into a repeatable import that produces a review list 
 
 ### Phase 3: Register
 
-Build entry, editing, splits, transfers, search, payee autofill and undo, all usable without a mouse. **Done when** every speed budget is met on Linux and Windows with the full data, and entering transactions is faster than in Quicken.
+Build entry, editing, splits, transfers, search, payee autofill and undo, all usable without a mouse. Quicken-style date entry (the one-key shortcuts and short typed dates such as "5" or "12/5") is **completed** in the core library, with tests, ready for the real register. **Done when** every speed budget is met on Linux and Windows with the full data, and entering transactions is faster than in Quicken.
 
 ### Phase 4: Feeds and reconciliation
 
@@ -212,6 +219,7 @@ Keep both systems current through three month-ends. **Done when** all three matc
 
 1. Is use on two computers at once needed? This plan assumes one user on one computer at a time. More would need a small sync service.
 2. Is investment performance (rate of return) needed, or only holdings, income and gains?
+3. Which Linux package format: AppImage or Flatpak? Either can bundle Qt 6.12.
 
 ## Sources
 
@@ -219,3 +227,4 @@ Keep both systems current through three month-ends. **Done when** all three matc
 - [SimpleFIN developer notes](https://beta-bridge.simplefin.org/info/developers): request limits and access URL
 - [SimpleFIN protocol](https://www.simplefin.org/protocol.html): transaction IDs and pending items
 - [Avalonia 12.1 release notes](https://avaloniaui.net/blog/release-12-1): Wayland status
+- [Qt supported platforms](https://doc.qt.io/qt-6/supported-platforms.html): compilers and systems for Qt 6.12
