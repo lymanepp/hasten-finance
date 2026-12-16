@@ -200,6 +200,17 @@ Build spending by category, payee and tag, income and expense, net worth over ti
 
 Add holdings, lots, gains, dividends and prices. Start with taxable accounts, because cost basis for tax purposes matters there and not inside retirement accounts. **Done when** shares match every broker statement and taxable gains match a full year's Form 1099-B.
 
+**Prices** come from three places, in this order:
+
+1. **History from Quicken.** Quicken's QIF export includes price history only for securities that have a ticker symbol, so 43 securities in the reference export came across with none. Before the final export, give each of them a placeholder symbol starting with `_` and turn off online quotes for them; the importer drops those placeholders.
+2. **Daily closing prices online,** for securities currently held, as a background update after the market closes. Real-time quotes aren't needed. The price source is a swappable module:
+   - **Tiingo** is the default: a documented end-of-day API covering stocks, ETFs and mutual funds, used with each user's own free key, kept in the system credential store. Its free plan allows 50 requests an hour and 1,000 a day.
+   - **Yahoo Finance** is an option each user turns on at their own risk. Its chart endpoint returns a security's full daily history with dividends and splits, without a key, but it is unofficial, against Yahoo's terms, and can break without notice. Its current-quote endpoint already refuses programs.
+   - Fidelity has no API for individual investors.
+3. **Bank sync,** for funds with no public ticker, such as many 401(k) plan funds, if the feed passes holdings through. Otherwise the user enters the price from a statement.
+
+An online service learns which tickers are held, but never share counts or account details.
+
 ### Phase 7: Parallel run and cutover
 
 Keep both systems current through three month-ends. **Done when** all three match with no unexplained difference and a backup has been restored successfully. Then archive the Quicken file along with a final QIF export.
@@ -224,6 +235,9 @@ Keep both systems current through three month-ends. **Done when** all three matc
 ## Sources
 
 - [SimpleFIN Bridge](https://beta-bridge.simplefin.org/): price and limits
+- [Tiingo end-of-day API](https://api.tiingo.com/documentation) and [its free plan limits](https://api.tiingo.com/products/fundamental-data-api)
+- [Quicken Community: prices for securities with no ticker](https://community.quicken.com/discussion/comment/20404103)
+- [Fidelity: real-time quotes](https://fidelity.com/customer-service/how-to-get-real-time-quotes)
 - [SimpleFIN developer notes](https://beta-bridge.simplefin.org/info/developers): request limits and access URL
 - [SimpleFIN protocol](https://www.simplefin.org/protocol.html): transaction IDs and pending items
 - [Avalonia 12.1 release notes](https://avaloniaui.net/blog/release-12-1): Wayland status
