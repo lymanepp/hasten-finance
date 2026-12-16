@@ -10,3 +10,7 @@ set_tests_properties(app_opens PROPERTIES
 add_executable(date_test date_test.cpp)
 target_link_libraries(date_test PRIVATE core project_options)
 add_test(NAME dates COMMAND date_test)
+
+add_executable(ledger_test ledger_test.cpp)
+target_link_libraries(ledger_test PRIVATE core project_options)
+add_test(NAME ledger COMMAND ledger_test)
