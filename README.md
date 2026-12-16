@@ -65,7 +65,19 @@ Then install Qt 6.12 (the current long-term release) for MSVC 2022. The 2026 com
 uvx --from git+https://github.com/miurahr/aqtinstall.git@4c759852b1108cc801d8e24979136b895b5155d4 aqt install-qt windows desktop 6.12.1 win64_msvc2022_64 -O C:\Qt
 ```
 
-The aqtinstall commit is pinned because its newest release, 3.3.0, can't find Qt 6.12 for Windows. Qt's online installer also works.
+The aqtinstall commit is pinned because its newest release, 3.3.0, can't find Qt 6.12 for Windows. uv needs Git to fetch it. Without Git on Windows, download Qt from WSL instead, using Docker: `docker run --rm -v /mnt/c/Qt:/out python:3.12-slim sh -c "apt-get update && apt-get install -y git && pip install git+https://github.com/miurahr/aqtinstall.git@4c759852b1108cc801d8e24979136b895b5155d4 && aqt install-qt windows desktop 6.12.1 win64_msvc2022_64 -O /out"`. Qt's online installer also works.
+
+**From WSL:** with Build Tools and Qt installed on Windows, `tools/dev/run-windows` builds with MSVC on Windows and opens the program there:
+
+```sh
+tools/dev/run-windows test              # build and run the tests on Windows
+tools/dev/run-windows prototype         # build and open the register prototype on Windows
+tools/dev/run-windows app debug         # a debug build of the app
+```
+
+It copies the source to `%LOCALAPPDATA%\hasten-dev\src` and builds in `%LOCALAPPDATA%\hasten-dev\build`, because MSVC is slow and unreliable on `\\wsl$` paths.
+
+**On Windows itself:**
 
 Run these commands from a Developer PowerShell, and change the Qt path to match yours.
 
