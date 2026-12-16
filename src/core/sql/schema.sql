@@ -65,7 +65,9 @@ CREATE TABLE invest (
     txn_id INTEGER PRIMARY KEY REFERENCES txn (id) ON DELETE CASCADE,
     action TEXT NOT NULL REFERENCES invest_action (name),
     security_id INTEGER REFERENCES security (id),
-    quantity INTEGER CHECK (quantity >= 0), -- millionths of a share
+    -- Millionths of a share, moved in the direction shares_sign gives; a
+    -- negative quantity moves the other way, as Quicken allows.
+    quantity INTEGER,
     price INTEGER CHECK (price >= 0),       -- millionths
     commission INTEGER NOT NULL DEFAULT 0,  -- cents
     ratio_new INTEGER CHECK (ratio_new > 0),
@@ -199,6 +201,7 @@ CREATE VIEW violations AS
 CREATE VIEW violations_all AS
     SELECT t.id AS txn_id, 'no_lines' AS kind, '' AS detail
     FROM txn t WHERE NOT EXISTS (SELECT 1 FROM split s WHERE s.txn_id = t.id)
+                 AND NOT EXISTS (SELECT 1 FROM invest i WHERE i.txn_id = t.id) -- a stock split moves no cash
 UNION ALL
     SELECT s.txn_id, 'unpaired_transfer', 'line ' || s.seq
     FROM split s JOIN txn t ON t.id = s.txn_id

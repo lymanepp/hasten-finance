@@ -5,12 +5,30 @@
 //       Reads a QIF file and prints what it contains as counts only, so the
 //       output is safe to share. --problems also lists each problem, which
 //       can include text from the file.
+//
+//   hasten-tool import <file.qif> <new.hasten>
+//       Imports a QIF file into a new database and prints counts only.
+//
+//   hasten-tool validate <file.qif> <file.hasten> [--balances <report.csv>] [--details]
+//       Checks an import: every record is accounted for, the database's
+//       rules hold, and balances equal Quicken's Account Balances report.
+//       Prints counts only; --details also lists each failure, which names
+//       accounts and amounts. Exits 1 if any check fails.
+#include "core/database.h"
+#include "core/ledger.h"
 #include "core/qif.h"
+#include "core/qif_import.h"
+#include "core/sha256.h"
+#include "core/validate.h"
 
 #include <cstdio>
+#include <chrono>
 #include <exception>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <map>
+#include <sstream>
 #include <string>
 
 namespace qif = core::qif;
@@ -88,9 +106,97 @@ int qifStats(const std::string& path, bool showProblems)
     return 0;
 }
 
+std::string readBytes(const std::string& path)
+{
+    std::ifstream in(path, std::ios::binary);
+    if (!in)
+        throw std::runtime_error("Can't read " + path);
+    std::stringstream buffer;
+    buffer << in.rdbuf();
+    return buffer.str();
+}
+
+int importCommand(const std::string& qifPath, const std::string& dbPath)
+{
+    if (std::filesystem::exists(dbPath)) {
+        std::cerr << "Error: " << dbPath << " already exists. Import into a new file.\n";
+        return 1;
+    }
+    const auto start = std::chrono::steady_clock::now();
+    const std::string bytes = readBytes(qifPath);
+    const qif::File file = qif::parse(bytes);
+    core::Database db(dbPath);
+    core::Ledger ledger(db);
+    core::ImportResult result;
+    try {
+        result = core::importQif(ledger, file, std::filesystem::path(qifPath).filename().string(),
+                                 core::sha256Hex(bytes));
+    } catch (const core::RefusedChange& refused) {
+        std::map<std::string, int> kinds;
+        for (const core::Violation& violation : refused.violations())
+            ++kinds[violation.kind];
+        std::cerr << "Import refused; nothing was saved. Broken rules:\n";
+        for (const auto& [kind, count] : kinds)
+            std::fprintf(stderr, "  %-28s %8d\n", kind.c_str(), count);
+        return 1;
+    }
+    const auto seconds =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+
+    std::printf("Imported in %.1f s\n", seconds);
+    std::printf("Accounts %d, categories %d (%d only used, not listed), tags %d, securities %d\n", result.accounts,
+                result.categories, result.unlistedCategories, result.tags, result.securities);
+    std::printf("Transactions %d with %d lines; transfer pairs %d (%d combined lines split to match); "
+                "transfers within one account %d\n",
+                result.transactions, result.lines, result.transferPairs, result.combinedTransfers,
+                result.selfTransfers);
+    std::printf("Prices %d (%d repeated dates); memorized payees %d; source records %d\n", result.prices,
+                result.duplicatePrices, result.memorized, result.sourceLines);
+    std::printf("Review list:\n");
+    for (const auto& [kind, count] : result.review)
+        std::printf("  %-28s %8d\n", kind.c_str(), count);
+    return 0;
+}
+
+int validateCommand(const std::string& qifPath, const std::string& dbPath, const std::string& balancesPath,
+                    bool details)
+{
+    if (!std::filesystem::exists(dbPath)) {
+        std::cerr << "Error: " << dbPath << " doesn't exist\n";
+        return 1;
+    }
+    const qif::File file = qif::parse(readBytes(qifPath));
+    core::Database db(dbPath);
+    core::Ledger ledger(db);
+    namespace validate = core::validate;
+    std::vector<validate::Check> checks{validate::everyRecord(db, file), validate::rulesHold(ledger)};
+    if (!balancesPath.empty())
+        checks.push_back(validate::balancesMatch(db, validate::readBalanceReport(readBytes(balancesPath))));
+
+    bool passed = true;
+    for (std::size_t i = 0; i < checks.size(); ++i) {
+        const validate::Check& check = checks[i];
+        passed = passed && check.passed;
+        std::printf("%zu. %s: %s\n", i + 1, check.name.c_str(), check.passed ? "PASSED" : "FAILED");
+        for (const std::string& line : check.summary)
+            std::printf("     %s\n", line.c_str());
+        if (details) {
+            for (const std::string& line : check.details)
+                std::printf("     - %s\n", line.c_str());
+        } else if (!check.details.empty()) {
+            std::printf("     (%zu failures; --details lists them)\n", check.details.size());
+        }
+    }
+    if (balancesPath.empty())
+        std::printf("Balances not checked: give --balances <Account Balances report.csv>\n");
+    return passed ? 0 : 1;
+}
+
 int usage()
 {
-    std::cerr << "Usage: hasten-tool qif-stats <file.qif> [--problems]\n";
+    std::cerr << "Usage: hasten-tool qif-stats <file.qif> [--problems]\n"
+                 "       hasten-tool import <file.qif> <new.hasten>\n"
+                 "       hasten-tool validate <file.qif> <file.hasten> [--balances <report.csv>] [--details]\n";
     return 2;
 }
 
@@ -102,6 +208,22 @@ int main(int argc, char* argv[])
         const std::string command = argc > 1 ? argv[1] : "";
         if (command == "qif-stats" && argc >= 3)
             return qifStats(argv[2], argc > 3 && std::string(argv[3]) == "--problems");
+        if (command == "import" && argc == 4)
+            return importCommand(argv[2], argv[3]);
+        if (command == "validate" && argc >= 4) {
+            std::string balances;
+            bool details = false;
+            for (int i = 4; i < argc; ++i) {
+                const std::string option = argv[i];
+                if (option == "--balances" && i + 1 < argc)
+                    balances = argv[++i];
+                else if (option == "--details")
+                    details = true;
+                else
+                    return usage();
+            }
+            return validateCommand(argv[2], argv[3], balances, details);
+        }
         return usage();
     } catch (const std::exception& error) {
         std::cerr << "Error: " << error.what() << '\n';

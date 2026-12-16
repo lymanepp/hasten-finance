@@ -22,3 +22,7 @@ add_test(NAME schema COMMAND schema_test ${PROJECT_SOURCE_DIR}/src/core/sql/sche
 add_executable(qif_test qif_test.cpp)
 target_link_libraries(qif_test PRIVATE core project_options)
 add_test(NAME qif COMMAND qif_test)
+
+add_executable(import_test import_test.cpp)
+target_link_libraries(import_test PRIVATE core project_options)
+add_test(NAME import COMMAND import_test)

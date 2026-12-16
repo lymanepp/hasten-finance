@@ -18,9 +18,13 @@ add_custom_command(
 
 add_library(core STATIC
     database.cpp database.h
+    balances.cpp balances.h
     dates.cpp dates.h
     ledger.cpp ledger.h
     qif.cpp qif.h
+    qif_import.cpp qif_import.h
+    sha256.cpp sha256.h
+    validate.cpp validate.h
     money.cpp money.h
     schema.cpp schema.h
     ${generated_dir}/core/sql_files.cpp ${generated_dir}/core/sql_files.h)

@@ -120,9 +120,21 @@ What the reference export contains, and how each part maps:
 
 **Reading the text:** the file is Windows-1252 with CRLF line ends. Dates like `1/ 5'04` (apostrophe means 2000 or later) and `1/5/99`. Amounts with thousands commas. Prices as decimals, fractions such as `20 1/4`, or blank (skipped, and counted). Cleared `*` or `c` means cleared, `X` or `R` reconciled.
 
-**Transfers:** QIF writes each transfer twice, once in each account. The importer pairs them by account pair, opposite amount and date, then by payee and memo when several match. A transfer to the account itself is cash moving inside an investment account and needs no partner. Anything that doesn't pair exactly goes to `review`; nothing is guessed.
+**Transfers:** QIF writes each transfer twice, once in each account. The importer pairs them by account pair, opposite amount and date, then by payee when several match. A transfer to the account itself (an opening balance, or cash moving inside an investment account) needs no partner. When one transaction sends several lines to the same account, as a paycheck with an employee contribution and an employer match both going to a 401(k), Quicken writes the other side as one combined line; partners are line to line, so that line is split to match, keeping its total, but only when the match on that date is unique. Anything that doesn't pair exactly goes to `review`; nothing is guessed.
 
-**Review list,** never silently fixed: unpaired transfers, shares added without a quantity or cost, possible duplicates (same account, date, amount and payee), blank prices, and anything the importer can't read.
+**Investment rules learned from the reference export,** each confirmed against Quicken's own balances:
+
+- `Exercise` brings cash in (the `Buy` that follows spends it).
+- A negative share quantity keeps its sign: a `ShrsOut` of -10 adds 10 shares.
+- `StkSplit` writes the ratio times ten: a 2-for-1 split is `20`.
+- A holding that ends below zero, such as shares removed from a cash-sweep fund that only ever paid dividends, is worth nothing in Quicken's balances. Each is listed in `review`.
+- Market value adds the holdings' exact values and rounds the total to the cent once.
+- A security with no symbol has no price lines in the QIF, so its value uses its latest transaction price, which can be out of date.
+- Two securities can share a symbol. The schema keeps symbols unique, so the second keeps none, but both get the prices written under that symbol.
+
+**Review list,** never silently fixed: unpaired transfers, shares added without a quantity or cost, negative share quantities and holdings, possible duplicates (same account, date, amount and payee), blank prices, shared symbols, repeated memorized payees, and anything the importer can't read.
+
+**Running it:** `hasten-tool import <file.qif> <new.hasten>` imports into a new file in one change through the write path, with the edit history off, and prints counts only. The reference export (62,459 transactions, 140,482 prices) imports in about 10 seconds into a 29 MB file.
 
 ## The validator
 
@@ -130,6 +142,10 @@ A command-line tool, run after every import:
 
 1. **Every record is accounted for:** each QIF transaction, price and security was imported or is on the review list.
 2. **The database's own rules hold:** `violations` is empty.
+Run it with `hasten-tool validate <file.qif> <file.hasten> --balances <report.csv>`. It prints counts only; `--details` lists each failure by account and amount.
+
+On the reference export, checks 1 and 2 pass. For check 3, 24 of the 25 accounts in the report match to the cent and all 97 others are zero. The one left holds a security with no symbol, whose latest price in the QIF is a February 2026 transaction price. Quicken's Portfolio Value report, which lists prices, will settle it.
+
 3. **It matches Quicken:** account balances and share counts on a given date equal Quicken's own Account Balances and Portfolio Value reports, saved as CSV. Investment balances in the Account Balances report are market value, so they also need the security prices on that date. Active accounts must match to the cent and every share count exactly. Each difference in a closed account must be explained.
 
 ## Hard cases
