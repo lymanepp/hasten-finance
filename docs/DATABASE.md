@@ -1,0 +1,137 @@
+# Database design
+
+**Status: principles and the enforcement, reconciliation and precision choices approved on 2026-12-16.** The rest is a draft until phase 1's review steps in the [plan](PLAN.md) are done. Nothing permanent is built on it until it is approved. After approval, it changes only through numbered, tested upgrades.
+
+## Principles
+
+- **It works like Quicken.** Every transaction belongs to one account. Its split lines each carry a category, a transfer to another account, or neither. Categories are a list, not accounts; there are no debits or credits anywhere. This is single entry with linked transfers.
+- **Nothing that can be computed is stored.** Transaction totals, account balances, holdings and lots are all computed. Computing them is fast enough (see the speed table in the plan), and stored totals are a common source of wrong balances.
+- **Exact numbers.** Money is whole cents. Share quantities and prices are whole millionths (6 decimal places, the most the reference export uses). All are 64-bit integers.
+- **Dates are ISO text,** `YYYY-MM-DD`, which sort correctly and stay readable in any SQLite tool.
+- **Imported rows keep their source.** Each one points to the original QIF text.
+
+## Tables
+
+```mermaid
+erDiagram
+    account ||--o{ txn : holds
+    txn ||--|{ split : "has 1 or more"
+    split }o--o| category : "category"
+    split |o--o| split : "transfer partner"
+    split }o--o{ tag : "split_tag"
+    txn ||--o| invest : "investment detail"
+    invest }o--o| security : "of"
+    security ||--o{ price : "priced"
+    account ||--o{ reconciliation : "reconciled"
+    txn }o--o| source_line : "imported from"
+    source_line }o--|| import_file : "in"
+    account ||--o{ feed_item : "downloaded"
+    feed_item |o--o| txn : "matched"
+```
+
+| Table | Holds | Rules the database enforces |
+| --- | --- | --- |
+| `account` | Name, kind (bank, cash, credit card, asset, liability, investment, retirement), description, closed flag | Name unique; kind from the list |
+| `category` | Name, parent (for `Auto:Fuel`), income or expense, tax line, hidden flag | Name unique under its parent; a child has the parent's income or expense kind |
+| `tag` | Name, description | Name unique |
+| `txn` | Account, date, number, payee, memo, cleared status (none, cleared, reconciled), void flag, source line | Valid date; cleared status from the list; at least one split line |
+| `split` | Transaction, order, category *or* transfer partner, memo, amount in cents | Not both a category and a transfer. A transfer's partner line is in a different transaction, points back, and has the opposite amount |
+| `split_tag` | Split line, tag | Each pair once |
+| `invest` | For investment transactions: action, security, quantity, price, commission, split ratio | Action from the list; quantity and security present when the action needs them (see below) |
+| `security` | Name, symbol, kind, goal, cash-equivalent flag | Symbol unique when present |
+| `price` | Security, date, price | One price per security per day |
+| `reconciliation` | Account, statement date, statement ending balance | Ending balance equals the sum of the account's reconciled lines up to that date |
+| `memorized_payee` | Payee, its usual split lines and amount, for autofill | Payee unique |
+| `import_file`, `source_line` | Each import: file name, SHA-256 and time; each record's original text and line number. Permanent (see below) | Same file can't be imported twice by accident |
+| `review` | The importer's exception list: kind, transaction, detail, resolved flag | |
+| `feed_item`, `feed_match` | Phase 4: raw bank-feed data, untouched, and its link to your transaction | One row per bank transaction ID per account; each item matches at most one transaction |
+| `change_log` | Every insert, update and delete, as before-and-after JSON, grouped by user action | Written by triggers, so no edit is missed |
+| `txn_search` | Full-text index of payees and memos (SQLite FTS5) | Kept in step by triggers |
+
+**Import records are permanent.** `import_file` and `source_line` stay after the import, so a question about any old transaction can be answered from its original text years later, even if the QIF file is gone. The bank-file imports of phase 4 (OFX, QFX, CSV) use the same two tables. The cost is at most the size of the imported files, about 13 MB for the reference export. A later "forget import sources" command can remove the text if that ever matters.
+
+**Indexes for the real screens:** `txn(account, date, id)` for registers, `split(category)` with the transaction date for reports, `split(transfer partner)`, `price(security, date)`, and the full-text index.
+
+## Investments
+
+An investment transaction is an ordinary `txn` with split lines for its cash, plus one `invest` row for the security side. So an investment account's cash balance is the sum of its split lines, exactly like a bank account, and holdings are the sum of `invest` quantities.
+
+| Quicken action | Cash lines | Shares |
+| --- | --- | --- |
+| `Buy`, `BuyX` | minus the cost (`BuyX`: a transfer from another account pays it) | plus quantity |
+| `Sell`, `SellX` | plus the proceeds | minus quantity |
+| `Div`, `IntInc`, `CGLong`, `CGShort`, `CGMid` (and `…X`) | plus, to the income category | none |
+| `ReinvDiv`, `ReinvInt`, `ReinvLg`, `ReinvSh`, `ReinvMd` | income line plus an equal purchase line: net zero | plus quantity |
+| `ShrsIn`, `ShrsOut` | none | plus or minus quantity, at the given cost |
+| `StkSplit` | none | multiplied by the ratio (stored as two whole numbers, new over old) |
+| `XIn`, `XOut`, `ContribX`, `WithdrwX`, `Cash` | transfer or category line | none |
+| `Grant`, `Vest`, `Exercise`, `Expire` | as their cash fields say | as their quantity fields say; detail kept in `invest` |
+
+**Lots are derived,** rebuilt from the events at any time, never stored as the truth. **Cash-sweep funds** have the cash-equivalent flag, so their income counts as cash and they need no purchase.
+
+## How the rules are enforced
+
+SQLite can check one row at a time (constraints and triggers), but it can't check a rule across several rows at commit time. A transfer needs that, because its two sides are written one after the other. The design uses three layers:
+
+1. **Row rules as constraints and triggers:** types, allowed values, foreign keys, "not both a category and a transfer", and refusing to change a reconciled line without the reconciliation flag being cleared first.
+2. **Cross-row rules as one view, `violations`.** Each row of the view is one broken rule: a transfer whose partner doesn't point back or doesn't have the opposite amount, a transaction with no lines, an investment event missing its quantity, a reconciliation that no longer adds up.
+3. **One write path.** All changes go through the core library's write function. It runs the change inside a transaction, checks `violations` for the rows it touched, and rolls everything back if anything is listed. The validator and the daily health check read the same view.
+
+This means a bug in the interface can't save a bad transaction. A different program writing to the file directly (such as an SQLite browser) could; the daily check would then report it. The alternative is to route every write through `INSTEAD OF` triggers on views that take a whole change as JSON, so even outside programs are refused. That is stricter, but it is much more SQL and is harder to change. **Approved:** the view plus the single write path. Phase 1 proves it by trying to save unbalanced, orphaned and half-finished changes in tests.
+
+## The eight decisions from the plan
+
+| # | Decision | Proposal |
+| --- | --- | --- |
+| 1 | Bookkeeping model | **Decided:** like Quicken, single entry with linked transfers |
+| 2 | Where totals live | Computed from split lines, never stored. Nothing can disagree |
+| 3 | Transfers inside splits | A split line can be a transfer. Its partner is a one-line transaction in the other account (a paycheck sending money to a 401(k) creates one), as in Quicken |
+| 4 | Investments | Ordinary transactions plus an `invest` row (above). Lots derived. **Approved:** shares and prices in millionths |
+| 5 | Editing reconciled transactions | **Approved:** allowed after a warning. The edit is logged, and the reconciliation check shows which statement no longer adds up |
+| 6 | Bank-feed matching | Raw items kept untouched in `feed_item`, unique by bank ID. A match links an item to a transaction and never changes what you typed |
+| 7 | History and undo | Triggers write every change to `change_log`, grouped by user action; undo replays a group backwards. Kept forever (it stays small) |
+| 8 | Upgrades | `PRAGMA user_version` holds the schema number. Numbered upgrade scripts run in order, after an automatic backup with `VACUUM INTO` |
+
+## Importing QIF
+
+What the reference export contains, and how each part maps:
+
+| QIF | Becomes |
+| --- | --- |
+| `!Account` (types `Bank`, `CCard`, `Cash`, `Oth A`, `Oth L`, `Invst`, `Port`, `401(k)/403(b)`) | `account`, with the kind mapped |
+| `!Type:Cat` | `category`; `Parent:Child` names become the tree |
+| `!Type:Tag` | `tag`. `Category/Tag` in transactions gives the line's tag |
+| `!Type:Bank`, `CCard`, `Oth A`, `Oth L` records | `txn` and `split`. `S`, `E` and `$` lines are split lines; otherwise `L` and `T` make one line |
+| `!Type:Invst` records | `txn`, `split` and `invest`, per the action table |
+| `!Type:Security`, `!Type:Prices` | `security`, `price` |
+| `!Type:Memorized` | `memorized_payee` |
+
+**Reading the text:** the file is Windows-1252 with CRLF line ends. Dates like `1/ 5'04` (apostrophe means 2000 or later) and `1/5/99`. Amounts with thousands commas. Prices as decimals, fractions such as `20 1/4`, or blank (skipped, and counted). Cleared `*` or `c` means cleared, `X` or `R` reconciled.
+
+**Transfers:** QIF writes each transfer twice, once in each account. The importer pairs them by account pair, opposite amount and date, then by payee and memo when several match. A transfer to the account itself is cash moving inside an investment account and needs no partner. Anything that doesn't pair exactly goes to `review`; nothing is guessed.
+
+**Review list,** never silently fixed: unpaired transfers, shares added without a quantity or cost, possible duplicates (same account, date, amount and payee), blank prices, and anything the importer can't read.
+
+## The validator
+
+A command-line tool, run after every import:
+
+1. **Every record is accounted for:** each QIF transaction, price and security was imported or is on the review list.
+2. **The database's own rules hold:** `violations` is empty.
+3. **It matches Quicken:** account balances and share counts on a given date equal Quicken's own Account Balances and Portfolio Value reports, saved as CSV. Investment balances in the Account Balances report are market value, so they also need the security prices on that date. Active accounts must match to the cent and every share count exactly. Each difference in a closed account must be explained.
+
+## Hard cases
+
+| Case | Result |
+| --- | --- |
+| A 19-line split | One `txn`, 19 `split` rows; the total is their sum |
+| A transfer inside a split (paycheck to 401(k)) | A paycheck line with a transfer partner, which is a one-line transaction in the 401(k) |
+| A credit card payment | A checking transaction whose line transfers to the card; the card's partner transaction has the opposite amount |
+| A reinvested dividend | An income line and an equal purchase line (net zero cash), and an `invest` row adding shares |
+| A stock split | An `invest` row with the ratio; no cash lines |
+| An unmatched 1990s transfer | Imported with its transfer marked unpaired and listed in `review` |
+| A duplicate download | `feed_item` is unique by bank ID, so the second copy is refused |
+
+## Library
+
+The core library uses the SQLite C library directly, so the database code has no Qt in it, like the rest of core. The build downloads a pinned SQLite release with a checked hash, the same version on Linux and Windows.
