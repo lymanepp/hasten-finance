@@ -1,4 +1,5 @@
-find_package(Qt6 6.4 REQUIRED COMPONENTS Widgets)
+# Linux and Windows build against the same Qt release.
+find_package(Qt6 6.12 REQUIRED COMPONENTS Widgets)
 
 configure_file(product.h.in ${CMAKE_CURRENT_BINARY_DIR}/product.h @ONLY)
 

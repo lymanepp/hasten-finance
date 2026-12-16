@@ -20,19 +20,26 @@ jobs:
           - { name: checked, type: Debug, sanitizers: "ON" }
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y qt6-base-dev ninja-build
+      # Use the same Qt release as Windows, not the older one Ubuntu packages.
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build libgl1-mesa-dev libxkbcommon-dev
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.12.*"
+          arch: linux_gcc_64
       - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.type }} -DENABLE_SANITIZERS=${{ matrix.sanitizers }}
       - run: cmake --build build
       - run: ctest --test-dir build --output-on-failure
 
   windows:
     name: Windows
-    runs-on: windows-2022
+    # windows-2025 ships Visual Studio 2026. Qt's MSVC 2022 libraries work with it.
+    runs-on: windows-2025
     steps:
       - uses: actions/checkout@v4
       - uses: jurplel/install-qt-action@v4
         with:
-          version: "6.8.*"
+          version: "6.12.*"
+          arch: win64_msvc2022_64
       - run: cmake -S . -B build -A x64
       - run: cmake --build build --config Release
       - run: ctest --test-dir build -C Release --output-on-failure

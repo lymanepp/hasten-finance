@@ -19,13 +19,31 @@ See the [project plan](docs/PLAN.md) for the design and the order of work.
 
 ## Building
 
-You need CMake 3.22 or later, a C++20 compiler and Qt 6.4 or later.
+You need CMake 3.22 or later, a C++20 compiler and Qt 6.12, the current long-term release. Linux and Windows use the same Qt release so that they behave the same.
 
-**Ubuntu and Kubuntu**
+**Linux, in a container (recommended)**
+
+You need only Docker. The build tools and Qt live in a container image, so nothing else is installed on your system. This works on Ubuntu, Kubuntu and WSL2, and windows open on your desktop or through WSLg.
 
 ```sh
-sudo apt install build-essential cmake ninja-build qt6-base-dev
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+tools/dev/run test            # build and run the tests (debug)
+tools/dev/run test checked    # the same, with memory and undefined-behavior checks
+tools/dev/run app release     # build and open the app
+tools/dev/run prototype       # build and open the register prototype
+tools/dev/run shell           # a shell inside the container
+```
+
+The first run builds the image, which takes a few minutes. Build output goes to `build/debug`, `build/release` or `build/checked`.
+
+**Linux, without a container**
+
+Ubuntu's own Qt packages are older than 6.12, so install Qt with [aqtinstall](https://github.com/miurahr/aqtinstall), or with Qt's online installer if you prefer. Use the newest 6.12 patch release.
+
+```sh
+sudo apt install build-essential cmake ninja-build pipx libgl1-mesa-dev libxkbcommon-dev
+pipx install aqtinstall
+aqt install-qt linux desktop 6.12.1 linux_gcc_64 -O ~/Qt
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=$HOME/Qt/6.12.1/gcc_64
 cmake --build build
 ctest --test-dir build --output-on-failure
 ./build/src/app/hasten
@@ -33,17 +51,41 @@ ctest --test-dir build --output-on-failure
 
 **Windows 11**
 
-Install Visual Studio 2022 with C++ support, and Qt 6 for MSVC. Change the Qt path below to match yours.
+Install Microsoft's C++ compiler (MSVC) with the "Desktop development with C++" workload. Any of these works:
+
+- Build Tools for Visual Studio 2026: the compiler without the IDE, for use with VS Code, Qt Creator or the command line
+- Visual Studio 2026 Community, if you want its debugger
+- Visual Studio 2022, or its Build Tools
+
+The Community license is free for individuals and open-source work, and it also covers Build Tools.
+
+Then install Qt 6.12 (the current long-term release) for MSVC 2022. The 2026 compiler can use it. Run these commands from a Developer PowerShell, and change the Qt path to match yours.
 
 ```powershell
-cmake -S . -B build -A x64 -DCMAKE_PREFIX_PATH=C:\Qt\6.8.0\msvc2022_64
+cmake -S . -B build -A x64 -DCMAKE_PREFIX_PATH=C:\Qt\6.12.0\msvc2022_64
 cmake --build build --config Release
-$env:PATH = "C:\Qt\6.8.0\msvc2022_64\bin;$env:PATH"
+$env:PATH = "C:\Qt\6.12.0\msvc2022_64\bin;$env:PATH"
 ctest --test-dir build -C Release --output-on-failure
 .\build\src\app\Release\hasten.exe
 ```
 
-Add `-DENABLE_SANITIZERS=ON` on Linux to run the tests with memory and undefined-behavior checks.
+Outside the container, add `-DENABLE_SANITIZERS=ON` on Linux to run the tests with memory and undefined-behavior checks.
+
+## Register prototype
+
+`prototypes/register` is a throwaway program for check 4 in the [plan](docs/PLAN.md). It opens a made-up checking account with 7,600 transactions from 1992 to 2026, held in an in-memory database that is rebuilt on every start. Add `--light` or `--dark` to override the system theme.
+
+| Key | Action |
+| --- | --- |
+| Type, Enter or F2 | Edit the current cell. Enter saves and moves down; Tab moves across |
+| + and - | Change a date by one day while editing it |
+| Ctrl+N | New transaction |
+| Ctrl+S, or Enter on "Split" | Edit the split lines |
+| Space on Clr, or Ctrl+K | Mark cleared |
+| Ctrl+F, Esc | Search, clear the search |
+| Ctrl+Delete | Delete the transaction |
+
+Typing a payee you've used before fills in the category and amount from the last time you used it.
 
 ## Contributing
 
