@@ -20,6 +20,7 @@ add_library(core STATIC
     database.cpp database.h
     dates.cpp dates.h
     ledger.cpp ledger.h
+    qif.cpp qif.h
     money.cpp money.h
     schema.cpp schema.h
     ${generated_dir}/core/sql_files.cpp ${generated_dir}/core/sql_files.h)

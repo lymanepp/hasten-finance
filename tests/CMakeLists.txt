@@ -18,3 +18,7 @@ add_test(NAME ledger COMMAND ledger_test)
 add_executable(schema_test schema_test.cpp)
 target_link_libraries(schema_test PRIVATE core project_options)
 add_test(NAME schema COMMAND schema_test ${PROJECT_SOURCE_DIR}/src/core/sql/schema.sql)
+
+add_executable(qif_test qif_test.cpp)
+target_link_libraries(qif_test PRIVATE core project_options)
+add_test(NAME qif COMMAND qif_test)
