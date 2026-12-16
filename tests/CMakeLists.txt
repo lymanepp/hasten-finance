@@ -6,3 +6,7 @@ add_test(NAME app_opens COMMAND app --smoke-test)
 set_tests_properties(app_opens PROPERTIES
     ENVIRONMENT "QT_QPA_PLATFORM=offscreen;LSAN_OPTIONS=suppressions=${CMAKE_CURRENT_SOURCE_DIR}/lsan.supp"
     TIMEOUT 30)
+
+add_executable(date_test date_test.cpp)
+target_link_libraries(date_test PRIVATE core project_options)
+add_test(NAME dates COMMAND date_test)

@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# Build, test and run Hasten inside the build container.
+#
+#   tools/dev/run build [release|debug|checked]   configure and build (default: debug)
+#   tools/dev/run test  [release|debug|checked]   build, then run the tests
+#   tools/dev/run app   [release|debug|checked]   build, then open the app
+#   tools/dev/run prototype [kind] [options]      build, then open the register prototype
+#   tools/dev/run shell                           a shell inside the container
+#   tools/dev/run <command...>                    any other command
+#
+# Build output goes to build/<kind>/ in the repository.
+set -euo pipefail
+
+repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+dockerfile="$repo/tools/dev/Dockerfile"
+image="hasten-dev:$(sha256sum "$dockerfile" | cut -c1-12)"
+
+if ! docker image inspect "$image" >/dev/null 2>&1; then
+    echo "Building the container image $image (first run only)..." >&2
+    docker build -t "$image" -f "$dockerfile" "$repo/tools/dev"
+    # Remove images left over from older versions of the Dockerfile.
+    docker images hasten-dev --format '{{.Repository}}:{{.Tag}}' | grep -vxF "$image" \
+        | xargs -r docker rmi >/dev/null || true
+fi
+
+args=(--rm --init -v "$repo:$repo" -w "$repo" --user "$(id -u):$(id -g)" -e HOME=/tmp)
+[[ -t 0 && -t 1 ]] && args+=(-it)
+# Use the host's language settings, so dates and numbers look as they will for users.
+for var in LANG LC_ALL LC_TIME LC_NUMERIC; do
+    [[ -n "${!var:-}" ]] && args+=(-e "$var=${!var}")
+done
+
+# Show windows on the host's display: WSLg, or a Linux desktop.
+if [[ -n "${WAYLAND_DISPLAY:-}" && -n "${XDG_RUNTIME_DIR:-}" && -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]]; then
+    args+=(-e "WAYLAND_DISPLAY=$WAYLAND_DISPLAY" -e XDG_RUNTIME_DIR=/tmp/xdg-runtime
+           -v "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY:/tmp/xdg-runtime/$WAYLAND_DISPLAY")
+fi
+if [[ -n "${DISPLAY:-}" && -d /tmp/.X11-unix ]]; then
+    args+=(-e "DISPLAY=$DISPLAY" -v /tmp/.X11-unix:/tmp/.X11-unix)
+fi
+
+# WSLg draws Linux apps at 100% whatever the Windows display scaling is, so
+# pass the Windows scaling to Qt. Set QT_SCALE_FACTOR yourself to override.
+scale="${QT_SCALE_FACTOR:-}"
+reg=/mnt/c/Windows/System32/reg.exe
+if [[ -z "$scale" && -x "$reg" ]]; then
+    dpi="$("$reg" query 'HKCU\Control Panel\Desktop\WindowMetrics' /v AppliedDPI 2>/dev/null \
+        | tr -d '\r' | awk '/AppliedDPI/ { print strtonum($3) }')"
+    [[ -n "$dpi" && "$dpi" != 96 ]] && scale="$(awk -v d="$dpi" 'BEGIN { printf "%.2f", d / 96 }')"
+fi
+[[ -n "$scale" ]] && args+=(-e "QT_SCALE_FACTOR=$scale")
+
+in_container() { docker run "${args[@]}" "$image" "$@"; }
+
+configure_and_build() {
+    local kind="${1:-debug}" type sanitizers=OFF
+    case "$kind" in
+        release) type=Release ;;
+        debug)   type=Debug ;;
+        checked) type=Debug; sanitizers=ON ;;
+        *) echo "Unknown build kind: $kind (use release, debug or checked)" >&2; exit 2 ;;
+    esac
+    local dir="build/$kind"
+    in_container bash -c "cmake -S . -B '$dir' -G Ninja -DCMAKE_BUILD_TYPE=$type \
+        -DENABLE_SANITIZERS=$sanitizers -DCMAKE_EXPORT_COMPILE_COMMANDS=ON >/dev/null \
+        && cmake --build '$dir'"
+    build_dir="$dir"
+}
+
+case "${1:-}" in
+    build) configure_and_build "${2:-}" ;;
+    test)  configure_and_build "${2:-}"; in_container ctest --test-dir "$build_dir" --output-on-failure ;;
+    app)   configure_and_build "${2:-}"; in_container "$build_dir/src/app/hasten" ;;
+    prototype)
+        kind=release
+        [[ "${2:-}" =~ ^(release|debug|checked)$ ]] && { kind="$2"; shift; }
+        configure_and_build "$kind"
+        in_container "$build_dir/prototypes/register/register_prototype" "${@:2}" ;;
+    shell) in_container bash ;;
+    "")    sed -n '2,11p' "$0"; exit 2 ;;
+    *)     in_container "$@" ;;
+esac
