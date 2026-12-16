@@ -1,0 +1,2 @@
+# Memory held for the life of the process by system libraries, not by our code.
+leak:libfontconfig

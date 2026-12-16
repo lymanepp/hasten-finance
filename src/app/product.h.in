@@ -1,0 +1,11 @@
+// Generated from the top-level CMakeLists.txt. Do not edit.
+#pragma once
+
+#include <QString>
+
+namespace product {
+inline QString name() { return QStringLiteral("@PRODUCT_NAME@"); }
+inline QString tagline() { return QStringLiteral("@PRODUCT_TAGLINE@"); }
+inline QString version() { return QStringLiteral("@PROJECT_VERSION@"); }
+inline QString url() { return QStringLiteral("@PRODUCT_URL@"); }
+} // namespace product

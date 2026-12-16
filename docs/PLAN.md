@@ -1,0 +1,221 @@
+# Hasten project plan
+
+## Goal and decision
+
+Build a desktop replacement for Quicken that keeps data private, holds decades of history and never makes you wait. Linux and Windows are both permanent, equal targets. Commit to the full build only after four checks pass: bank coverage, a one-month feed trial, a clean import of the old data, and a register prototype that works well on both systems.
+
+Bank coverage is confirmed, and a first import test of a large real-world file looks good. Feed quality and the register prototype are the main unknowns.
+
+**In the first release:** registers, splits, transfers, categories, tags, payee autofill, reconciliation, bank feeds, core reports and investment accounts.
+
+**Left out:** bill pay, tax filing, mobile apps, and budgeting or forecasting.
+
+## Name and open-source rules
+
+- **Easy to rename:** The name is defined in one place in the code. The file extension and database name stay neutral.
+- **References to Quicken:** Plain comparisons only, with no Quicken logo, colors or lookalike icon.
+- **License:** GPLv3 or later, which permits every open-source Qt module and keeps modified versions open when they are distributed.
+- **No real financial data in the repository, ever.** Tests, demos and screenshots use a generated 34-year dataset. Speed tests on real data run only on private machines.
+
+## What the importer must handle
+
+The reference case is a QIF export covering more than 30 years, with about 62,000 transactions and 140,000 security prices.
+
+- **Transfers:** QIF writes each transfer twice, once per account. Most pair exactly. The rest go to a review list and are never guessed.
+- **Cash-sweep funds:** These show income but no purchase. Treat them as cash.
+- **Shares added without a quantity or cost:** Old files contain both. Flag them for review.
+- **Old price formats:** Prices from before decimal trading are fractions such as 20 1/4, and some are blank.
+- **Possible duplicates:** Some identical transactions are real repeat purchases, so flag them and delete nothing.
+- **Dates:** QIF marks years from 2000 on with an apostrophe, as in 1/ 5'04, and pads with spaces.
+
+## Speed
+
+This much data is small for a modern database. Loaded into SQLite, the reference file takes 15 MB, and every everyday operation tested finished in under 30 milliseconds. A copy with ten times the transactions stayed under 160.
+
+| Operation | Reference file | 10× transactions | Budget on screen |
+| --- | --: | --: | --: |
+| Newest 200 rows of the largest register | 0.3 ms | 0.2 ms | 100 ms |
+| Entire largest register (about 7,600 rows) with running balance | 21 ms | 150 ms | 100 ms |
+| Balances for every account | 7 ms | 101 ms | 100 ms |
+| Search payees and memos across all years | 0.2 ms | 0.5 ms | 100 ms |
+| Save an edit and update the account balance | 0.6 ms | 11 ms | 50 ms |
+| Category totals by year, all history | 27 ms | 156 ms | 300 ms |
+| Import everything from scratch | 1.2 s | 4.4 s | 10 s |
+
+The measured columns are median database times from Python on a two-core cloud machine. They leave out screen drawing, and the import time leaves out about a third of a second of file reading. The budget column is the target on ordinary desktop hardware, drawing included.
+
+### Design rules that keep it fast
+
+1. **Draw only visible rows.** The register scrolls through thousands of rows but paints only a screenful at a time.
+2. **Never wait on the network.** Bank sync and price updates run in the background. The app opens and works normally while they run.
+3. **Compute balances; don't store them.** At these speeds cached totals aren't needed, and they are a common source of wrong balances.
+4. **Index for the real screens:** account and date, category and date, plus full-text search.
+5. **Store money as whole cents.** Shares and prices are stored as scaled whole numbers. This is both exact and fast.
+6. **Test speed on every change.** The build fails if an operation exceeds its budget on a generated dataset the size of the reference file, or twice its budget on a 10× copy.
+
+## Architecture
+
+One C++ desktop program with a SQLite file beside it, built from the same source for Linux and Windows. It needs no server and works offline.
+
+| Part | Choice | Why |
+| --- | --- | --- |
+| Language | Modern C++ (C++20) | Fast, and it gives full access to Qt |
+| Interface | Qt 6 with Qt Widgets | Mature editable tables and solid support on both systems. It doesn't depend on the GPU |
+| Look | One custom theme, light and dark, with a custom-drawn register | The app looks equally finished on both systems and doesn't lean on either one's default style |
+| Database | SQLite, on the computer's local disk | Fast enough with large headroom. Keep the live file off network shares and cloud-synced folders |
+| Bank feed | Background SimpleFIN sync, at most once a day | Each request can reach back 90 days, so days when the app is closed leave no gaps |
+| Secrets | Each system's own credential store | The SimpleFIN access URL can read your accounts and must never be stored in plain text |
+| Backups | Automatic daily snapshot to a folder the user chooses | Restore is tested, not assumed |
+
+### Why Qt
+
+Ubuntu and Kubuntu now use Wayland for their standard desktops, and Qt supports it well. C# with Avalonia was the runner-up and would be safer and quicker to write. Its Wayland support is [still experimental and off by default](https://avaloniaui.net/blog/release-12-1), which fails the requirement that Linux match Windows. Rust has strong memory safety, but its desktop toolkits have less mature editable tables.
+
+### Keeping C++ safe
+
+1. **Clear ownership.** Use smart pointers and Qt's parent ownership, with no manual `delete`.
+2. **Checked builds.** Run the tests with memory and undefined-behavior checkers on every change.
+3. **Rules in the database.** The database itself must refuse a transaction whose splits don't add up, so a bug in the interface can't save one. Phase 1 chooses and proves the method.
+4. **Separate core.** The accounting code has no Qt interface code in it, so it can be tested thoroughly on its own.
+
+### Supported systems
+
+| System | Role | Standard |
+| --- | --- | --- |
+| Kubuntu and Ubuntu, on Wayland | Permanent target | Full: function, speed, looks and display scaling |
+| Windows 11, native build | Permanent target | Full: the same tests and the same standard |
+| WSLg | Development only | Functional: cosmetic flaws found only here are not fixed |
+
+Every change is built and tested automatically on Linux and Windows, and a failure on either one blocks it. Each release ships a Windows installer and a Linux package. The database file is identical on both, so moving between systems means copying one file while the app is closed.
+
+### Data model
+
+This is the starting proposal. Phase 1 tests it, changes it where needed and approves the final design.
+
+- **Transaction:** account, date, payee, number, memo, cleared status. Every transaction has one or more **split** lines, and only splits carry category, tags and amount.
+- **Transfer:** one record linking its two sides, so an edit to one side can't leave the other behind.
+- **Investment event:** buy, sell, dividend, reinvestment, split, shares in or out. **Lots** are derived from events and can be rebuilt at any time.
+- **Feed inbox:** raw bank data is kept untouched and matched to your entries. A feed never overwrites something you typed.
+- **Change log:** every edit is recorded, which gives unlimited undo.
+- **Original record:** each imported row keeps its source QIF text, so any question about old data can be traced.
+
+The data stays in a standard SQLite file with a one-click CSV export, so you are never locked in again.
+
+## Phases
+
+Each phase ends with a test that passes or fails. The register prototype and the database design can both proceed during the feed trial. The importer starts once the database design is approved.
+
+```mermaid
+flowchart TD
+    C1["Check 1: Bank coverage (passed)"] --> D{"Go ahead?"}
+    C2["Check 2: Feed trial"] --> D
+    C3["Check 3: Old data"] --> D
+    C4["Check 4: Register prototype"] --> D
+    D --> P1["1. Database design"] --> P2["2. Importer"] --> P3["3. Register"] --> P4["4. Feeds"]
+    P4 --> P5["5. Reports"] --> P6["6. Investments"] --> P7["7. Parallel run"] --> R["First release"]
+```
+
+### Check 1: Bank coverage
+
+**Passed.** SimpleFIN supports every institution needed for the trial.
+
+### Check 2: One-month feed trial
+
+- [ ] Subscribe for one month ($1.50 plus tax) and connect every institution
+- [ ] Run a small nightly script that saves the raw responses
+- [ ] After 30 days, compare posted transactions with Quicken, account by account
+- [ ] Compare share counts with broker statements
+- [ ] Log every time a connection needs a new sign-in
+
+**Pass:** every posted transaction appears exactly once, and no important connection needs attention more than once in the month.
+
+### Check 3: Old data
+
+- [x] Parse a full QIF export and test splits, transfers and share history
+- [ ] Compare account balances and share counts with Quicken's own reports for the same date
+
+**Pass:** all active accounts match to the cent, all share counts match, and every difference in a closed account is explained.
+
+### Check 4: Register prototype
+
+- [ ] Set up a Kubuntu virtual machine for testing
+- [ ] Build the register in Qt with a 7,600-row generated account: scrolling, inline editing, splits and search
+- [ ] Run it on Kubuntu, Ubuntu and native Windows 11, at 100%, 125%, 150% and 200% display scaling
+- [ ] Confirm that it works on WSLg for development
+- [ ] Make the final check of looks and smoothness on real hardware, since a virtual machine can distort both
+
+**Pass:** it meets the speed budgets, stays sharp at every scaling level, works entirely from the keyboard, and looks good on both Linux and Windows.
+
+### Phase 1: Database design and review
+
+Settle the database before any permanent code depends on it, because it is the hardest part to change later. This phase can start during the feed trial. The register prototype uses a throwaway version of the database, and what it teaches feeds into the review.
+
+**Decisions to make**
+
+1. **Bookkeeping model:** full double entry, where every transaction balances to zero across accounts and categories, or single entry with linked transfers. Double entry catches more errors. Single entry is closer to how Quicken works.
+2. **Where totals live:** calculate each transaction's total from its split lines, or store it and have the database check it. SQLite can't enforce this with a simple rule, so the method must be proven here.
+3. **Transfers inside splits:** a paycheck can send money to several accounts in one transaction.
+4. **Investments:** how events, lots, stock splits and cash-sweep funds are stored. Shares and prices in the export need up to six decimal places.
+5. **Reconciliation and edits:** what happens when someone changes a transaction that has already been reconciled.
+6. **Bank feed matching:** how a downloaded item links to your entry, and how a repeated download is recognized.
+7. **History and undo:** what the change log records and how long it is kept.
+8. **Upgrades:** how a newer app version safely converts an older file, with an automatic backup first.
+
+**Review steps**
+
+- [ ] Write the design as a short document with a table diagram, the rules each table enforces, and the reason for each decision
+- [ ] Walk through hard cases on paper: a 19-line split, a transfer inside a split, a credit card payment, a reinvested dividend, a stock split, an unmatched 1990s transfer, and a duplicate download
+- [ ] Load the full Quicken export into the draft database on a private machine and check the totals
+- [ ] Rerun the speed tests on the draft, including the 10× copy
+- [ ] Try to break it: save unbalanced splits, orphaned transfers and half-finished edits, and confirm that the database refuses them
+- [ ] Get an independent review from someone, or a second AI model, that didn't write the design
+- [ ] Fix the findings and record the approval
+
+**Done when** every decision is written down, every hard case has a correct result, the bad data is refused, the speed budgets are met, and the design is approved. After that, changes are made only through numbered, tested upgrades.
+
+### Phase 2: Importer
+
+Turn the one-time analysis into a repeatable import that produces a review list of exceptions. **Done when** it can be rerun from a fresh export with the same result, and the check 3 comparison runs automatically.
+
+### Phase 3: Register
+
+Build entry, editing, splits, transfers, search, payee autofill and undo, all usable without a mouse. **Done when** every speed budget is met on Linux and Windows with the full data, and entering transactions is faster than in Quicken.
+
+### Phase 4: Feeds and reconciliation
+
+Add the background sync, matching to your entries, OFX/QFX/CSV import, and statement reconciliation. Import only posted transactions, since SimpleFIN doesn't promise that a pending item keeps its ID. **Done when** one full statement cycle reconciles for every bank and card account.
+
+### Phase 5: Reports
+
+Build spending by category, payee and tag, income and expense, net worth over time, and a tax-category report. **Done when** two full years of totals match Quicken's.
+
+### Phase 6: Investments
+
+Add holdings, lots, gains, dividends and prices. Start with taxable accounts, because cost basis for tax purposes matters there and not inside retirement accounts. **Done when** shares match every broker statement and taxable gains match a full year's Form 1099-B.
+
+### Phase 7: Parallel run and cutover
+
+Keep both systems current through three month-ends. **Done when** all three match with no unexplained difference and a backup has been restored successfully. Then archive the Quicken file along with a final QIF export.
+
+## Risks
+
+| Risk | Response |
+| --- | --- |
+| A bank connection breaks or is dropped | File import works for every account from phase 4, so a feed is a convenience and never a dependency |
+| SimpleFIN limits | Requests cover at most 90 days and about 24 are allowed per day. One daily sync stays well inside both |
+| Cost basis from the feed is wrong | Other apps have [reported mismatched cost basis](https://github.com/we-promise/sure/issues/5679) through SimpleFIN. Use the feed to check share counts only |
+| Lot choices missing from QIF | The export doesn't show which lots were sold. Rebuild open lots from the broker's records; keep past gains as Quicken reported them |
+| A bug silently corrupts data | Change log, daily snapshots, and a daily check that splits, transfers and share counts still add up |
+| The project grows without end | Nothing outside the first-release list is added before cutover |
+
+## Open decisions
+
+1. Is use on two computers at once needed? This plan assumes one user on one computer at a time. More would need a small sync service.
+2. Is investment performance (rate of return) needed, or only holdings, income and gains?
+
+## Sources
+
+- [SimpleFIN Bridge](https://beta-bridge.simplefin.org/): price and limits
+- [SimpleFIN developer notes](https://beta-bridge.simplefin.org/info/developers): request limits and access URL
+- [SimpleFIN protocol](https://www.simplefin.org/protocol.html): transaction IDs and pending items
+- [Avalonia 12.1 release notes](https://avaloniaui.net/blog/release-12-1): Wayland status
