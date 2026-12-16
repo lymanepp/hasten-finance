@@ -16,12 +16,20 @@
 //       shares and cash equal its Portfolio Value report (tab-separated).
 //       Prints counts only; --details also lists each failure, which names
 //       accounts and amounts. Exits 1 if any check fails.
+//
+//   hasten-tool report <file.hasten> [--qif <file.qif>] [--balances <report.csv>]
+//                      [--portfolio <report.txt>] [-o <page.html>]
+//       Writes a page to open in a browser for reviewing an import: the
+//       checks, each account beside Quicken, and every open review item.
+//       It holds financial details; by default it goes next to the database.
 #include "core/database.h"
 #include "core/ledger.h"
 #include "core/qif.h"
 #include "core/qif_import.h"
 #include "core/sha256.h"
 #include "core/validate.h"
+#include "files.h"
+#include "report.h"
 
 #include <cstdio>
 #include <chrono>
@@ -106,16 +114,6 @@ int qifStats(const std::string& path, bool showProblems)
             std::printf("  line %d: %s: %s\n", problem.line, problem.kind.c_str(), problem.detail.c_str());
     }
     return 0;
-}
-
-std::string readBytes(const std::string& path)
-{
-    std::ifstream in(path, std::ios::binary);
-    if (!in)
-        throw std::runtime_error("Can't read " + path);
-    std::stringstream buffer;
-    buffer << in.rdbuf();
-    return buffer.str();
 }
 
 int importCommand(const std::string& qifPath, const std::string& dbPath)
@@ -204,7 +202,9 @@ int usage()
     std::cerr << "Usage: hasten-tool qif-stats <file.qif> [--problems]\n"
                  "       hasten-tool import <file.qif> <new.hasten>\n"
                  "       hasten-tool validate <file.qif> <file.hasten> [--balances <report.csv>]\n"
-                 "                            [--portfolio <report.txt>] [--details]\n";
+                 "                            [--portfolio <report.txt>] [--details]\n"
+                 "       hasten-tool report <file.hasten> [--qif <file.qif>] [--balances <report.csv>]\n"
+                 "                          [--portfolio <report.txt>] [-o <page.html>]\n";
     return 2;
 }
 
@@ -218,6 +218,25 @@ int main(int argc, char* argv[])
             return qifStats(argv[2], argc > 3 && std::string(argv[3]) == "--problems");
         if (command == "import" && argc == 4)
             return importCommand(argv[2], argv[3]);
+        if (command == "report" && argc >= 3) {
+            std::string qifPath, balances, portfolio, output = std::string(argv[2]) + ".review.html";
+            for (int i = 3; i < argc; ++i) {
+                const std::string option = argv[i];
+                if (i + 1 >= argc)
+                    return usage();
+                if (option == "--qif")
+                    qifPath = argv[++i];
+                else if (option == "--balances")
+                    balances = argv[++i];
+                else if (option == "--portfolio")
+                    portfolio = argv[++i];
+                else if (option == "-o")
+                    output = argv[++i];
+                else
+                    return usage();
+            }
+            return reportCommand(argv[2], output, qifPath, balances, portfolio);
+        }
         if (command == "validate" && argc >= 4) {
             std::string balances, portfolio;
             bool details = false;
