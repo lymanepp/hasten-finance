@@ -40,6 +40,9 @@ jobs:
         with:
           version: "6.12.*"
           arch: win64_msvc2022_64
+          # aqtinstall 3.3.0, the newest release, can't find Qt 6.12.1 for Windows,
+          # which Qt now stores per compiler. Use a later commit until a release has the fix.
+          aqtsource: git+https://github.com/miurahr/aqtinstall.git@4c759852b1108cc801d8e24979136b895b5155d4
       - run: cmake -S . -B build -A x64
       - run: cmake --build build --config Release
       - run: ctest --test-dir build -C Release --output-on-failure
