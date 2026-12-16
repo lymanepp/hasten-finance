@@ -181,6 +181,20 @@ int main()
               "resolving the review item without fixing the transfer is refused");
         check(ledger.violations().empty(), "the file has no violations");
 
+        // Tax treatment is an option on investment accounts only.
+        check(attempt(ledger, [](Database& d) {
+                  d.exec("INSERT INTO account (name, kind, tax_treatment) VALUES ('Roth IRA', 'investment', 'tax_free')");
+              }) == "",
+              "an investment account can be tax-free");
+        check(attempt(ledger, [](Database& d) {
+                  d.exec("INSERT INTO account (name, kind, tax_treatment) VALUES ('Savings', 'bank', 'tax_deferred')");
+              }) == "error",
+              "a bank account can't be tax-deferred");
+        check(attempt(ledger, [](Database& d) {
+                  d.exec("INSERT INTO account (name, kind) VALUES ('Pension', 'retirement')");
+              }) == "error",
+              "retirement is not an account kind");
+
         // Categories.
         check(attempt(ledger, [](Database& d) {
                   d.exec("INSERT INTO category (parent_id, name, kind) VALUES (1, 'Bonus', 'income')");

@@ -8,10 +8,14 @@
 CREATE TABLE account (
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL UNIQUE COLLATE NOCASE CHECK (name <> ''),
-    kind TEXT NOT NULL CHECK (kind IN ('bank', 'cash', 'credit_card', 'asset', 'liability',
-                                       'investment', 'retirement')),
+    kind TEXT NOT NULL CHECK (kind IN ('bank', 'cash', 'credit_card', 'asset', 'liability', 'investment')),
+    -- An option on investment accounts: a brokerage account is taxable, a
+    -- traditional IRA or 401(k) tax-deferred, a Roth IRA, HSA or 529 tax-free.
+    tax_treatment TEXT NOT NULL DEFAULT 'taxable'
+        CHECK (tax_treatment IN ('taxable', 'tax_deferred', 'tax_free')),
     description TEXT NOT NULL DEFAULT '',
-    closed INTEGER NOT NULL DEFAULT 0 CHECK (closed IN (0, 1))
+    closed INTEGER NOT NULL DEFAULT 0 CHECK (closed IN (0, 1)),
+    CHECK (kind = 'investment' OR tax_treatment = 'taxable')
 ) STRICT;
 
 CREATE TABLE category (
@@ -232,7 +236,7 @@ UNION ALL
 UNION ALL
     SELECT i.txn_id, 'not_investment_account', a.name
     FROM invest i JOIN txn t ON t.id = i.txn_id JOIN account a ON a.id = t.account_id
-    WHERE a.kind NOT IN ('investment', 'retirement')
+    WHERE a.kind <> 'investment'
 UNION ALL
     SELECT i.txn_id, 'missing_security', i.action
     FROM invest i JOIN invest_action ia ON ia.name = i.action
@@ -260,7 +264,8 @@ BEGIN
     SELECT group_id, 'account', NEW.id, 'insert',
            NULL,
            json_object('id', NEW.id, 'name', NEW.name, 'kind', NEW.kind,
-                       'description', NEW.description, 'closed', NEW.closed)
+                       'tax_treatment', NEW.tax_treatment, 'description', NEW.description,
+                       'closed', NEW.closed)
     FROM session_state;
 END;
 
@@ -270,9 +275,11 @@ BEGIN
     INSERT INTO change_log (group_id, table_name, row_id, action, before, after)
     SELECT group_id, 'account', NEW.id, 'update',
            json_object('id', OLD.id, 'name', OLD.name, 'kind', OLD.kind,
-                       'description', OLD.description, 'closed', OLD.closed),
+                       'tax_treatment', OLD.tax_treatment, 'description', OLD.description,
+                       'closed', OLD.closed),
            json_object('id', NEW.id, 'name', NEW.name, 'kind', NEW.kind,
-                       'description', NEW.description, 'closed', NEW.closed)
+                       'tax_treatment', NEW.tax_treatment, 'description', NEW.description,
+                       'closed', NEW.closed)
     FROM session_state;
 END;
 
@@ -282,7 +289,8 @@ BEGIN
     INSERT INTO change_log (group_id, table_name, row_id, action, before, after)
     SELECT group_id, 'account', OLD.id, 'delete',
            json_object('id', OLD.id, 'name', OLD.name, 'kind', OLD.kind,
-                       'description', OLD.description, 'closed', OLD.closed),
+                       'tax_treatment', OLD.tax_treatment, 'description', OLD.description,
+                       'closed', OLD.closed),
            NULL
     FROM session_state;
 END;

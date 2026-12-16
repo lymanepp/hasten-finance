@@ -31,7 +31,7 @@ erDiagram
 
 | Table | Holds | Rules the database enforces |
 | --- | --- | --- |
-| `account` | Name, kind (bank, cash, credit card, asset, liability, investment, retirement), description, closed flag | Name unique; kind from the list |
+| `account` | Name, kind (bank, cash, credit card, asset, liability, investment), tax treatment, description, closed flag | Name unique; kind from the list. Tax treatment is an option on investment accounts (taxable, tax-deferred or tax-free) and is taxable for every other kind |
 | `category` | Name, parent (for `Auto:Fuel`), income or expense, tax line, hidden flag | Name unique under its parent; a child has the parent's income or expense kind |
 | `tag` | Name, description | Name unique |
 | `txn` | Account, date, number, payee, memo, cleared status (none, cleared, reconciled), void flag, source line | Valid date; cleared status from the list; at least one split line |
@@ -110,7 +110,7 @@ What the reference export contains, and how each part maps:
 
 | QIF | Becomes |
 | --- | --- |
-| `!Account` (types `Bank`, `CCard`, `Cash`, `Oth A`, `Oth L`, `Invst`, `Port`, `401(k)/403(b)`) | `account`, with the kind mapped |
+| `!Account` (types `Bank`, `CCard`, `Cash`, `Oth A`, `Oth L`, `Invst`, `Port`, `401(k)/403(b)`) | `account`, with the kind mapped; every investment type becomes `investment`. QIF doesn't say which accounts are tax-deferred, so all are imported as taxable and marked afterwards |
 | `!Type:Cat` | `category`; `Parent:Child` names become the tree |
 | `!Type:Tag` | `tag`. `Category/Tag` in transactions gives the line's tag |
 | `!Type:Bank`, `CCard`, `Oth A`, `Oth L` records | `txn` and `split`. `S`, `E` and `$` lines are split lines; otherwise `L` and `T` make one line |
