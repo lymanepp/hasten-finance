@@ -1,0 +1,48 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""tools/feed/claim: connect Hasten's feed trial to SimpleFIN.
+
+Asks for a SimpleFIN setup token at a hidden prompt, exchanges it once for
+the access URL, keeps that in Windows Credential Manager, and checks it by
+asking SimpleFIN for balances only. Prints counts, never the token, the
+access URL, or account details.
+
+  tools/feed/claim            first connection
+  tools/feed/claim --replace  swap in a new connection for the stored one
+"""
+import getpass
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import simplefin  # noqa: E402
+
+
+def main():
+    if simplefin.stored() and "--replace" not in sys.argv[1:]:
+        print("A SimpleFIN connection is already stored. Use --replace to swap in a new one.")
+        return 1
+    token = getpass.getpass("Paste the SimpleFIN setup token (it won't be shown), then Enter: ")
+    if not token.strip():
+        print("No token given; nothing changed.")
+        return 1
+    url = simplefin.claim(token)
+    del token
+    simplefin.store(url)
+    accounts, institutions, messages = simplefin.summary(simplefin.accounts(url, balances_only=True))
+    del url
+    print(f"Connected and stored in Windows Credential Manager as {simplefin.TARGET}.")
+    print(f"SimpleFIN sees {accounts} accounts at {institutions} institutions"
+          + (f", with {messages} messages about connections." if messages else "."))
+    print("The setup token is used up now; SimpleFIN won't accept it again.")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except simplefin.FeedError as error:
+        print(f"Error: {error}", file=sys.stderr)
+        sys.exit(1)
+    except KeyboardInterrupt:
+        sys.exit(130)
