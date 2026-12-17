@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "dateedit.h"
-#include "importdialog.h"
 #include "mainwindow.h"
+#include "newledgerdialog.h"
 #include "core/ledger.h"
 #include "core/schema.h"
 
@@ -12,6 +12,7 @@
 #include <QDir>
 #include <QDockWidget>
 #include <QFile>
+#include <QFileInfo>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
@@ -20,6 +21,8 @@
 #include <QPlainTextEdit>
 #include <QPointer>
 #include <QPushButton>
+#include <QRadioButton>
+#include <QRegularExpression>
 #include <QSettings>
 #include <QStatusBar>
 #include <QTableView>
@@ -58,58 +61,86 @@ private slots:
         qInfo("%lld locales, %d use ISO dates", static_cast<long long>(locales.size()), iso);
     }
 
-    // File: New, Open, Import and Exit, in that order. New makes an empty
-    // ledger and opens it, and refuses a file that is already there.
+    // File: New, Open, Import (not yet), the recent ledgers, and Exit.
     void fileMenu()
     {
+        QTemporaryDir settings, dir;
+        QVERIFY(settings.isValid() && dir.isValid());
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
         MainWindow window;
         window.show();
-        QMenu* file = nullptr;
-        for (auto* menu : window.menuBar()->findChildren<QMenu*>(Qt::FindDirectChildrenOnly))
-            if (menu->title() == QStringLiteral("&File"))
-                file = menu;
-        QVERIFY(file);
-        QStringList items;
-        for (auto* action : file->actions())
-            items << (action->isSeparator() ? QStringLiteral("|") : action->text());
-        QCOMPARE(items, (QStringList{"&New…", "&Open…", "|", "&Import…", "|", "E&xit"}));
+        QCOMPARE(menuItems(window), (QStringList{"&New…", "&Open…", "|", "&Import…", "|", "E&xit"}));
+        QVERIFY(!window.findChild<QAction*>(QStringLiteral("importTransactions"))->isEnabled());
         QCOMPARE(window.findChild<QAction*>(QStringLiteral("newLedger"))->shortcut(), QKeySequence(QKeySequence::New));
         QCOMPARE(window.findChild<QAction*>(QStringLiteral("openLedger"))->shortcut(), QKeySequence(QKeySequence::Open));
 
-        QTemporaryDir dir;
-        QVERIFY(dir.isValid());
-        const auto path = dir.filePath(QStringLiteral("Fresh start.hasten"));
-        QVERIFY(window.newLedger(path));
-        QVERIFY(QFile::exists(path));
+        // New, empty, in a folder that doesn't exist yet.
+        const auto folder = dir.filePath(QStringLiteral("Ledgers/Family"));
+        QVERIFY(create(window, QStringLiteral("Fresh start"), folder));
+        const auto fresh = QDir(folder).filePath(QStringLiteral("Fresh start.hasten"));
+        QVERIFY(QFile::exists(fresh));
         QVERIFY(window.windowTitle().contains(QStringLiteral("Fresh start.hasten")));
         QCOMPARE(window.findChild<QTableView*>()->model()->rowCount(), 0);
         QCOMPARE(window.findChild<QTreeWidget*>()->topLevelItemCount(), 0);
         QCOMPARE(window.findChild<QLabel*>(QStringLiteral("registerTitle"))->text(), QStringLiteral("No accounts yet"));
         {
-            core::Database db(path.toStdString(), core::Database::Mode::Inspect);
+            core::Database db(fresh.toStdString(), core::Database::Mode::Inspect);
             QCOMPARE(db.queryInt("PRAGMA user_version"), static_cast<std::int64_t>(core::kSchemaVersion));
             QCOMPARE(db.queryInt("SELECT count(*) FROM account"), 0);
         }
+        // Recent ledgers appear without ".hasten", the open one ticked, the
+        // full path as a tip.
+        QCOMPARE(menuItems(window),
+                 (QStringList{"&New…", "&Open…", "|", "&Import…", "|", "&1 Fresh start ✓", "|", "E&xit"}));
+        QCOMPARE(recent(window, 0)->toolTip(), QDir::toNativeSeparators(QFileInfo(fresh).canonicalFilePath()));
 
-        // A second New at the same name is refused with a warning, and the
-        // file is left as it was.
-        QFile mine(dir.filePath(QStringLiteral("mine.hasten")));
-        QVERIFY(mine.open(QIODevice::WriteOnly));
-        mine.write("not a ledger");
-        mine.close();
-        QString warning;
-        QTimer::singleShot(0, [&warning] {
+        // A name already used in that folder is refused; the file is untouched.
+        const auto contents = [&fresh] {
+            QFile file(fresh);
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray{};
+        };
+        const auto before = contents();
+        QVERIFY(!before.isEmpty());
+        QVERIFY(!create(window, QStringLiteral("Fresh start.hasten"), folder, QStringLiteral("already exists")));
+        QCOMPARE(contents(), before);
+
+        // Two files with one name show their folders. "&" shows as itself.
+        QVERIFY(create(window, QStringLiteral("Mom & Dad"), folder));
+        QVERIFY(create(window, QStringLiteral("Mom & Dad"), dir.filePath(QStringLiteral("Archive"))));
+        QCOMPARE(menuItems(window).mid(5, 3), (QStringList{"&1 Mom && Dad (Archive) ✓", "&2 Mom && Dad (Family)",
+                                                           "&3 Fresh start"}));
+        // Choosing one opens it and moves it to the top.
+        recent(window, 2)->trigger();
+        QVERIFY(window.windowTitle().contains(QStringLiteral("Fresh start.hasten")));
+        QCOMPARE(menuItems(window).mid(5, 3), (QStringList{"&1 Fresh start ✓", "&2 Mom && Dad (Archive)",
+                                                           "&3 Mom && Dad (Family)"}));
+        // At most nine.
+        for (int i = 0; i < 10; ++i)
+            QVERIFY(create(window, QStringLiteral("Year %1").arg(2015 + i), folder));
+        QCOMPARE(menuItems(window).mid(5, 10).filter(QRegularExpression(QStringLiteral("^&\\d "))).size(), 9);
+        QCOMPARE(menuItems(window)[5], QStringLiteral("&1 Year 2024 ✓"));
+        QCOMPARE(menuItems(window)[13], QStringLiteral("&9 Year 2016"));
+
+        // A missing ledger offers to leave the list.
+        QVERIFY(QFile::remove(QDir(folder).filePath(QStringLiteral("Year 2020.hasten"))));
+        QString question;
+        QTimer::singleShot(0, [&question] {
             if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
-                warning = box->text();
-                box->accept();
+                question = box->text();
+                box->button(QMessageBox::Yes)->click();
             }
         });
-        QVERIFY(!window.newLedger(mine.fileName()));
-        QVERIFY2(warning.contains(QStringLiteral("already exists")), qPrintable(warning));
-        QVERIFY(mine.open(QIODevice::ReadOnly));
-        QCOMPARE(mine.readAll(), QByteArray("not a ledger"));
-        QVERIFY(window.windowTitle().contains(QStringLiteral("Fresh start.hasten")));
-        QVERIFY(QDir(dir.path()).entryList({QStringLiteral(".hasten-*")}, QDir::Dirs | QDir::Hidden).isEmpty());
+        recent(window, 4)->trigger();
+        QVERIFY2(question.contains(QStringLiteral("Year 2020.hasten")), qPrintable(question));
+        QVERIFY(window.windowTitle().contains(QStringLiteral("Year 2024.hasten")));
+        QVERIFY(!menuItems(window).join(u'\n').contains(QStringLiteral("Year 2020")));
+        QCOMPARE(menuItems(window)[5], QStringLiteral("&1 Year 2024 ✓"));
+
+        // The next launch reopens the most recent ledger.
+        MainWindow next;
+        QVERIFY(next.windowTitle().contains(QStringLiteral("Sample accounts")));
+        next.openLast();
+        QVERIFY(next.windowTitle().contains(QStringLiteral("Year 2024.hasten")));
     }
 
     void importFromMenu()
@@ -130,13 +161,13 @@ private slots:
         QVERIFY(put(portfolio, "Portfolio Value - As of 1/3/2024\n\tBroker\n\t-Cash-\t\t\t\t\t\t\t5.00\n"));
         MainWindow window;
         window.show();
-        auto* action = window.findChild<QAction*>(QStringLiteral("importQuicken"));
+        auto* action = window.findChild<QAction*>(QStringLiteral("newLedger"));
         QVERIFY(action);
         action->trigger();
-        QPointer<ImportDialog> dialog = window.findChild<ImportDialog*>();
+        QPointer<NewLedgerDialog> dialog = window.findChild<NewLedgerDialog*>();
         QVERIFY(dialog && dialog->isModal());
         dialog->findChild<QLineEdit*>(QStringLiteral("qifSource"))->setText(source);
-        dialog->findChild<QLineEdit*>(QStringLiteral("ledgerPath"))->setText(destination);
+        place(*dialog, destination);
         dialog->findChild<QLineEdit*>(QStringLiteral("balanceReport"))->setText(csv);
         dialog->findChild<QLineEdit*>(QStringLiteral("portfolioReport"))->setText(portfolio);
         auto* save = dialog->findChild<QPushButton*>(QStringLiteral("saveImport"));
@@ -158,6 +189,18 @@ private slots:
         auto* table = window.findChild<QTableView*>();
         QCOMPARE(table->model()->rowCount(), 1);
         QCOMPARE(table->model()->index(0, 4).data().toString(), QStringLiteral("12.34"));
+        // The ledger reopens on the account last viewed in it.
+        auto* tree = window.findChild<QTreeWidget*>();
+        const auto broker = tree->findItems(QStringLiteral("Broker"), Qt::MatchExactly | Qt::MatchRecursive);
+        QCOMPARE(broker.size(), 1);
+        emit tree->itemClicked(broker.first(), 0);
+        auto* title = window.findChild<QLabel*>(QStringLiteral("registerTitle"));
+        QCOMPARE(title->text(), QStringLiteral("Broker"));
+        {
+            MainWindow next;
+            next.openLast();
+            QCOMPARE(next.findChild<QLabel*>(QStringLiteral("registerTitle"))->text(), QStringLiteral("Broker"));
+        }
         core::Database db(destination.toStdString(), core::Database::Mode::Inspect);
         QCOMPARE(db.queryInt("SELECT count(*) FROM review WHERE kind='unknown_account'"), 1);
         QCOMPARE(db.queryInt("SELECT count(*) FROM txn"), 2);
@@ -176,14 +219,14 @@ private slots:
         MainWindow window;
         const auto initial = window.windowTitle();
         {
-            ImportDialog dialog(&window);
+            NewLedgerDialog dialog(&window);
             dialog.show();
             auto* run = dialog.findChild<QPushButton*>(QStringLiteral("runImport"));
             auto* save = dialog.findChild<QPushButton*>(QStringLiteral("saveImport"));
             auto* status = dialog.findChild<QLabel*>(QStringLiteral("importStatus"));
             auto* report = dialog.findChild<QLineEdit*>(QStringLiteral("balanceReport"));
             dialog.findChild<QLineEdit*>(QStringLiteral("qifSource"))->setText(source);
-            dialog.findChild<QLineEdit*>(QStringLiteral("ledgerPath"))->setText(destination);
+            place(dialog, destination);
             QFile csv(dir.filePath(QStringLiteral("report.csv")));
             QVERIFY(csv.open(QIODevice::WriteOnly));
             csv.write("Account Balances - As of 1/3/2024,,\n,Wallet,\n");
@@ -217,10 +260,10 @@ private slots:
             QVERIFY(winner.remove());
         }
         {
-            ImportDialog dialog(&window);
+            NewLedgerDialog dialog(&window);
             dialog.show();
             dialog.findChild<QLineEdit*>(QStringLiteral("qifSource"))->setText(source);
-            dialog.findChild<QLineEdit*>(QStringLiteral("ledgerPath"))->setText(destination);
+            place(dialog, destination);
             dialog.findChild<QPushButton*>(QStringLiteral("runImport"))->click();
             dialog.reject();
             QTRY_VERIFY(!dialog.isVisible());
@@ -231,12 +274,12 @@ private slots:
             QVERIFY(existing.open(QIODevice::WriteOnly));
             existing.write("mine");
             existing.close();
-            ImportDialog dialog(&window);
+            NewLedgerDialog dialog(&window);
             dialog.show();
             auto* run = dialog.findChild<QPushButton*>(QStringLiteral("runImport"));
             auto* status = dialog.findChild<QLabel*>(QStringLiteral("importStatus"));
             dialog.findChild<QLineEdit*>(QStringLiteral("qifSource"))->setText(source);
-            dialog.findChild<QLineEdit*>(QStringLiteral("ledgerPath"))->setText(destination);
+            place(dialog, destination);
             run->click();
             QTRY_VERIFY(run->isVisible());
             QVERIFY2(status->text().contains(QStringLiteral("already exists")), qPrintable(status->text()));
@@ -480,6 +523,65 @@ private slots:
 
 private:
     QTemporaryDir settings_;
+
+    // The File menu as text: "|" for a separator, "✓" after a ticked item.
+    static QStringList menuItems(MainWindow& window)
+    {
+        QStringList items;
+        for (auto* action : fileMenu(window)->actions())
+            if (action->isVisible())
+                items << (action->isSeparator() ? QStringLiteral("|")
+                                                : action->text() + (action->isChecked() ? QStringLiteral(" ✓") : QString{}));
+        return items;
+    }
+    static QMenu* fileMenu(MainWindow& window)
+    {
+        for (auto* menu : window.menuBar()->findChildren<QMenu*>(Qt::FindDirectChildrenOnly))
+            if (menu->title() == QStringLiteral("&File"))
+                return menu;
+        return nullptr;
+    }
+    // The n-th recent ledger in the File menu, counting from 0.
+    static QAction* recent(MainWindow& window, int n)
+    {
+        int seen = 0;
+        for (auto* action : fileMenu(window)->actions())
+            if (action->data().isValid() && seen++ == n)
+                return action;
+        return nullptr;
+    }
+    // File → New, empty. Returns whether it was created and opened; when it
+    // isn't, `refusal` must appear in the dialog's message.
+    static bool create(MainWindow& window, const QString& name, const QString& folder, const QString& refusal = {})
+    {
+        window.findChild<QAction*>(QStringLiteral("newLedger"))->trigger();
+        QPointer<NewLedgerDialog> dialog = window.findChild<NewLedgerDialog*>();
+        if (!dialog)
+            return false;
+        dialog->findChild<QLineEdit*>(QStringLiteral("ledgerName"))->setText(name);
+        dialog->findChild<QLineEdit*>(QStringLiteral("ledgerFolder"))->setText(QDir::toNativeSeparators(folder));
+        dialog->findChild<QPushButton*>(QStringLiteral("runImport"))->click();
+        if (!dialog)
+            return true;
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        if (!dialog)
+            return true;
+        const auto message = dialog->findChild<QLabel*>(QStringLiteral("importStatus"))->text();
+        const bool open = dialog->isVisible();
+        dialog->reject();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        if (!refusal.isEmpty() && !message.contains(refusal))
+            qWarning("Unexpected message: %s", qPrintable(message));
+        return !open;
+    }
+    // Aims a New Ledger dialog's Quicken start at `path`.
+    static void place(NewLedgerDialog& dialog, const QString& path)
+    {
+        const QFileInfo info(path);
+        dialog.findChild<QRadioButton*>(QStringLiteral("startQuicken"))->setChecked(true);
+        dialog.findChild<QLineEdit*>(QStringLiteral("ledgerName"))->setText(info.completeBaseName());
+        dialog.findChild<QLineEdit*>(QStringLiteral("ledgerFolder"))->setText(info.absolutePath());
+    }
 };
 
 QTEST_MAIN(ShellTest)

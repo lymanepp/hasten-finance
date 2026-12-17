@@ -4,9 +4,21 @@ The next milestone is a keyboard-usable shell with an account list and a read-on
 
 ## First read-only preview
 
-The Accounts dock can be dragged, floated, hidden or placed on either side from View. Its layout persists between launches. Start with sample data, or use the File menu: **New** (Ctrl+N) makes an empty ledger, refusing an existing file; **Open** (Ctrl+O) shows a ledger read-only; **Import** brings in a Quicken export; **Exit** (Ctrl+Q on Linux, Alt+F4 on Windows). All accounts use a register for now. The account bar shows current total value including holdings. The register shows one row per transaction with a running cash balance, as in Quicken; a split transaction shows "--Split--" and its total. A dedicated investments view is planned later.
+The Accounts dock can be dragged, floated, hidden or placed on either side from View. Its layout persists between launches. Use the File menu for ledgers. Creating one is rare; switching between them is common. All accounts use a register for now. The account bar shows current total value including holdings. The register shows one row per transaction with a running cash balance, as in Quicken; a split transaction shows "--Split--" and its total. A dedicated investments view is planned later.
 
 The following sections describe the target behavior. Filtering, editing and full shortcut coverage remain future work.
+
+## Ledger files
+
+The File menu holds:
+
+- **New…** (Ctrl+N): a name and folder (`Documents/Hasten` by default), starting from an empty ledger or from Quicken data. A Quicken start imports a QIF export, checks it and, given Quicken's reports, compares balances and holdings, all before anything is saved. An existing file is never replaced.
+- **Open…** (Ctrl+O): any ledger, read-only for now.
+- **Import…**: transactions into the open ledger, from files and downloads. Inactive until Phase 4. Converting from Quicken belongs to New.
+- **Recent ledgers**: up to nine, newest first, numbered for Alt+F then a digit. Names show without ".hasten", with the folder added when two share a name; the open ledger is ticked and the full path is the tip. Choosing a missing one offers to remove it from the list.
+- **Exit**: Ctrl+Q on Linux, Alt+F4 on Windows.
+
+At launch the most recent ledger reopens, on the account last viewed in it. A file named on the command line opens instead. With neither, as on the first run, the sample accounts show.
 
 ## Moving between accounts
 

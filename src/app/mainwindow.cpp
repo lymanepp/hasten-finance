@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "mainwindow.h"
-#include "importdialog.h"
+#include "newledgerdialog.h"
 #include "product.h"
 #include "dateedit.h"
 #include "registermodel.h"
 #include "splitdialog.h"
 #include "core/balances.h"
-#include "core/import_file.h"
 #include "core/ledger.h"
 #include "core/money.h"
 
@@ -17,6 +16,7 @@
 #include <QDate>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QDir>
 #include <QDockWidget>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -26,6 +26,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenuBar>
+#include <QMap>
 #include <QMessageBox>
 #include <QScrollBar>
 #include <QSettings>
@@ -75,37 +76,37 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
 {
     resize(1160, 720);
     auto* file = menuBar()->addMenu(tr("&File"));
-    const QString ledgers = tr("Hasten ledgers (*.hasten);;All files (*)");
-    auto* create = file->addAction(tr("&New…"), this, [this, ledgers] {
-        QFileDialog picker(this, tr("New Hasten ledger"), {}, ledgers);
-        picker.setAcceptMode(QFileDialog::AcceptSave);
-        picker.setOption(QFileDialog::DontConfirmOverwrite); // An existing file is refused, never replaced.
-        picker.setDefaultSuffix(QStringLiteral("hasten"));
-        if (picker.exec() == QDialog::Accepted)
-            newLedger(picker.selectedFiles().first());
+    auto* create = file->addAction(tr("&New…"), this, [this] {
+        auto* dialog = new NewLedgerDialog(this);
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        connect(dialog, &QDialog::accepted, this, [this, dialog] { openLedger(dialog->destination()); });
+        dialog->open();
     });
     create->setShortcut(QKeySequence::New);
     create->setObjectName(QStringLiteral("newLedger"));
-    auto* open = file->addAction(tr("&Open…"), this, [this, ledgers] {
-        const auto path = QFileDialog::getOpenFileName(this, tr("Open Hasten ledger"), {}, ledgers);
+    auto* open = file->addAction(tr("&Open…"), this, [this] {
+        const auto folder = path_.isEmpty() ? NewLedgerDialog::defaultFolder() : QFileInfo(path_).absolutePath();
+        const auto path = QFileDialog::getOpenFileName(this, tr("Open Hasten ledger"), folder,
+                                                       tr("Hasten ledgers (*.hasten);;All files (*)"));
         if (!path.isEmpty())
             openLedger(path);
     });
     open->setShortcut(QKeySequence::Open);
     open->setObjectName(QStringLiteral("openLedger"));
     file->addSeparator();
-    auto* importAction = file->addAction(tr("&Import…"), this, [this] {
-        auto* dialog = new ImportDialog(this);
-        dialog->setAttribute(Qt::WA_DeleteOnClose);
-        connect(dialog, &QDialog::accepted, this, [this, dialog] { openLedger(dialog->destination()); });
-        dialog->open();
-    });
-    importAction->setStatusTip(tr("Import a Quicken QIF export into a new ledger"));
-    importAction->setObjectName(QStringLiteral("importQuicken"));
-    file->addSeparator();
+    // Bringing transactions into the open ledger arrives with downloads.
+    // A Quicken conversion is a way to start a new ledger, under New.
+    auto* importAction = file->addAction(tr("&Import…"));
+    importAction->setEnabled(false);
+    importAction->setStatusTip(tr("Importing transactions into this ledger isn't available yet. "
+                                  "To start from Quicken data, use File → New."));
+    importAction->setObjectName(QStringLiteral("importTransactions"));
+    recentStart_ = file->addSeparator();
+    recentEnd_ = file->addSeparator();
     auto* exit = file->addAction(tr("E&xit"), this, &QWidget::close);
     exit->setShortcut(QKeySequence::Quit); // Ctrl+Q on Linux; Windows uses Alt+F4.
     exit->setObjectName(QStringLiteral("exitApp"));
+    file_ = file;
 
     auto* view = menuBar()->addMenu(tr("&View"));
     dock_ = new QDockWidget(tr("Accounts"), this);
@@ -287,15 +288,90 @@ void MainWindow::closeEvent(QCloseEvent* event)
     QMainWindow::closeEvent(event);
 }
 
-bool MainWindow::newLedger(const QString& path)
+QString MainWindow::canonical(const QString& path)
 {
-    try {
-        core::createLedger(QFileInfo(path).filesystemAbsoluteFilePath());
-    } catch (const std::exception& error) {
-        QMessageBox::warning(this, tr("Cannot create ledger"), QString::fromUtf8(error.what()));
-        return false;
+    const QFileInfo info(path);
+    const auto real = info.canonicalFilePath();
+    return real.isEmpty() ? info.absoluteFilePath() : real;
+}
+
+QStringList MainWindow::recentFiles()
+{
+    return QSettings().value(QStringLiteral("recentFiles")).toStringList();
+}
+
+void MainWindow::addRecent(const QString& path)
+{
+    auto list = recentFiles();
+    list.removeAll(path);
+    list.prepend(path);
+    while (list.size() > kRecent)
+        list.removeLast();
+    QSettings().setValue(QStringLiteral("recentFiles"), list);
+}
+
+void MainWindow::fillRecent()
+{
+    for (auto* action : recent_)
+        delete action;
+    recent_.clear();
+    const auto list = recentFiles();
+    // A name alone, unless two files share it: then add the folder.
+    QMap<QString, int> names;
+    for (const auto& path : list)
+        ++names[QFileInfo(path).completeBaseName().toCaseFolded()];
+    int number = 0;
+    for (const auto& path : list) {
+        const QFileInfo info(path);
+        const auto ext = info.suffix().compare(QStringLiteral("hasten"), Qt::CaseInsensitive) == 0;
+        auto name = ext ? info.completeBaseName() : info.fileName();
+        if (names.value(info.completeBaseName().toCaseFolded()) > 1)
+            name = tr("%1 (%2)").arg(name, info.dir().dirName());
+        name.replace(u'&', QStringLiteral("&&"));
+        auto* action = new QAction(QStringLiteral("&%1 %2").arg(++number).arg(name), file_);
+        action->setToolTip(QDir::toNativeSeparators(path));
+        action->setStatusTip(QDir::toNativeSeparators(path));
+        action->setCheckable(true);
+        action->setChecked(path == path_);
+        action->setData(path);
+        connect(action, &QAction::triggered, this, [this, path] { openRecent(path); });
+        file_->insertAction(recentEnd_, action);
+        recent_.push_back(action);
     }
-    return openLedger(path);
+    recentEnd_->setVisible(!list.isEmpty());
+}
+
+void MainWindow::openRecent(const QString& path)
+{
+    if (QFileInfo::exists(path)) {
+        if (path != path_)
+            openLedger(path);
+        else
+            fillRecent(); // Keep the tick on the open file.
+        return;
+    }
+    const auto answer = QMessageBox::question(
+        this, tr("Ledger not found"),
+        tr("%1 isn't there any more. It may have been moved, renamed or deleted, or be on a drive "
+           "that isn't connected.\n\nRemove it from the list?").arg(QDir::toNativeSeparators(path)));
+    if (answer == QMessageBox::Yes) {
+        auto list = recentFiles();
+        list.removeAll(path);
+        QSettings().setValue(QStringLiteral("recentFiles"), list);
+    }
+    fillRecent();
+}
+
+void MainWindow::openLast()
+{
+    const auto list = recentFiles();
+    if (list.isEmpty())
+        return;
+    if (QFileInfo::exists(list.first()))
+        openLedger(list.first());
+    else
+        statusBar()->showMessage(tr("%1 isn't there any more. Showing the sample accounts.")
+                                     .arg(QDir::toNativeSeparators(list.first())));
 }
 
 bool MainWindow::openLedger(const QString& path)
@@ -325,7 +401,14 @@ bool MainWindow::openLedger(const QString& path)
         // Open the first open account, or the first of all if every one is
         // closed. A new ledger has none: account 0 shows an empty register.
         const auto first = std::find_if(rows.begin(), rows.end(), [](const AccountRow& row) { return row.group != 4; });
-        const qint64 start = rows.empty() ? 0 : first != rows.end() ? first->id : rows.front().id;
+        qint64 start = rows.empty() ? 0 : first != rows.end() ? first->id : rows.front().id;
+        // Reopen on the account last viewed in this file, if it's still there.
+        if (!demo) {
+            const auto last = QSettings().value(QStringLiteral("lastAccounts")).toMap().value(canonical(path));
+            if (last.isValid() && std::any_of(rows.begin(), rows.end(),
+                                              [&](const AccountRow& row) { return row.id == last.toLongLong(); }))
+                start = last.toLongLong();
+        }
         model_->load(*db, start);
         db_ = std::move(db);
         accountRows_ = std::move(rows);
@@ -334,11 +417,20 @@ bool MainWindow::openLedger(const QString& path)
         future_.clear();
         active_ = start;
         fillAccounts();
+        path_ = demo ? QString{} : canonical(path);
+        if (!demo)
+            addRecent(path_);
+        fillRecent();
         setWindowTitle(tr("%1 — %2 (read-only)").arg(product::name(),
             demo ? tr("Sample accounts") : QFileInfo(path).fileName()));
+        if (demo)
+            statusBar()->showMessage(tr("Sample accounts. Use File → New to start your own ledger, "
+                                        "or File → Open to open one."));
+        else
+            statusBar()->clearMessage();
         if (accountRows_.empty()) {
             title_->setText(tr("No accounts yet"));
-            statusBar()->showMessage(tr("This ledger has no accounts. Use File → Import to bring in a Quicken export."));
+            statusBar()->showMessage(tr("This ledger has no accounts yet."));
             updateActions();
             return true;
         }
@@ -515,6 +607,12 @@ bool MainWindow::showVisit(Visit visit)
         }
     }
     active_ = visit.account;
+    if (!path_.isEmpty()) {
+        QSettings settings;
+        auto last = settings.value(QStringLiteral("lastAccounts")).toMap();
+        last.insert(path_, active_);
+        settings.setValue(QStringLiteral("lastAccounts"), last);
+    }
     if (items_.contains(active_)) {
         accounts_->setCurrentItem(items_.at(active_));
     } else {

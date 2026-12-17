@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#include "importdialog.h"
+#include "newledgerdialog.h"
 
 #include "core/import_file.h"
 #include "core/validate.h"
 
+#include <QButtonGroup>
 #include <QDialogButtonBox>
+#include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
@@ -14,6 +16,8 @@
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QRadioButton>
+#include <QStandardPaths>
 #include <QThread>
 #include <QVBoxLayout>
 
@@ -124,25 +128,70 @@ private:
     }
 };
 
-ImportDialog::ImportDialog(QWidget* parent) : QDialog(parent)
+QString NewLedgerDialog::defaultFolder()
 {
-    setWindowTitle(tr("Import from Quicken"));
-    resize(680, 350);
+    return QDir(QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation)).filePath(QStringLiteral("Hasten"));
+}
+
+NewLedgerDialog::NewLedgerDialog(QWidget* parent) : QDialog(parent)
+{
+    setWindowTitle(tr("New Ledger"));
+    resize(680, 300);
     auto* layout = new QVBoxLayout(this);
     inputs_ = new QWidget(this);
-    auto* form = new QFormLayout(inputs_);
-    form->setContentsMargins(0, 0, 0, 0);
-    auto* intro = new QLabel(tr("Import a QIF export into a new ledger. Review the results before saving. "
-                                "Existing files will be left untouched."));
-    intro->setWordWrap(true);
-    form->addRow(intro);
+    auto* inputs = new QVBoxLayout(inputs_);
+    inputs->setContentsMargins(0, 0, 0, 0);
+
+    auto* where = new QFormLayout;
+    name_ = new QLineEdit;
+    name_->setObjectName(QStringLiteral("ledgerName"));
+    name_->setPlaceholderText(tr("For example, Personal"));
+    auto* nameLabel = new QLabel(tr("&Name"));
+    nameLabel->setBuddy(name_);
+    where->addRow(nameLabel, name_);
+    folder_ = new QLineEdit(QDir::toNativeSeparators(defaultFolder()));
+    folder_->setObjectName(QStringLiteral("ledgerFolder"));
+    auto* folderRow = new QHBoxLayout;
+    auto* browseFolder = new QPushButton(tr("Browse…"));
+    browseFolder->setAutoDefault(false);
+    folderRow->addWidget(folder_);
+    folderRow->addWidget(browseFolder);
+    auto* folderLabel = new QLabel(tr("&Folder"));
+    folderLabel->setBuddy(folder_);
+    where->addRow(folderLabel, folderRow);
+    connect(browseFolder, &QPushButton::clicked, this, [this] {
+        const auto chosen = QFileDialog::getExistingDirectory(this, tr("Choose a folder"), folder_->text());
+        if (!chosen.isEmpty())
+            folder_->setText(QDir::toNativeSeparators(chosen));
+    });
+    inputs->addLayout(where);
+
+    inputs->addWidget(new QLabel(tr("Start with")));
+    empty_ = new QRadioButton(tr("An &empty ledger"));
+    empty_->setObjectName(QStringLiteral("startEmpty"));
+    quicken_ = new QRadioButton(tr("My &Quicken data, from a QIF export"));
+    quicken_->setObjectName(QStringLiteral("startQuicken"));
+    auto* start = new QButtonGroup(this);
+    start->addButton(empty_);
+    start->addButton(quicken_);
+    empty_->setChecked(true);
+    inputs->addWidget(empty_);
+    inputs->addWidget(quicken_);
+
+    quickenInputs_ = new QWidget;
+    auto* form = new QFormLayout(quickenInputs_);
+    form->setContentsMargins(24, 0, 0, 0);
     source_ = field(form, tr("&QIF export"), QStringLiteral("qifSource"), tr("Quicken files (*.qif *.QIF)"));
-    output_ = field(form, tr("&New ledger"), QStringLiteral("ledgerPath"), tr("Hasten ledgers (*.hasten)"), true);
-    form->addRow(new QLabel(tr("Optional Quicken reports for comparison")));
+    auto* reports = new QLabel(tr("Optional: Quicken reports from the same day, to compare balances and holdings"));
+    reports->setWordWrap(true);
+    form->addRow(reports);
     balances_ = field(form, tr("&Account Balances"), QStringLiteral("balanceReport"), tr("CSV files (*.csv *.CSV)"));
     portfolio_ = field(form, tr("&Portfolio Value"), QStringLiteral("portfolioReport"),
                        tr("Tab-separated text (*.txt *.tsv *.TXT *.TSV)"));
+    inputs->addWidget(quickenInputs_);
+    inputs->addStretch();
     layout->addWidget(inputs_);
+
     status_ = new QLabel;
     status_->setTextFormat(Qt::PlainText);
     status_->setWordWrap(true);
@@ -156,7 +205,7 @@ ImportDialog::ImportDialog(QWidget* parent) : QDialog(parent)
     details_->setLineWrapMode(QPlainTextEdit::WidgetWidth);
     layout->addWidget(details_, 1);
     auto* buttons = new QDialogButtonBox;
-    run_ = buttons->addButton(tr("&Import"), QDialogButtonBox::ActionRole);
+    run_ = buttons->addButton(tr("&Create"), QDialogButtonBox::ActionRole);
     run_->setObjectName(QStringLiteral("runImport"));
     back_ = buttons->addButton(tr("&Back"), QDialogButtonBox::ResetRole);
     back_->setObjectName(QStringLiteral("backImport"));
@@ -164,15 +213,20 @@ ImportDialog::ImportDialog(QWidget* parent) : QDialog(parent)
     save_->setObjectName(QStringLiteral("saveImport"));
     cancel_ = buttons->addButton(QDialogButtonBox::Cancel);
     layout->addWidget(buttons);
-    connect(run_, &QPushButton::clicked, this, &ImportDialog::start);
-    connect(back_, &QPushButton::clicked, this, &ImportDialog::reset);
-    connect(save_, &QPushButton::clicked, this, &ImportDialog::save);
-    connect(cancel_, &QPushButton::clicked, this, &ImportDialog::reject);
+    connect(quicken_, &QRadioButton::toggled, this, [this](bool on) {
+        quickenInputs_->setVisible(on);
+        run_->setText(on ? tr("&Import") : tr("&Create"));
+    });
+    connect(run_, &QPushButton::clicked, this, &NewLedgerDialog::start);
+    connect(back_, &QPushButton::clicked, this, &NewLedgerDialog::reset);
+    connect(save_, &QPushButton::clicked, this, &NewLedgerDialog::save);
+    connect(cancel_, &QPushButton::clicked, this, &NewLedgerDialog::reject);
+    quickenInputs_->hide();
     reset();
+    name_->setFocus();
 }
 
-QLineEdit* ImportDialog::field(QFormLayout* form, const QString& title, const QString& name,
-                               const QString& filter, bool saveFile)
+QLineEdit* NewLedgerDialog::field(QFormLayout* form, const QString& title, const QString& name, const QString& filter)
 {
     auto* row = new QHBoxLayout;
     auto* edit = new QLineEdit;
@@ -184,29 +238,19 @@ QLineEdit* ImportDialog::field(QFormLayout* form, const QString& title, const QS
     auto* label = new QLabel(title);
     label->setBuddy(edit);
     form->addRow(label, row);
-    connect(browse, &QPushButton::clicked, this, [this, edit, filter, saveFile] {
-        QFileDialog picker(this, saveFile ? tr("Choose a new ledger name") : tr("Select a file"),
-                           edit->text(), filter + tr(";;All files (*)"));
-        if (saveFile) {
-            picker.setAcceptMode(QFileDialog::AcceptSave);
-            picker.setOption(QFileDialog::DontConfirmOverwrite);
-            picker.setDefaultSuffix(QStringLiteral("hasten"));
-        } else {
-            picker.setFileMode(QFileDialog::ExistingFile);
-        }
-        if (picker.exec() != QDialog::Accepted)
+    connect(browse, &QPushButton::clicked, this, [this, edit, filter] {
+        const auto path = QFileDialog::getOpenFileName(this, tr("Select a file"), edit->text(),
+                                                       filter + tr(";;All files (*)"));
+        if (path.isEmpty())
             return;
-        const QString path = picker.selectedFiles().first();
-        edit->setText(path);
-        if (edit == source_ && output_->text().isEmpty()) {
-            const QFileInfo info(path);
-            output_->setText(info.absolutePath() + u'/' + info.completeBaseName() + QStringLiteral(".hasten"));
-        }
+        edit->setText(QDir::toNativeSeparators(path));
+        if (edit == source_ && name_->text().trimmed().isEmpty())
+            name_->setText(QFileInfo(path).completeBaseName());
     });
     return edit;
 }
 
-ImportDialog::~ImportDialog()
+NewLedgerDialog::~NewLedgerDialog()
 {
     if (worker_) {
         worker_->requestInterruption();
@@ -215,9 +259,17 @@ ImportDialog::~ImportDialog()
     }
 }
 
-QString ImportDialog::destination() const { return output_->text().trimmed(); }
+QString NewLedgerDialog::destination() const
+{
+    auto name = name_->text().trimmed();
+    if (name.endsWith(QStringLiteral(".hasten"), Qt::CaseInsensitive))
+        name.chop(7);
+    if (name.isEmpty())
+        return {};
+    return QDir(QDir::fromNativeSeparators(folder_->text().trimmed())).absoluteFilePath(name + QStringLiteral(".hasten"));
+}
 
-void ImportDialog::reset()
+void NewLedgerDialog::reset()
 {
     delete worker_;
     worker_ = nullptr;
@@ -231,23 +283,47 @@ void ImportDialog::reset()
     save_->hide();
     run_->show();
     run_->setDefault(true);
-    source_->setFocus();
 }
 
-void ImportDialog::start()
+void NewLedgerDialog::start()
 {
     if (worker_)
         return;
     status_->show();
-    if (source_->text().trimmed().isEmpty() || destination().isEmpty()) {
-        status_->setText(tr("Choose a QIF export and a name for the new ledger."));
+    auto name = name_->text().trimmed();
+    if (name.endsWith(QStringLiteral(".hasten"), Qt::CaseInsensitive))
+        name.chop(7);
+    if (name.isEmpty() || name.contains(u'/') || name.contains(u'\\') || name.startsWith(u'.')) {
+        status_->setText(tr("Give the ledger a name, without slashes or a leading dot."));
+        name_->setFocus();
         return;
     }
-    const auto path = [](QLineEdit* field) {
-        const auto value = field->text().trimmed();
+    const auto folder = QDir::fromNativeSeparators(folder_->text().trimmed());
+    if (folder.isEmpty() || !QDir().mkpath(folder)) {
+        status_->setText(tr("That folder can't be created. Choose another."));
+        folder_->setFocus();
+        return;
+    }
+    if (empty_->isChecked()) {
+        try {
+            core::createLedger(QFileInfo(destination()).filesystemAbsoluteFilePath());
+            accept();
+        } catch (const std::exception& e) {
+            status_->setText(QString::fromUtf8(e.what()));
+        }
+        return;
+    }
+    if (source_->text().trimmed().isEmpty()) {
+        status_->setText(tr("Choose the QIF export to import."));
+        source_->setFocus();
+        return;
+    }
+    const auto path = [](const QString& text) {
+        const auto value = QDir::fromNativeSeparators(text.trimmed());
         return value.isEmpty() ? std::filesystem::path{} : QFileInfo(value).filesystemAbsoluteFilePath();
     };
-    worker_ = new ImportWorker({path(source_), path(output_), path(balances_), path(portfolio_)});
+    worker_ = new ImportWorker({path(source_->text()), path(destination()), path(balances_->text()),
+                                path(portfolio_->text())});
     inputs_->hide();
     run_->hide();
     progress_->show();
@@ -256,11 +332,11 @@ void ImportDialog::start()
         if (!stopping_)
             status_->setText(message);
     });
-    connect(worker_, &QThread::finished, this, &ImportDialog::showResults);
+    connect(worker_, &QThread::finished, this, &NewLedgerDialog::showResults);
     worker_->start();
 }
 
-void ImportDialog::reject()
+void NewLedgerDialog::reject()
 {
     if (worker_ && !progress_->isHidden()) {
         stopping_ = true;
@@ -272,7 +348,7 @@ void ImportDialog::reject()
     QDialog::reject();
 }
 
-void ImportDialog::showResults()
+void NewLedgerDialog::showResults()
 {
     worker_->wait();
     progress_->hide();
@@ -306,7 +382,7 @@ void ImportDialog::showResults()
     details_->setFocus();
 }
 
-void ImportDialog::save()
+void NewLedgerDialog::save()
 {
     if (!worker_ || save_->isHidden())
         return;
@@ -318,4 +394,4 @@ void ImportDialog::save()
     }
 }
 
-#include "importdialog.moc"
+#include "newledgerdialog.moc"
