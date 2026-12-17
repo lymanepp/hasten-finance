@@ -5,6 +5,7 @@
 
 #include <QDate>
 #include <QLineEdit>
+#include <QLocale>
 
 // A date field that works like Quicken's: one-key shortcuts (see
 // core::applyDateKey), short typed dates such as "5" or "12/5", and a
@@ -18,6 +19,11 @@ public:
     // The user's short date format with a four-digit year, or ISO dates
     // when no locale is set.
     static QString format();
+    // The format for a locale: its short format with a four-digit year, or
+    // ISO when that wouldn't read back.
+    static QString formatFor(const QLocale& locale);
+    // The date a format's text means: what the field reads when it is typed.
+    static QDate read(const QString& text, const QString& format);
 
     void setDate(QDate date);
     // The date as typed, or an invalid date if the text can't be read.

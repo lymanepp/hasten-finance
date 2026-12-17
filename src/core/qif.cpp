@@ -494,8 +494,13 @@ std::optional<Date> parseDate(std::string_view text)
 
 std::optional<std::int64_t> parseCents(std::string_view text)
 {
+    // Past $10 trillion an amount is damage, not money. The limit also keeps
+    // every sum, difference and negation in the importer far from overflow.
+    constexpr std::int64_t kLimit = 1'000'000'000'000'000;
     const auto money = Money::parse(trim(text));
-    return money ? std::optional(money->cents()) : std::nullopt;
+    if (!money || money->cents() > kLimit || money->cents() < -kLimit)
+        return std::nullopt;
+    return money->cents();
 }
 
 std::optional<std::int64_t> parseMillionths(std::string_view text, bool* exact)

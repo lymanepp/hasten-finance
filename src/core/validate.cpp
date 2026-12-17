@@ -132,8 +132,14 @@ BalanceReport readBalanceReport(std::string_view csv)
         if (row[1].starts_with("TOTAL") || row[1].starts_with("OVERALL TOTAL"))
             continue;
         const auto amount = Money::parse(row[2]);
-        if (!amount)
-            continue; // A heading such as the date column.
+        if (!amount) {
+            // The column heading starts with the report's date, then "Balance"
+            // on a second line. Anything else unreadable would leave an account
+            // out of the check, so it stops the check.
+            if (qif::parseDate(std::string_view(row[2]).substr(0, row[2].find('\n'))))
+                continue;
+            throw std::runtime_error("Account Balances report: unreadable amount on row " + std::to_string(i + 1));
+        }
         report.accounts.emplace_back(row[1], amount->cents());
     }
     if (report.accounts.empty())
@@ -180,8 +186,10 @@ PortfolioReport readPortfolioReport(std::string_view text)
         if (name == "-Cash-") {
             if (report.accounts.empty())
                 throw std::runtime_error("Portfolio Value report: cash before any account");
-            if (const auto cash = Money::parse(balance))
-                report.accounts.back().cashCents = cash->cents();
+            const auto cash = Money::parse(balance);
+            if (!cash)
+                throw std::runtime_error("Portfolio Value report: unreadable cash on row " + std::to_string(i + 1));
+            report.accounts.back().cashCents = cash->cents();
         } else if (!shares.empty()) {
             if (report.accounts.empty())
                 throw std::runtime_error("Portfolio Value report: a holding before any account");

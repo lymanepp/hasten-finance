@@ -2,8 +2,10 @@
 #include "core/qif_import.h"
 
 #include "core/balances.h"
+#include "core/money.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdlib>
 #include <numeric>
 #include <optional>
@@ -15,6 +17,19 @@
 
 namespace core {
 namespace {
+
+// Cents added with Money's overflow check, which throws rather than wraps.
+// The QIF reader keeps each amount under $10 trillion, so only a sum of
+// millions of them could reach the limit.
+std::int64_t plus(std::int64_t a, std::int64_t b)
+{
+    return (Money::fromCents(a) + Money::fromCents(b)).cents();
+}
+
+std::int64_t minus(std::int64_t a, std::int64_t b)
+{
+    return (Money::fromCents(a) - Money::fromCents(b)).cents();
+}
 
 using std::int64_t;
 
@@ -373,12 +388,12 @@ void Importer::transactions()
                 if (!split.cents)
                     review("split_without_amount", txnId, "");
                 lines.push_back(line(split.target, split.cents.value_or(0), split.memo, account, txnId));
-                total += lines.back().cents;
+                total = plus(total, lines.back().cents);
             }
             if (txn.cents && *txn.cents != total) {
                 review("split_total", txnId, "");
                 Line rest;
-                rest.cents = *txn.cents - total;
+                rest.cents = minus(*txn.cents, total);
                 rest.memo = "Difference between the split lines and the total in the QIF file";
                 lines.push_back(rest);
             }
@@ -405,7 +420,7 @@ void Importer::transactions()
         if (!investment && !isVoid) {
             int64_t total = 0;
             for (const Line& cash : lines)
-                total += cash.cents;
+                total = plus(total, cash.cents);
             seen_[{account, dayNumber(txn.date), total, fold(payee)}].push_back(txnId);
         }
     }
@@ -580,7 +595,7 @@ void Importer::splitCombinedTransfers()
             continue;
         Group& group = groups[{t.txn, t.other}];
         group.lines.push_back(i);
-        group.total += t.cents;
+        group.total = plus(group.total, t.cents);
     }
     // Single unpaired lines, by where they go, when, and how much.
     std::map<std::tuple<int64_t, int64_t, int, int64_t>, std::vector<std::size_t>> singles;
@@ -637,8 +652,12 @@ void Importer::duplicates()
 {
     Statement fields = db_.prepare("SELECT num, memo, cleared FROM txn WHERE id = ?1");
     Statement lines = db_.prepare(
-        "SELECT ifnull(category_id, 0), ifnull(transfer_account_id, 0), memo, amount, partner_id IS NOT NULL "
-        "FROM split WHERE txn_id = ?1 ORDER BY seq");
+        "SELECT ifnull(category_id, 0), ifnull(transfer_account_id, 0), memo, amount, partner_id IS NOT NULL, "
+        "       (SELECT ifnull(group_concat(tag_id, ','), '') FROM (SELECT tag_id FROM split_tag "
+        "                                          WHERE split_id = s.id ORDER BY tag_id)) "
+        "FROM split s WHERE txn_id = ?1 ORDER BY seq");
+    // Text with its length in front, so no memo can imitate a field boundary.
+    const auto text = [](const std::string& value) { return std::to_string(value.size()) + ':' + value; };
     for (const auto& [key, txns] : seen_) {
         if (txns.size() < 2)
             continue;
@@ -647,19 +666,19 @@ void Importer::duplicates()
         for (const int64_t txn : txns) {
             fields.bind(1, txn);
             fields.step();
-            std::string signature = fields.text(0) + '\x1f' + fields.text(1);
+            std::string signature = text(fields.text(0)) + text(fields.text(1));
             const bool reconciled = fields.integer(2) == 2;
             fields.reset();
             bool ownPartner = false;
             lines.bind(1, txn);
             while (lines.step()) {
-                signature += '\x1e' + std::to_string(lines.integer(0)) + ',' + std::to_string(lines.integer(1)) + ','
-                             + lines.text(2) + ',' + std::to_string(lines.integer(3));
+                signature += '|' + std::to_string(lines.integer(0)) + ',' + std::to_string(lines.integer(1)) + ','
+                             + text(lines.text(2)) + std::to_string(lines.integer(3)) + ',' + text(lines.text(5));
                 ownPartner = ownPartner || lines.integer(4) != 0;
             }
             lines.reset();
             if (ownPartner)
-                signature += '\x1d' + std::to_string(txn); // Its partner makes it distinct.
+                signature += '#' + std::to_string(txn); // Its partner makes it distinct.
             alike[signature].emplace_back(txn, reconciled);
         }
         for (const auto& [signature, members] : alike) {
@@ -822,15 +841,28 @@ ImportResult importQif(Ledger& ledger, const qif::File& file, const std::string&
 {
     ImportResult result;
     // A cache that holds the whole new file, so this one large write never
-    // spills to disk half way. It is the connection's normal size again after.
-    ledger.database().exec("PRAGMA cache_size = -1048576");
+    // spills to disk half way. The connection's own size comes back after,
+    // whether the import succeeds or throws.
+    Database& db = ledger.database();
+    const std::int64_t before = db.queryInt("PRAGMA cache_size");
+    db.exec("PRAGMA cache_size = -1048576");
+    struct Restore {
+        Database& db;
+        std::int64_t size;
+        ~Restore()
+        {
+            try {
+                db.exec("PRAGMA cache_size = " + std::to_string(size));
+            } catch (...) { // A destructor must not throw; the size only affects speed.
+            }
+        }
+    } restore{db, before};
     ledger.write(
-        [&](Database& db) {
+        [&](Database& file_) {
             result = {};
-            Importer(db, file, result).run(fileName, sha256);
+            Importer(file_, file, result).run(fileName, sha256);
         },
         Ledger::Mode::Bulk);
-    ledger.database().exec("PRAGMA cache_size = -65536");
     return result;
 }
 

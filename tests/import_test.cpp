@@ -10,6 +10,7 @@
 #include "core/validate.h"
 
 #include <iostream>
+#include <stdexcept>
 #include <string>
 
 using namespace std::chrono;
@@ -133,6 +134,13 @@ void testCsv()
     check(report.asOf == 2026y / December / 16, "report date");
     check(report.accounts.size() == 4 && report.accounts[0].first == "Checking" && report.accounts[0].second == 237500,
           "report accounts, without headings or totals");
+    bool refused = false;
+    try {
+        (void)validate::readBalanceReport(std::string(kReport) + ",Damaged,12..50\n");
+    } catch (const std::runtime_error&) {
+        refused = true;
+    }
+    check(refused, "an account row with an unreadable amount stops the check");
 }
 
 void testImport()
@@ -313,6 +321,78 @@ void testInvestmentValues()
     check(all.at(1) == 5000 && all.at(2) == 3500, "every account's balance in one pass");
 }
 
+// Splits round to the nearest millionth of a share with halves away from
+// zero, the same for negative holdings, and refuse to overflow.
+void testShareArithmetic()
+{
+    core::Database db(":memory:");
+    core::Ledger ledger(db);
+    ledger.write([](core::Database& file) {
+        file.exec("INSERT INTO account(id,name,kind) VALUES (1,'A','investment');"
+                  "INSERT INTO security(id,name) VALUES (1,'Up'),(2,'Down'),(3,'Huge');"
+                  "INSERT INTO txn(id,account_id,date) VALUES (1,1,'2023-01-01'),(2,1,'2023-01-01'),(3,1,'2023-01-01'),"
+                  "  (4,1,'2023-02-01'),(5,1,'2023-02-01');"
+                  "INSERT INTO invest(txn_id,action,security_id,quantity) VALUES (1,'ShrsIn',1,3),(2,'ShrsIn',2,-3),"
+                  "  (3,'ShrsIn',3,9000000000000000000);"
+                  "INSERT INTO invest(txn_id,action,security_id,ratio_new,ratio_old) VALUES"
+                  "  (4,'StkSplit',1,1,2),(5,'StkSplit',2,1,2);");
+    });
+    const auto held = core::holdings(db, 1, 2024y / January / 1);
+    check(held.at(1) == 2, "3 millionths after a 1-for-2 split: 1.5 rounds to 2");
+    check(held.at(2) == -2, "-3 millionths after a 1-for-2 split: -1.5 rounds to -2");
+    ledger.write([](core::Database& file) {
+        file.exec("INSERT INTO txn(id,account_id,date) VALUES (6,1,'2023-03-01');"
+                  "INSERT INTO invest(txn_id,action,security_id,ratio_new,ratio_old) VALUES (6,'StkSplit',3,2,1);");
+    });
+    bool refused = false;
+    try {
+        (void)core::holdings(db, 1, 2024y / January / 1);
+    } catch (const std::overflow_error&) {
+        refused = true;
+    }
+    check(refused, "a split past the largest share count is refused, not wrapped");
+}
+
+// An import, successful or not, leaves the connection's cache size as it was.
+void testCacheRestored()
+{
+    const qif::File file = qif::parse(kFile);
+    core::Database db(":memory:");
+    core::Ledger ledger(db);
+    db.exec("PRAGMA cache_size = -12345");
+    core::importQif(ledger, file, "test.qif", core::sha256Hex(kFile));
+    check(db.queryInt("PRAGMA cache_size") == -12345, "cache size restored after an import");
+    bool threw = false;
+    try {
+        core::importQif(ledger, file, "test.qif", core::sha256Hex(kFile)); // The same accounts again.
+    } catch (const std::exception&) {
+        threw = true;
+    }
+    check(threw, "importing into a file that already holds the accounts fails");
+    check(db.queryInt("PRAGMA cache_size") == -12345, "cache size restored after a failed import");
+}
+
+// Purchases alike in all but their tag are different purchases; the same
+// with the same tag are listed as possible duplicates.
+void testDuplicatesByTag()
+{
+    const std::string bytes = crlf({
+        "!Type:Tag", "NAlpha", "^", "NBeta", "^",
+        "!Type:Cat", "NHome", "E", "^",
+        "!Account", "NChecking", "TBank", "^",
+        "!Type:Bank",
+        "D1/ 2'24", "T-30.00", "PHardware", "LHome/Alpha", "^",
+        "D1/ 2'24", "T-30.00", "PHardware", "LHome/Beta", "^",
+        "D1/ 3'24", "T-40.00", "PHardware", "LHome/Alpha", "^",
+        "D1/ 3'24", "T-40.00", "PHardware", "LHome/Alpha", "^",
+    });
+    core::Database db(":memory:");
+    core::Ledger ledger(db);
+    const auto result = core::importQif(ledger, qif::parse(bytes), "tags.qif", core::sha256Hex(bytes));
+    const auto found = result.review.find("possible_duplicate");
+    check(found != result.review.end() && found->second == 1, "a different tag makes a purchase distinct");
+}
+
 int main()
 {
     try {
@@ -320,6 +400,9 @@ int main()
         testCsv();
         testImport();
         testInvestmentValues();
+        testShareArithmetic();
+        testCacheRestored();
+        testDuplicatesByTag();
     } catch (const std::exception& error) {
         std::cerr << "FAILED with exception: " << error.what() << '\n';
         return 1;

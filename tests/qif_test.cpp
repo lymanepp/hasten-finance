@@ -42,6 +42,9 @@ void testPieces()
     check(qif::parseCents("-1,234.56") == -123456, "amount with comma");
     check(qif::parseCents("7") == 700, "whole amount");
     check(!qif::parseCents("1.234"), "amount with three decimals refused");
+    check(qif::parseCents("10,000,000,000,000.00") == 1'000'000'000'000'000, "$10 trillion is the largest amount");
+    check(!qif::parseCents("10000000000000.01") && !qif::parseCents("-92233720368547758.08"),
+          "larger amounts, and the lowest 64-bit value, refused");
 
     bool exact = false;
     check(qif::parseMillionths("12.345678", &exact) == 12345678 && exact, "six decimals");

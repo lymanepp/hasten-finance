@@ -267,7 +267,9 @@ bool RegisterModel::autofill(int row)
         const Row& source = at(i);
         if (i == row || source.payee.compare(r.payee, Qt::CaseInsensitive) != 0)
             continue;
-        db_.transaction();
+        // Without a transaction the delete could stand without its inserts.
+        if (!db_.transaction())
+            return false;
         const bool ok =
             run(db_, u"DELETE FROM split WHERE txn_id = ?"_s, {r.id})
             && run(db_, u"INSERT INTO split (txn_id, category, memo, amount) "
@@ -328,7 +330,8 @@ int RegisterModel::addTransaction()
     QSqlQuery insert(db_);
     insert.prepare(u"INSERT INTO txn (date) VALUES (?)"_s);
     insert.bindValue(0, today.toString(Qt::ISODate));
-    db_.transaction();
+    if (!db_.transaction())
+        return -1;
     if (!run(insert)) {
         db_.rollback();
         return -1;
@@ -356,7 +359,8 @@ int RegisterModel::addTransaction()
 bool RegisterModel::deleteTransaction(int row)
 {
     const qint64 id = at(row).id;
-    db_.transaction();
+    if (!db_.transaction())
+        return false;
     if (!run(db_, u"DELETE FROM split WHERE txn_id = ?"_s, {id})
         || !run(db_, u"DELETE FROM txn WHERE id = ?"_s, {id}) || !db_.commit()) {
         db_.rollback();
@@ -401,7 +405,8 @@ bool RegisterModel::setSplits(int row, const std::vector<SplitLine>& lines)
     if (lines.empty())
         return false;
     const qint64 id = at(row).id;
-    db_.transaction();
+    if (!db_.transaction())
+        return false;
     bool ok = run(db_, u"DELETE FROM split WHERE txn_id = ?"_s, {id});
     for (const SplitLine& line : lines) {
         ok = ok && run(db_, u"INSERT INTO split (txn_id, category, memo, amount) VALUES (?, ?, ?, ?)"_s,

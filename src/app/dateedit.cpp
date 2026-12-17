@@ -46,16 +46,36 @@ DateEdit::DateEdit(QWidget* parent)
 
 QString DateEdit::format()
 {
-    static const QString format = [] {
-        const QLocale locale;
-        if (locale.language() == QLocale::C)
-            return QStringLiteral("yyyy-MM-dd"); // No real locale is set, so use ISO dates.
-        QString f = locale.dateFormat(QLocale::ShortFormat);
-        if (!f.contains(QStringLiteral("yyyy")))
-            f.replace(QStringLiteral("yy"), QStringLiteral("yyyy"));
-        return f;
-    }();
+    static const QString format = formatFor(QLocale());
     return format;
+}
+
+QString DateEdit::formatFor(const QLocale& locale)
+{
+    if (locale.language() == QLocale::C)
+        return QStringLiteral("yyyy-MM-dd"); // No real locale is set, so use ISO dates.
+    QString f = locale.dateFormat(QLocale::ShortFormat);
+    if (!f.contains(QStringLiteral("yyyy")))
+        f.replace(QStringLiteral("yy"), QStringLiteral("yyyy"));
+    // Use the locale's format only if every date it shows reads back as the
+    // same date; some locales add text or marks the parser can't read.
+    const auto readsBack = [&](QDate sample) {
+        const auto parsed = core::parseDate(sample.toString(f).toStdString(), orderOf(f), toCore(sample),
+                                            toCore(sample));
+        return parsed && fromCore(*parsed) == sample;
+    };
+    for (const QDate sample : {QDate(2026, 1, 2), QDate(2026, 12, 31), QDate(1999, 7, 4)}) {
+        if (!readsBack(sample))
+            return QStringLiteral("yyyy-MM-dd");
+    }
+    return f;
+}
+
+QDate DateEdit::read(const QString& text, const QString& format)
+{
+    const auto parsed = core::parseDate(text.toStdString(), orderOf(format), toCore(QDate(2000, 1, 1)),
+                                        toCore(QDate(2000, 1, 1)));
+    return parsed ? fromCore(*parsed) : QDate();
 }
 
 void DateEdit::setDate(QDate date)
