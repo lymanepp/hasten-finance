@@ -8,6 +8,7 @@
 #include <numeric>
 #include <optional>
 #include <set>
+#include <string>
 #include <stdexcept>
 #include <tuple>
 #include <vector>
@@ -120,6 +121,7 @@ private:
     void splitCombinedTransfers();
     void duplicates();
     void negativeHoldings();
+    void closeInactive();
     void balanceAdjustments();
     void memorized();
 
@@ -237,6 +239,7 @@ void Importer::run(const std::string& fileName, const std::string& sha256)
     duplicates();
     balanceAdjustments();
     negativeHoldings();
+    closeInactive();
     memorized();
     for (const qif::Problem& problem : file_.problems)
         review("unreadable", std::nullopt, problem.kind + ": " + problem.detail);
@@ -244,7 +247,9 @@ void Importer::run(const std::string& fileName, const std::string& sha256)
 
 void Importer::accounts()
 {
-    Statement insert = db_.prepare("INSERT INTO account (name, kind, description) VALUES (?1, ?2, ?3)");
+    // Quicken's 401(k)/403(b) type is the only one that says an account is for
+    // retirement; IRAs come through as ordinary investment accounts.
+    Statement insert = db_.prepare("INSERT INTO account (name, kind, description, tax_treatment) VALUES (?1, ?2, ?3, ?4)");
     for (const qif::Account& account : file_.accounts) {
         source(account.source);
         auto kind = accountKind(account.type);
@@ -252,7 +257,8 @@ void Importer::accounts()
             review("unknown_account_type", std::nullopt, account.name + ": " + account.type);
             kind = "bank";
         }
-        insert.bind(1, account.name).bind(2, *kind).bind(3, account.description).run();
+        insert.bind(1, account.name).bind(2, *kind).bind(3, account.description);
+        insert.bind(4, account.type == "401(k)/403(b)" ? "tax_deferred" : "taxable").run();
         accounts_[fold(account.name)] = db_.lastInsertId();
         ++result_.accounts;
     }
@@ -714,6 +720,37 @@ void Importer::negativeHoldings()
             name.step();
             review("negative_holding", std::nullopt, query.text(1) + ": " + name.text(0));
             name.reset();
+        }
+    }
+}
+
+// QIF doesn't say which accounts are closed. An account is marked closed
+// when it has nothing in it and has been quiet for a year before the file's
+// newest transaction, measured from the file so a re-import gives the same
+// result.
+void Importer::closeInactive()
+{
+    Statement newest = db_.prepare("SELECT max(date) FROM txn");
+    if (!newest.step() || newest.isNull(0))
+        return;
+    const std::string last = newest.text(0); // YYYY-MM-DD, checked by the schema.
+    const Date asOf{std::chrono::year{std::stoi(last.substr(0, 4))},
+                    std::chrono::month{static_cast<unsigned>(std::stoi(last.substr(5, 2)))},
+                    std::chrono::day{static_cast<unsigned>(std::stoi(last.substr(8, 2)))}};
+    const auto balances = accountBalances(db_, asOf);
+    Statement active = db_.prepare(
+        "SELECT EXISTS (SELECT 1 FROM txn WHERE account_id = ?1 AND date > date(?2, '-1 year'))");
+    Statement close = db_.prepare("UPDATE account SET closed = 1 WHERE id = ?1");
+    for (const auto& [account, balance] : balances) {
+        if (balance != 0 || !holdings(db_, account, asOf).empty())
+            continue;
+        active.bind(1, account).bind(2, last);
+        active.step();
+        const bool recent = active.integer(0) != 0;
+        active.reset();
+        if (!recent) {
+            close.bind(1, account).run();
+            ++result_.closedAccounts;
         }
     }
 }

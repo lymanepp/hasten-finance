@@ -6,6 +6,8 @@
 #include "core/ledger.h"
 #include "core/money.h"
 
+#include <algorithm>
+
 #include <QActionGroup>
 #include <QDate>
 #include <QDockWidget>
@@ -30,6 +32,8 @@ void sample(core::Database& db)
     db.exec(R"(
         INSERT INTO account(id,name,kind) VALUES
           (1,'Checking','bank'),(2,'Savings','bank'),(3,'Credit card','credit_card'),(4,'Brokerage','investment');
+        INSERT INTO account(id,name,kind,tax_treatment) VALUES (5,'401(k)','investment','tax_deferred');
+        INSERT INTO account(id,name,kind,closed) VALUES (6,'Old savings','bank',1);
         INSERT INTO category(id,name,kind) VALUES (1,'Salary','income'),(2,'Groceries','expense'),(3,'Dining','expense');
         INSERT INTO txn(id,account_id,date,payee,memo) VALUES
           (1,1,'2026-01-02','Payroll','Direct deposit'),
@@ -41,13 +45,17 @@ void sample(core::Database& db)
           (7,3,'2026-01-10','Card payment',''),
           (8,1,'2026-01-12','Monthly allocation',''),
           (9,2,'2026-01-12','Monthly allocation',''),
-          (10,4,'2026-01-12','Monthly allocation','');
+          (10,4,'2026-01-12','Monthly allocation',''),
+          (11,6,'2025-06-01','Interest',''),
+          (12,6,'2026-01-20','Closing transfer',''),
+          (13,1,'2026-01-20','Closing transfer','');
         INSERT INTO split(id,txn_id,seq,category_id,transfer_account_id,partner_id,amount) VALUES
           (1,1,0,1,NULL,NULL,320000),(2,2,0,2,NULL,NULL,-8635),
           (3,3,0,NULL,2,4,-50000),(4,4,0,NULL,1,3,50000),
           (5,5,0,3,NULL,NULL,-1850),(6,6,0,NULL,3,7,-1850),(7,7,0,NULL,1,6,1850),
           (8,8,0,NULL,2,9,-20000),(9,9,0,NULL,1,8,20000),
-          (10,8,1,NULL,4,11,-20000),(11,10,0,NULL,1,10,20000);
+          (10,8,1,NULL,4,11,-20000),(11,10,0,NULL,1,10,20000),
+          (12,11,0,1,NULL,NULL,1000),(13,12,0,NULL,1,14,-1000),(14,13,0,NULL,6,13,1000);
     )");
 }
 }
@@ -69,7 +77,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
     dock_->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
     accounts_ = new QTreeWidget(dock_);
     accounts_->setHeaderLabels({tr("Account"), tr("Balance")});
-    accounts_->setRootIsDecorated(false);
+    accounts_->setRootIsDecorated(true);
     accounts_->setMinimumWidth(240);
     accounts_->header()->setStretchLastSection(false);
     accounts_->header()->setSectionResizeMode(0, QHeaderView::Stretch);
@@ -89,6 +97,13 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
         dock_->raise();
         accounts_->setFocus();
     })->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_A));
+    showClosed_ = view->addAction(tr("Show &closed accounts"));
+    showClosed_->setCheckable(true);
+    showClosed_->setChecked(QSettings().value(QStringLiteral("showClosed"), false).toBool());
+    connect(showClosed_, &QAction::toggled, this, [this](bool on) {
+        QSettings().setValue(QStringLiteral("showClosed"), on);
+        fillAccounts();
+    });
 
     auto* page = new QWidget(this);
     auto* layout = new QVBoxLayout(page);
@@ -150,11 +165,16 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
     }
     configure(standard);
     menuBar()->addMenu(tr("&Help"))->addAction(tr("&About %1").arg(product::name()), this, &MainWindow::showAbout);
+    // A group heading has no account: clicking it does nothing, and Enter folds or unfolds it.
     connect(accounts_, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem* item) {
-        navigate(item->data(0, Qt::UserRole).toLongLong());
+        if (const auto id = item->data(0, Qt::UserRole).toLongLong())
+            navigate(id);
     });
     connect(accounts_, &QTreeWidget::itemActivated, this, [this](QTreeWidgetItem* item) {
-        navigate(item->data(0, Qt::UserRole).toLongLong());
+        if (const auto id = item->data(0, Qt::UserRole).toLongLong())
+            navigate(id);
+        else
+            item->setExpanded(!item->isExpanded());
     });
     auto* escape = new QShortcut(QKeySequence(Qt::Key_Escape), accounts_);
     escape->setContext(Qt::WidgetShortcut);
@@ -188,40 +208,82 @@ bool MainWindow::openLedger(const QString& path)
         const auto today = QDate::currentDate();
         const auto balances = core::accountBalances(*db, std::chrono::year{today.year()}
             / today.month() / today.day());
-        auto query = db->prepare("SELECT id,name,closed FROM account ORDER BY closed,kind != 'bank',name");
-        struct Account { qint64 id; QString name, balance; };
-        std::vector<Account> rows;
+        // Grouped as Quicken does; within a group by kind (checking before
+        // cards, assets before debts), then name.
+        auto query = db->prepare(
+            "SELECT id, name, CASE WHEN closed THEN 4 WHEN kind IN ('bank', 'cash', 'credit_card') THEN 0 "
+            "WHEN kind = 'investment' AND tax_treatment = 'taxable' THEN 1 WHEN kind = 'investment' THEN 2 ELSE 3 END "
+            "FROM account ORDER BY 3, CASE kind WHEN 'bank' THEN 0 WHEN 'cash' THEN 1 WHEN 'credit_card' THEN 2 "
+            "WHEN 'asset' THEN 3 WHEN 'liability' THEN 4 ELSE 5 END, name COLLATE NOCASE");
+        std::vector<AccountRow> rows;
         while (query.step()) {
             const auto id = query.integer(0);
-            auto name = QString::fromStdString(query.text(1));
-            if (query.integer(2))
-                name += tr(" (closed)");
-            rows.push_back({id, name, QString::fromStdString(core::Money::fromCents(balances.at(id)).toString())});
+            rows.push_back({id, QString::fromStdString(query.text(1)), static_cast<int>(query.integer(2)), balances.at(id)});
         }
         if (rows.empty())
             throw std::runtime_error("This ledger has no accounts.");
-        model_->load(*db, rows.front().id);
+        // Open the first open account, or the first of all if every one is closed.
+        const auto first = std::find_if(rows.begin(), rows.end(), [](const AccountRow& row) { return row.group != 4; });
+        const qint64 start = first != rows.end() ? first->id : rows.front().id;
+        model_->load(*db, start);
         db_ = std::move(db);
+        accountRows_ = std::move(rows);
         positions_.clear();
         past_.clear();
         future_.clear();
-        items_.clear();
-        accounts_->clear();
-        for (const auto& row : rows) {
-            auto* item = new QTreeWidgetItem(accounts_, {row.name, row.balance});
-            item->setData(0, Qt::UserRole, row.id);
-            item->setTextAlignment(1, Qt::AlignRight | Qt::AlignVCenter);
-            items_[row.id] = item;
-        }
+        active_ = start;
+        fillAccounts();
         setWindowTitle(tr("%1 — %2 (read-only)").arg(product::name(),
             demo ? tr("Sample accounts") : QFileInfo(path).fileName()));
-        active_ = rows.front().id;
         showVisit({active_});
         return true;
     } catch (const std::exception& error) {
         QMessageBox::warning(this, tr("Cannot open ledger"), QString::fromUtf8(error.what()));
         return false;
     }
+}
+
+// The accounts list: a heading for each group with its total, then its
+// accounts. Closed accounts are their own group, shown only when asked.
+void MainWindow::fillAccounts()
+{
+    const QStringList headings{tr("Banking"), tr("Investing"), tr("Retirement"), tr("Property & Debt"),
+                               tr("Closed accounts")};
+    const bool closed = showClosed_->isChecked();
+    items_.clear();
+    accounts_->clear();
+    QTreeWidgetItem* heading = nullptr;
+    int group = -1;
+    std::int64_t total = 0;
+    const auto finish = [&] {
+        if (heading && group != 4)
+            heading->setText(1, QString::fromStdString(core::Money::fromCents(total).toString()));
+    };
+    for (const AccountRow& row : accountRows_) {
+        if (row.group == 4 && !closed)
+            continue;
+        if (row.group != group) {
+            finish();
+            group = row.group;
+            total = 0;
+            heading = new QTreeWidgetItem(accounts_, {headings.value(group)});
+            heading->setTextAlignment(1, Qt::AlignRight | Qt::AlignVCenter);
+            auto font = heading->font(0);
+            font.setBold(true);
+            heading->setFont(0, font);
+            heading->setFont(1, font);
+            heading->setExpanded(true);
+        }
+        total += row.balance;
+        auto* item = new QTreeWidgetItem(heading, {row.name, QString::fromStdString(core::Money::fromCents(row.balance).toString())});
+        item->setData(0, Qt::UserRole, row.id);
+        item->setTextAlignment(1, Qt::AlignRight | Qt::AlignVCenter);
+        items_[row.id] = item;
+    }
+    finish();
+    accounts_->expandAll();
+    if (items_.contains(active_))
+        accounts_->setCurrentItem(items_.at(active_));
 }
 
 MainWindow::Visit MainWindow::current() const
@@ -232,21 +294,28 @@ MainWindow::Visit MainWindow::current() const
 
 bool MainWindow::showVisit(Visit visit)
 {
-    if (!items_.contains(visit.account))
+    // Any account in the file can be opened, including one hidden from the
+    // list, such as a closed account reached by following a transfer.
+    const auto account = std::find_if(accountRows_.begin(), accountRows_.end(),
+                                      [&](const AccountRow& row) { return row.id == visit.account; });
+    if (account == accountRows_.end())
         return false;
     if (active_ != visit.account) {
         try {
             model_->load(*db_, visit.account);
         } catch (const std::exception& error) {
-            accounts_->setCurrentItem(items_.at(active_));
             QMessageBox::warning(this, tr("Cannot open account"), QString::fromUtf8(error.what()));
             return false;
         }
     }
     active_ = visit.account;
-    auto* item = items_.at(active_);
-    accounts_->setCurrentItem(item);
-    title_->setText(item->text(0));
+    if (items_.contains(active_)) {
+        accounts_->setCurrentItem(items_.at(active_));
+    } else {
+        accounts_->setCurrentItem(nullptr);
+        accounts_->clearSelection();
+    }
+    title_->setText(account->group == 4 ? tr("%1 (closed)").arg(account->name) : account->name);
     const int row = visit.split ? model_->find(visit.split) : model_->rowCount() - 1;
     if (row >= 0) {
         table_->setCurrentIndex(model_->index(row, 0));

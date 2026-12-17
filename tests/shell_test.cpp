@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "mainwindow.h"
 #include "core/ledger.h"
+#include <QAction>
 #include <QDockWidget>
+#include <QLabel>
 #include <QSettings>
 #include <QTableView>
 #include <QTemporaryDir>
@@ -27,7 +29,40 @@ private slots:
         QVERIFY(dock && accounts && table);
         QCOMPARE(window.dockWidgetArea(dock), Qt::LeftDockWidgetArea);
         QCOMPARE(accounts->currentItem()->text(0), QStringLiteral("Checking"));
-        QCOMPARE(table->model()->rowCount(), 6);
+        QCOMPARE(table->model()->rowCount(), 7);
+        // Grouped with totals; the closed account is hidden until asked for.
+        const auto headings = [accounts] {
+            QStringList names;
+            for (int i = 0; i < accounts->topLevelItemCount(); ++i)
+                names << accounts->topLevelItem(i)->text(0);
+            return names;
+        };
+        QCOMPARE(headings(), (QStringList{"Banking", "Investing", "Retirement"}));
+        QVERIFY(accounts->findItems(QStringLiteral("Old savings"), Qt::MatchRecursive).isEmpty());
+        QAction* showClosed = nullptr;
+        for (auto* action : window.findChildren<QAction*>())
+            if (action->text() == QStringLiteral("Show &closed accounts"))
+                showClosed = action;
+        QVERIFY(showClosed);
+        showClosed->setChecked(true);
+        QCOMPARE(headings().last(), QStringLiteral("Closed accounts"));
+        QCOMPARE(accounts->findItems(QStringLiteral("Old savings"), Qt::MatchRecursive).size(), 1);
+        showClosed->setChecked(false);
+        QCOMPARE(accounts->currentItem()->text(0), QStringLiteral("Checking"));
+        // A transfer to a closed account opens it, though the list doesn't show it.
+        auto* title = window.findChild<QLabel*>();
+        table->setCurrentIndex(table->model()->index(6, 0));
+        QTest::keyClick(table, Qt::Key_X, Qt::ControlModifier);
+        QCOMPARE(title->text(), QStringLiteral("Old savings (closed)"));
+        QCOMPARE(table->currentIndex().siblingAtColumn(2).data().toString(), QStringLiteral("[Checking]"));
+        QVERIFY(accounts->selectedItems().isEmpty());
+        QTest::keyClick(table, Qt::Key_X, Qt::ControlModifier);
+        QCOMPARE(title->text(), QStringLiteral("Checking"));
+        QCOMPARE(table->currentIndex().row(), 6);
+        QTest::keyClick(table, Qt::Key_Left, Qt::AltModifier);
+        QCOMPARE(title->text(), QStringLiteral("Old savings (closed)"));
+        QTest::keyClick(table, Qt::Key_Left, Qt::AltModifier);
+        QCOMPARE(accounts->currentItem()->text(0), QStringLiteral("Checking"));
         for (int row : {4, 5}) {
             table->setCurrentIndex(table->model()->index(row, 0));
             QTest::keyClick(table, Qt::Key_X, Qt::ControlModifier);

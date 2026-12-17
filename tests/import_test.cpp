@@ -41,7 +41,7 @@ const std::string kFile = crlf({
     "!Type:Cat", "NGroceries", "E", "^", "NSalary", "I", "^", "NShopping", "E", "^",
     "!Option:AutoSwitch",
     "!Account", "NChecking", "TBank", "^", "NCard", "TCCard", "^", "NBrokerage", "TPort", "^",
-    "N401k", "T401(k)/403(b)", "^",
+    "N401k", "T401(k)/403(b)", "^", "NOld Savings", "TBank", "^",
     "!Clear:AutoSwitch",
     "!Type:Security", "NIndex Fund", "SIDX", "TMutual Fund", "^", "NIndex Fund Twin", "SIDX", "^",
     "NSweep", "SSWP", "^", "NOptions", "^",
@@ -66,6 +66,9 @@ const std::string kFile = crlf({
     "D1/21'24", "T-15.00", "PCafe", "MAlex", "LDining", "^", "D1/21'24", "T-15.00", "PCafe", "MSam", "LDining", "^",
     // A reconciliation that didn't balance.
     "D1/31'24", "T-0.50", "CR", "PBalance Adjustment", "^",
+    "!Account", "NOld Savings", "TBank", "^",
+    "!Type:Bank",
+    "D3/ 1'22", "T100.00", "PDeposit", "LSalary", "^", "D4/ 1'22", "T-100.00", "PWithdrawal", "LShopping", "^",
     "!Account", "NBrokerage", "TInvst", "^",
     "!Type:Invst",
     "D2/ 1'24", "NCash", "T1,000.00", "L[Brokerage]", "^",
@@ -143,7 +146,14 @@ void testImport()
     check(db.queryInt("SELECT logging FROM session_state") == 1, "edit history is on after an import");
     check(db.queryInt("SELECT count(*) FROM change_log") == 0, "the import itself isn't in the edit history");
 
-    check(result.accounts == 4 && result.securities == 4 && result.transactions == 23, "records imported");
+    check(result.accounts == 5 && result.securities == 4 && result.transactions == 25, "records imported");
+    check(result.closedAccounts == 1 && db.queryInt("SELECT closed FROM account WHERE name = 'Old Savings'") == 1,
+          "an account empty and quiet for a year before the newest transaction is marked closed");
+    check(db.queryInt("SELECT count(*) FROM account WHERE closed = 1") == 1,
+          "accounts with money in them or recent activity stay open");
+    check(db.queryInt("SELECT count(*) FROM account WHERE tax_treatment = 'tax_deferred'") == 1
+              && db.queryInt("SELECT tax_treatment = 'tax_deferred' FROM account WHERE name = '401k'") == 1,
+          "Quicken's 401(k)/403(b) type is a retirement account");
     check(result.transferPairs == 3 && result.combinedTransfers == 1, "transfers paired, one combined line split");
     check(result.selfTransfers == 2, "opening balance and investment cash are transfers within one account");
     const auto review = [&](const char* kind) {
