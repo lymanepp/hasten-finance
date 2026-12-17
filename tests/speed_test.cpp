@@ -27,6 +27,7 @@
 #include <iostream>
 #include <map>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 using namespace std::chrono;
@@ -175,19 +176,34 @@ public:
     }
 
     // Spending and income by category and year, all history, rolled up to
-    // parents. Added up here: having SQLite group the lines meant sorting
-    // every one of them.
+    // parents. Each table is read straight through once, and the lines are
+    // added up here: joining each line to its transaction meant a random
+    // lookup per line, and having SQLite group them meant sorting them all.
     std::size_t categoryTotals()
     {
-        std::map<std::int64_t, std::int64_t> parent;
-        for (Statement c = db_.prepare("SELECT id, ifnull(parent_id, id) FROM category"); c.step();)
-            parent[c.integer(0)] = c.integer(1);
-        std::map<std::pair<std::int64_t, std::int64_t>, std::int64_t> totals; // (category, year)
-        Statement s = db_.prepare("SELECT s.category_id, CAST(substr(t.date, 1, 4) AS INTEGER), s.amount "
-                                  "FROM split s JOIN txn t ON t.id = s.txn_id "
-                                  "WHERE s.category_id IS NOT NULL AND t.void = 0");
-        while (s.step())
-            totals[{parent[s.integer(0)], s.integer(1)}] += s.integer(2);
+        std::vector<std::int64_t> parent;
+        for (Statement c = db_.prepare("SELECT id, ifnull(parent_id, id) FROM category"); c.step();) {
+            const auto id = static_cast<std::size_t>(c.integer(0));
+            parent.resize(std::max(parent.size(), id + 1));
+            parent[id] = c.integer(1);
+        }
+        std::vector<std::int16_t> year; // By transaction ID; 0 for a void transaction.
+        for (Statement t = db_.prepare("SELECT id, CAST(substr(date, 1, 4) AS INTEGER) * (void = 0) FROM txn");
+             t.step();) {
+            const auto id = static_cast<std::size_t>(t.integer(0));
+            if (id >= year.size())
+                year.resize(std::max(id + 1, year.size() * 2));
+            year[id] = static_cast<std::int16_t>(t.integer(1));
+        }
+        std::unordered_map<std::int64_t, std::int64_t> totals; // Parent category * 10000 + year
+        // The unary plus keeps SQLite from using the category index, which
+        // would visit the lines out of order.
+        Statement s = db_.prepare("SELECT category_id, txn_id, amount FROM split WHERE +category_id IS NOT NULL");
+        while (s.step()) {
+            const auto when = year[static_cast<std::size_t>(s.integer(1))];
+            if (when != 0)
+                totals[parent[static_cast<std::size_t>(s.integer(0))] * 10000 + when] += s.integer(2);
+        }
         return totals.size();
     }
 
