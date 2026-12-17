@@ -205,9 +205,9 @@ The database tests use synthetic records. [Ledger scenarios](../tests/database_t
 - [x] Import a QIF export into a new ledger through **File → Import from Quicken…**. Keep the current register open until the user saves.
 - [x] Check source identity, transaction records and ledger rules before enabling save. Run balance and holdings checks when the corresponding reports are supplied. Identify skipped checks.
 - [x] Show review items and report differences before saving. Allow cancellation and refuse to overwrite existing ledgers.
-- [x] Automate repeat imports, report comparisons, cancellation, error recovery and opening the new register in `tests/import_test.cpp` and `tests/shell_test.cpp`.
+- [x] Automate repeat imports, report comparisons, cancellation, error recovery and opening the new register in `tests/import_test.cpp` and `tests/shell_test.cpp`. A repeat import must give the same ledger row for row in every table, apart from the import's own time and file name. The dialog tests also cover an existing destination, an export with nothing in it, Back and importing again, and the current register staying open until Save. Not automated: a failed internal check blocking Save, which correct imports can't produce.
 
-**Verification on 2026-12-17.** Linux Docker passed 31/31 tests in both `tools/dev/run test debug` and `tools/dev/run test checked`, and 33/33 in `tools/dev/run test release`. The desktop tests use synthetic exports. A fresh command-line import of the reference export reproduced the [documented comparison](DATABASE.md#the-validator), including the missing price. A later export changed two account balances, including a linked cash balance. Use reports from the same snapshot when comparing that export.
+**Verification on 2026-12-17.** Linux Docker passed 31/31 tests in both `tools/dev/run test debug` and `tools/dev/run test checked`, and 33/33 in `tools/dev/run test release`. The desktop tests use synthetic exports. A fresh command-line import of the reference export reproduced the [documented comparison](DATABASE.md#the-validator), including the missing price, and two imports of it were identical in all 647,351 rows. A later export changed two account balances, including a linked cash balance. Use reports from the same snapshot when comparing that export.
 
 ### Phase 3a: Application shell and navigation
 

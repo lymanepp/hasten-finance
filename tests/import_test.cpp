@@ -439,6 +439,60 @@ void testImportBoundaries()
     }
 }
 
+// Every row of every table, as text: the whole ledger, for comparing two
+// imports. The import's own time and file name are left out.
+std::string ledgerContents(core::Database& db)
+{
+    std::string out;
+    std::vector<std::string> tables;
+    for (core::Statement t = db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table' "
+                                        "AND name NOT LIKE 'sqlite_%' ORDER BY name");
+         t.step();)
+        tables.push_back(t.text(0));
+    for (const auto& table : tables) {
+        std::string columns;
+        int count = 0;
+        core::Statement c = db.prepare("SELECT name FROM pragma_table_info(?1) ORDER BY cid");
+        c.bind(1, table);
+        while (c.step()) {
+            if (table == "import_file" && (c.text(0) == "imported_at" || c.text(0) == "name"))
+                continue;
+            columns += (count++ ? ", " : "") + ("quote(\"" + c.text(0) + "\")");
+        }
+        if (count == 0)
+            continue;
+        out += "## " + table + "\n";
+        std::string order; // Every column, so rows come out in one fixed order.
+        for (int i = 1; i <= count; ++i)
+            order += (i > 1 ? ", " : "") + std::to_string(i);
+        for (core::Statement r = db.prepare("SELECT " + columns + " FROM \"" + table + "\" ORDER BY " + order);
+             r.step();) {
+            for (int i = 0; i < count; ++i)
+                out += r.text(i) + '|';
+            out += '\n';
+        }
+    }
+    return out;
+}
+
+// Phase 2's "same result": importing the same export again, under another
+// file name, gives the same ledger, row for row, in every table.
+void testRepeatable()
+{
+    const qif::File file = qif::parse(kFile);
+    core::Database first(":memory:"), second(":memory:");
+    core::Ledger one(first), two(second);
+    core::importQif(one, file, "first.qif", core::sha256Hex(kFile));
+    core::importQif(two, qif::parse(kFile), "renamed export.qif", core::sha256Hex(kFile));
+    const auto a = ledgerContents(first), b = ledgerContents(second);
+    check(a.size() > 1000 && a == b, "a repeat import gives the same ledger, row for row");
+    check(a.find("## txn\n") != std::string::npos && a.find("## split\n") != std::string::npos
+              && a.find("## review\n") != std::string::npos,
+          "the comparison covers transactions, lines and the review list");
+    two.write([](core::Database& db) { db.exec("UPDATE split SET memo = 'changed' WHERE id = (SELECT max(id) FROM split)"); });
+    check(ledgerContents(second) != a, "the comparison notices a single changed memo");
+}
+
 int main()
 {
     try {
@@ -446,6 +500,7 @@ int main()
         testCsv();
         testImport();
         testImportBoundaries();
+        testRepeatable();
         testInvestmentValues();
         testShareArithmetic();
         testCacheRestored();

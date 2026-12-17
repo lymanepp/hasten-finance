@@ -159,6 +159,7 @@ ImportDialog::ImportDialog(QWidget* parent) : QDialog(parent)
     run_ = buttons->addButton(tr("&Import"), QDialogButtonBox::ActionRole);
     run_->setObjectName(QStringLiteral("runImport"));
     back_ = buttons->addButton(tr("&Back"), QDialogButtonBox::ResetRole);
+    back_->setObjectName(QStringLiteral("backImport"));
     save_ = buttons->addButton(tr("&Save and open"), QDialogButtonBox::AcceptRole);
     save_->setObjectName(QStringLiteral("saveImport"));
     cancel_ = buttons->addButton(QDialogButtonBox::Cancel);

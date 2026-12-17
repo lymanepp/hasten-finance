@@ -93,6 +93,7 @@ private slots:
         QVERIFY(results.contains(QStringLiteral("unknown_account")));
         QVERIFY(results.contains(QStringLiteral("Missing")));
         QVERIFY(!QFile::exists(destination));
+        QVERIFY2(!window.windowTitle().contains(QStringLiteral("Résumé")), "the ledger opened before saving");
         save->click();
         QTRY_VERIFY(dialog.isNull());
         QVERIFY(window.windowTitle().contains(QStringLiteral("Résumé.hasten")));
@@ -165,6 +166,50 @@ private slots:
             dialog.findChild<QPushButton*>(QStringLiteral("runImport"))->click();
             dialog.reject();
             QTRY_VERIFY(!dialog.isVisible());
+        }
+        {
+            // A file already at the destination is refused before anything is built.
+            QFile existing(destination);
+            QVERIFY(existing.open(QIODevice::WriteOnly));
+            existing.write("mine");
+            existing.close();
+            ImportDialog dialog(&window);
+            dialog.show();
+            auto* run = dialog.findChild<QPushButton*>(QStringLiteral("runImport"));
+            auto* status = dialog.findChild<QLabel*>(QStringLiteral("importStatus"));
+            dialog.findChild<QLineEdit*>(QStringLiteral("qifSource"))->setText(source);
+            dialog.findChild<QLineEdit*>(QStringLiteral("ledgerPath"))->setText(destination);
+            run->click();
+            QTRY_VERIFY(run->isVisible());
+            QVERIFY2(status->text().contains(QStringLiteral("already exists")), qPrintable(status->text()));
+            QVERIFY(existing.open(QIODevice::ReadOnly));
+            QCOMPARE(existing.readAll(), QByteArray("mine"));
+            existing.close();
+            QVERIFY(existing.remove());
+
+            // An export with no accounts or transactions says so and saves nothing.
+            const auto empty = dir.filePath(QStringLiteral("empty.qif"));
+            QFile blank(empty);
+            QVERIFY(blank.open(QIODevice::WriteOnly));
+            blank.write("!Type:Cat\nNGroceries\nE\n^\n");
+            blank.close();
+            dialog.findChild<QLineEdit*>(QStringLiteral("qifSource"))->setText(empty);
+            run->click();
+            QTRY_VERIFY(run->isVisible());
+            QVERIFY2(status->text().contains(QStringLiteral("no accounts or transactions")), qPrintable(status->text()));
+            QVERIFY(!QFile::exists(destination));
+
+            // Back from the results returns to the files, and importing again works.
+            dialog.findChild<QLineEdit*>(QStringLiteral("qifSource"))->setText(source);
+            auto* save = dialog.findChild<QPushButton*>(QStringLiteral("saveImport"));
+            run->click();
+            QTRY_VERIFY(save->isVisible());
+            QVERIFY(dialog.findChild<QPlainTextEdit*>()->toPlainText().contains(QStringLiteral("Account balances not compared")));
+            dialog.findChild<QPushButton*>(QStringLiteral("backImport"))->click();
+            QVERIFY(run->isVisible() && !save->isVisible());
+            run->click();
+            QTRY_VERIFY(save->isVisible());
+            dialog.reject();
         }
         QVERIFY(!QFile::exists(destination));
         QCOMPARE(window.windowTitle(), initial);
