@@ -15,12 +15,25 @@ import urllib.request
 
 TARGET = "Hasten/SimpleFIN"  # The credential's name; the app will read the same one.
 HOST = "simplefin.org"
+# SimpleFIN's firewall refuses Python's default user agent (Cloudflare error
+# 1010) before the request reaches SimpleFIN, so every request names a
+# generic client.
+USER_AGENT = "hasten-feed/0.1"
 POWERSHELL = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
 _SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "credential.ps1")
 
 
 class FeedError(Exception):
     """A failure whose message is safe to show: it never holds the secret."""
+
+
+def _refusal(error, what):
+    """Explains an HTTP refusal, telling SimpleFIN's apart from its firewall's."""
+    body = error.read(300)
+    if b"error code: 10" in body:
+        return FeedError("SimpleFIN's firewall turned the request away before it reached SimpleFIN "
+                         f"(Cloudflare {body.decode(errors='replace').strip()}). Nothing was used up.")
+    return FeedError(what)
 
 
 def _credential(action, secret=None):
@@ -66,20 +79,22 @@ def claim(setup_token):
     except (ValueError, UnicodeDecodeError):
         raise FeedError("That isn't a SimpleFIN setup token.") from None
     _simplefin(claim_url)
-    request = urllib.request.Request(claim_url, data=b"", method="POST")
+    request = urllib.request.Request(claim_url, data=b"", method="POST", headers={"User-Agent": USER_AGENT})
     try:
         with urllib.request.urlopen(request, timeout=60) as response:
-            url = response.read().decode("ascii").strip()
+            url = response.read(4096).decode("ascii", errors="replace").strip()
     except urllib.error.HTTPError as error:
         if error.code == 403:
-            raise FeedError("SimpleFIN refused the token: it has been used already, or was revoked. "
-                            "Create a new one.") from None
+            raise _refusal(error, "SimpleFIN refused the token: it has been used already, or was revoked. "
+                                  "Create a new one.") from None
         raise FeedError(f"SimpleFIN answered with HTTP {error.code}.") from None
     except urllib.error.URLError:
         raise FeedError("SimpleFIN couldn't be reached.") from None
+    if not url.startswith("https://"):
+        raise FeedError("SimpleFIN's answer wasn't an access URL. Nothing was stored.")
     parts = _simplefin(url)
     if not parts.username or not parts.password:
-        raise FeedError("SimpleFIN's answer wasn't an access URL.")
+        raise FeedError("SimpleFIN's answer wasn't an access URL. Nothing was stored.")
     return url
 
 
@@ -98,13 +113,14 @@ def accounts(url, start=None, end=None, balances_only=False):
     target = urllib.parse.urlunsplit(("https", netloc, path, urllib.parse.urlencode(query), ""))
     login = f"{urllib.parse.unquote(parts.username)}:{urllib.parse.unquote(parts.password)}"
     request = urllib.request.Request(target, headers={
+        "User-Agent": USER_AGENT,
         "Authorization": "Basic " + base64.b64encode(login.encode()).decode("ascii")})
     try:
         with urllib.request.urlopen(request, timeout=120) as response:
             return response.read()
     except urllib.error.HTTPError as error:
         if error.code == 403:
-            raise FeedError("SimpleFIN refused the stored access: the connection was removed or revoked.") from None
+            raise _refusal(error, "SimpleFIN refused the stored access: the connection was removed or revoked.") from None
         if error.code == 402:
             raise FeedError("SimpleFIN wants payment: the subscription has lapsed.") from None
         raise FeedError(f"SimpleFIN answered with HTTP {error.code}.") from None
