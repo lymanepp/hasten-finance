@@ -3,7 +3,7 @@
 #include "core/import_file.h"
 
 #include <algorithm>
-#include <cstdio>
+#include <format>
 #include <string>
 #include <vector>
 
@@ -35,9 +35,8 @@ std::filesystem::path dailyBackup(Database& db, const std::filesystem::path& led
     const fs::path folder = ledger.parent_path() / "Backups";
     fs::create_directories(folder);
     const std::string stem = utf8Path(ledger.stem());
-    char date[11];
-    std::snprintf(date, sizeof date, "%04d-%02u-%02u", static_cast<int>(today.year()),
-                  static_cast<unsigned>(today.month()), static_cast<unsigned>(today.day()));
+    const std::string date = std::format("{:04}-{:02}-{:02}", static_cast<int>(today.year()),
+                                         static_cast<unsigned>(today.month()), static_cast<unsigned>(today.day()));
     const fs::path copy = folder / fromUtf8(stem + ' ' + date + ".hasten");
     fs::path made;
     if (!fs::exists(copy)) {
