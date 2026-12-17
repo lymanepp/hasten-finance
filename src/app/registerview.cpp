@@ -32,12 +32,14 @@ RegisterView::RegisterView(RegisterModel* model, QWidget* parent)
     : QTableView(parent), model_(model)
 {
     setModel(model);
-    setItemDelegate(new RegisterDelegate(model, this));
+    delegate_ = new RegisterDelegate(model, this);
+    setItemDelegate(delegate_);
     setSelectionBehavior(SelectRows);
     setSelectionMode(SingleSelection);
     setAlternatingRowColors(true);
     setShowGrid(false);
-    setEditTriggers(DoubleClicked | EditKeyPressed | AnyKeyPressed);
+    // The current field is always ready to type into, as in Quicken.
+    setEditTriggers(CurrentChanged | SelectedClicked | DoubleClicked | EditKeyPressed | AnyKeyPressed);
     verticalHeader()->hide();
     auto* header = horizontalHeader();
     header->setSectionResizeMode(QHeaderView::Interactive);
@@ -193,6 +195,8 @@ void RegisterView::leaveRow(qint64 target, int column)
     const int row = target < 0 ? model_->transactions() : model_->findTransaction(target);
     if (row >= 0)
         setCurrentIndex(model_->index(row, column));
+    if (state() != EditingState && hasFocus())
+        QTableView::edit(currentIndex(), CurrentChanged, nullptr);
 }
 
 void RegisterView::currentChanged(const QModelIndex& current, const QModelIndex& previous)
@@ -276,7 +280,22 @@ bool RegisterView::edit(const QModelIndex& index, EditTrigger trigger, QEvent* e
         emit splitsRequested(index.row());
         return false;
     }
+    // Moving the current row from elsewhere, such as the find bar, leaves
+    // the focus there; the field opens when the register gets it.
+    if (trigger == CurrentChanged && !hasFocus() && !isAncestorOf(QApplication::focusWidget()))
+        return false;
     return QTableView::edit(index, trigger, event);
+}
+
+void RegisterView::focusInEvent(QFocusEvent* event)
+{
+    QTableView::focusInEvent(event);
+    // The keyboard belongs in the open field. (After a message box, Wayland
+    // can hand the focus back to the table instead.)
+    if (state() == EditingState && delegate_->editor())
+        delegate_->editor()->setFocus();
+    else if (currentIndex().isValid())
+        QTableView::edit(currentIndex(), CurrentChanged, nullptr);
 }
 
 void RegisterView::closeEditor(QWidget* editor, QAbstractItemDelegate::EndEditHint hint)
@@ -324,12 +343,16 @@ QWidget* RegisterDelegate::createEditor(QWidget* parent, const QStyleOptionViewI
     if (column == RegisterModel::Date) {
         auto* edit = new DateEdit(parent);
         edit->setFrame(false);
+        edit->installEventFilter(const_cast<RegisterDelegate*>(this));
+        editor_ = edit;
         return edit;
     }
     auto* edit = new QLineEdit(parent);
+    edit->installEventFilter(const_cast<RegisterDelegate*>(this));
     edit->setFrame(false);
     if (isAmount(column))
         edit->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    editor_ = edit;
     if (column == RegisterModel::Category) {
         auto* completer = new QCompleter(model_->categories(), edit);
         completer->setCaseSensitivity(Qt::CaseInsensitive);
@@ -337,6 +360,22 @@ QWidget* RegisterDelegate::createEditor(QWidget* parent, const QStyleOptionViewI
         edit->setCompleter(completer);
     }
     return edit;
+}
+
+bool RegisterDelegate::eventFilter(QObject* object, QEvent* event)
+{
+    // A field is always open in the register, so some keys go past it to
+    // the window: Ctrl+A to the account list (a field's text is selected
+    // when it opens), and with Quicken's keys Ctrl+X to the transfer, as in
+    // Quicken, rather than cutting text.
+    if (event->type() == QEvent::ShortcutOverride) {
+        auto* key = static_cast<QKeyEvent*>(event);
+        if (key->modifiers() == Qt::ControlModifier
+            && (key->key() == Qt::Key_A
+                || (key->key() == Qt::Key_X && !QSettings().value(QStringLiteral("windowsKeys"), true).toBool())))
+            return true; // Not taken by the field, so the shortcut runs.
+    }
+    return QStyledItemDelegate::eventFilter(object, event);
 }
 
 void RegisterDelegate::setEditorData(QWidget* editor, const QModelIndex& index) const
