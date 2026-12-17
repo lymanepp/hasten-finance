@@ -167,15 +167,24 @@ What remains is ranked by the matcher: the date gap against the expected delay, 
 | Column | Meaning |
 | --- | --- |
 | `subtype` | Finer than `kind`, as Quicken offers: checking, savings, money market, CD; brokerage, IRA, Roth IRA, 401(k) or 403(b), HSA, 529; house, vehicle; mortgage, loan. QIF exports don't carry it, so imported accounts start blank |
-| `institution` | The bank or brokerage's name |
+| `institution` | The bank or brokerage's name. Once the account is linked to a feed (decision 9), it comes from the feed and is shown read-only; typed only for unlinked accounts |
 | `account_number` | Shown masked except the last four digits, with a button to reveal. Its last four help link feed accounts (decision 9) |
 | `routing_number` | Bank accounts |
 | `credit_limit` | Cents. Credit cards and lines of credit. QIF's `L` field fills it on import |
 | `interest_rate` | Annual percentage rate, in millionths of a percent |
 | `opened` | Date the account was opened |
+| `website` | The institution's site for this account, opened by a Go button beside it |
 | `notes` | Free text, such as contacts and phone numbers |
+| `separate` | 0 or 1. The account is kept out of net worth, reports, budgets and other totals, as with Quicken's "Keep this account separate": a parent's account or a small business in the same file |
+| `hide_in_lists` | 0 or 1. Left out of the account lists offered while entering transactions, such as transfer targets. Existing transfers to it still show |
+| `hide_in_bar` | 0 or 1. Left out of the account bar, for accounts never opened directly, such as escrow. Still reachable by following a transfer, and listed under View → Show Hidden Accounts |
 
 Changes are logged and undoable like any other edit.
+
+Not added, from Quicken's Account Details: a customer ID (a sign-in name, which shouldn't sit beside financial data), a contact name and phone (notes covers them), and second and third web pages. Considered for later:
+
+- **Account intent**, overriding which account bar group an account appears in, such as an HSA under Retirement.
+- **Minimum and maximum balance alerts**, once there are alerts or a cash-flow forecast to show them.
 
 ## Importing QIF
 
