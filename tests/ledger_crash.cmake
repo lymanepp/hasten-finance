@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Run the writer in its own process so SQLite cannot close its connection.
+string(RANDOM token)
+set(dir "${CMAKE_CURRENT_BINARY_DIR}/crash-${token}")
+file(MAKE_DIRECTORY "${dir}")
+execute_process(COMMAND "${PROGRAM}" "exit-${POINT}" "${dir}/book" RESULT_VARIABLE status)
+if(NOT "${status}" STREQUAL "42")
+    message(FATAL_ERROR "Writer did not reach the requested exit point (${status})")
+endif()
+file(SIZE "${dir}/book-wal" size)
+if(size LESS 33)
+    message(FATAL_ERROR "No WAL frames to recover")
+endif()
+execute_process(COMMAND "${PROGRAM}" "recover-${POINT}" "${dir}/book" RESULT_VARIABLE status)
+file(REMOVE_RECURSE "${dir}")
+if(NOT "${status}" STREQUAL "0")
+    message(FATAL_ERROR "Recovery failed (${status})")
+endif()

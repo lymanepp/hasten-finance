@@ -58,3 +58,21 @@ foreach(scenario transfers rollback bulk history portfolio rounding range review
     add_test(NAME database_${scenario} COMMAND database_test ${scenario})
     set_tests_properties(database_${scenario} PROPERTIES LABELS phase1)
 endforeach()
+
+add_executable(ledger_integrity_test ledger_integrity_test.cpp)
+target_link_libraries(ledger_integrity_test PRIVATE core project_options)
+foreach(scenario mutations arithmetic images migration connections constraints boundaries interrupted)
+    add_test(NAME ledger_${scenario} COMMAND ledger_integrity_test ${scenario})
+    set_tests_properties(ledger_${scenario} PROPERTIES LABELS phase1 TIMEOUT 120)
+endforeach()
+foreach(point before after)
+    add_test(NAME ledger_crash_${point} COMMAND ${CMAKE_COMMAND}
+        -DPROGRAM=$<TARGET_FILE:ledger_integrity_test> -DPOINT=${point}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/ledger_crash.cmake)
+    set_tests_properties(ledger_crash_${point} PROPERTIES LABELS phase1 TIMEOUT 30)
+endforeach()
+
+set_tests_properties(ledger schema PROPERTIES LABELS phase1)
+if(TEST speed)
+    set_property(TEST speed speed_10x APPEND PROPERTY LABELS phase1)
+endif()
