@@ -32,7 +32,7 @@ def main():
     accounts, institutions, messages = simplefin.summary(simplefin.accounts(url, balances_only=True))
     del url
     print(f"Connected and stored in Windows Credential Manager as {simplefin.TARGET}.")
-    print(f"SimpleFIN sees {accounts} accounts at {institutions} institutions"
+    print(f"SimpleFIN sees {accounts} account{'' if accounts == 1 else 's'} at {institutions} institution{'' if institutions == 1 else 's'}"
           + (f", with {messages} messages about connections." if messages else "."))
     print("The setup token is used up now; SimpleFIN won't accept it again.")
     return 0
