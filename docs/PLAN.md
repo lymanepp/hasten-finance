@@ -206,6 +206,8 @@ Use one aggregation provider for all institutions. Start with SimpleFIN behind t
 
 Add the background sync, matching to your entries, OFX/QFX/CSV import, and statement reconciliation. Keep credentials in the OS credential store and out of logs and raw inbox records. Disconnecting must stop sync and remove local credentials while preserving local history. Explain that provider-side deletion is separate. Under the [SimpleFIN privacy policy](https://beta-bridge.simplefin.org/info/privacy), MX retains banking data indefinitely while connected and removes associated data within two weeks of account or connection deletion.
 
+Linking feed accounts to your accounts, and the Downloaded panel for accepting, matching and ignoring downloads, are proposed in the [database design](DATABASE.md#proposed-for-phase-4-linking-feed-accounts-and-handling-downloads) (decisions 9 and 10, awaiting approval).
+
 Import only posted transactions, since SimpleFIN doesn't promise that a pending item keeps its ID. **Done when** one full statement cycle reconciles for every bank and card account.
 
 **Matching downloads to your entries** can't rely on the amount and a fixed date window. In a test against 20 months of a real checking account's bank history, more than half of the bank's rows shared their amount with another row, because recurring bills repeat. Matching on the amount and nearest date paired many bills with the wrong month. Each payee also has its own delay: direct debits post the same day, mailed bill payments clear 6 to 24 days after the date entered, and some payers take longer still. The matcher works like this:
