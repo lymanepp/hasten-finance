@@ -39,13 +39,13 @@ erDiagram
 | `split_tag` | Split line, tag | Each pair once |
 | `invest` | For investment transactions: action, security, quantity, price, commission, split ratio | Action from the list; quantity and security present when the action needs them (see below); a ratio only on a stock split. The list of actions can't be changed except by a migration, because every transaction's rules depend on it |
 | `security` | Name, symbol, kind, goal, cash-equivalent flag | Symbol unique when present |
-| `price` | Security, date, price, source (entered by hand, imported or downloaded) | One price per security per day. Only prices entered by hand are in the edit history |
+| `price` | Security, date, price, source (entered by hand, imported or downloaded) | One price per security per day. Prices entered or corrected by hand, and every deleted price, are in the edit history |
 | `reconciliation` | Account, statement date, statement ending balance | Checking that the ending balance still adds up is decided in phase 4, with the rule for transactions dated after the statement |
 | `memorized_payee`, `memorized_line`, `memorized_line_tag` | For autofill: a payee and its memo; its usual lines, each with a category *or* transfer account and a memo; each line's tags. No amounts, since a payee's amount differs from one time to the next | Payee unique. Lines link to categories, accounts and tags by id, like a transaction's, so a rename carries through and deleting one in use is refused |
 | `import_file`, `source_line` | Each import: file name, SHA-256 and time; each record's original text and line number. Permanent (see below) | Same file can't be imported twice by accident |
 | `review` | The importer's exception list: kind, transaction, line and the line's state when listed, detail, resolved flag | An open item excuses the matching violation. For a rule about one line (a transfer), it names the line and excuses it only while the line's account and amount are unchanged, so a new problem in the same transaction is still refused |
 | `feed_item`, `feed_match` | Phase 4: raw bank-feed data, untouched, and its link to your transaction | One row per bank transaction ID per account; each item matches at most one transaction |
-| `change_log` | Every insert, update and delete of what you enter (accounts, categories, tags, transactions, lines, tag assignments, investment details, securities, memorized payees with their lines and tags, reconciliations), as before-and-after JSON, grouped by user action | Written by triggers, so no edit is missed. Prices are logged only when entered or corrected by hand. Not logged: imported and downloaded prices, bank-feed items, import records and the review list, which are machine-made and can be fetched or rebuilt |
+| `change_log` | Every insert, update and delete of what you enter (accounts, categories, tags, transactions, lines, tag assignments, investment details, securities, memorized payees with their lines and tags, reconciliations), as before-and-after JSON, grouped by user action | Written by triggers, so no edit is missed. Since migration 2 it also logs review items, confirmed bank matches, each transaction's link to its import record and every deleted price, so undoing a deletion brings back what was deleted with it (architecture review, finding 4). Not logged: imports (bulk writes), bank-feed items, import records, and prices added or corrected automatically |
 | `txn_search` | Full-text index of payees and memos (SQLite FTS5) | Kept in step by triggers; rebuilt once after a bulk write |
 
 **Import records are permanent** (approved 2026-12-17, to revisit if the size ever matters). `import_file` and `source_line` stay after the import, so a question about any old transaction can be answered from its original text years later, even if the QIF file is gone. The bank-file imports of phase 4 (OFX, QFX, CSV) use the same two tables. The cost is at most the size of the imported files, about 13 MB for the reference export. A later "forget import sources" command can remove the text if that ever matters.
@@ -94,6 +94,15 @@ The schema lives in plain SQL files, not in C++:
 The build turns the SQL files into data inside the program (`cmake/embed_sql.cmake`), and checks that migrations are numbered from 0001 with none missing.
 
 Migration 1 was changed in place until the design was approved on 2026-12-17, while no file outside testing used it. It is now frozen.
+
+**Telling Hasten files apart.** Migration 2 sets SQLite's `application_id` to `Hstn` (0x4873746e). A version 1 file, from before the mark, is recognized by its tables and views. Any other SQLite file, an empty file or one from a newer Hasten is refused before anything in it changes, even the journal mode.
+
+**Opening files safely** ([architecture review](ARCHITECTURE_REVIEW.md), findings 1 and 2):
+
+- **Checking** (`validate`, `report`) opens the file read-only and reads one consistent snapshot. It never upgrades, so a version 1 file can be checked as it is.
+- **Editing** upgrades an older file, after saving a backup beside it.
+- **Importing** builds the new file in a hidden folder beside the destination and moves it into place only when complete and closed, without replacing an existing file. A refused or failed import leaves nothing behind. Moving it into place uses a hard link, so the destination's disk must support them (most do; some USB sticks and network drives don't).
+- **A report** is written to a temporary file and replaces the old one only when complete. It refuses to write over any of its inputs or the database's SQLite companion files (`-wal`, `-shm`, `-journal`), including through links.
 
 **To change the schema:** add the next numbered migration file, run `tools/dev/run build/debug/tests/schema_test src/core/sql/schema.sql --update`, and commit both. The diff of `schema.sql` shows exactly what changed.
 
@@ -149,14 +158,15 @@ What the reference export contains, and how each part maps:
 
 A command-line tool, run after every import:
 
-1. **Every record is accounted for:** each QIF transaction, price and security was imported or is on the review list.
-2. **The database's own rules hold:** `violations` is empty.
-3. **Balances match Quicken:** account balances on a given date equal Quicken's Account Balances report, saved as CSV. Investment balances there are market value, so they also need the security prices on that date. Every account in the report must match to the cent, and every other account must be zero.
-4. **Shares and cash match Quicken:** each investment account's share counts (to the 4 decimals Quicken shows) and cash equal the Portfolio Value report, saved as tab-separated text, and investment accounts not in it hold nothing. Older Quicken versions can keep an investment account's cash in a linked bank account and report that account's balance as the cash; QIF doesn't record the link, so a cash figure that equals exactly one other account's balance is accepted and listed. Prices that differ are listed but don't fail the check, since they come from Quicken's price history rather than the import.
+1. **It's the same file:** the QIF's SHA-256 equals the one recorded at import. A different export is reported as such, and the other checks still run, so two exports can be compared on purpose.
+2. **Every record is accounted for:** each QIF transaction, price and security was imported or is on the review list. Each transaction appears exactly once, with the same account, date, payee, memo, number, cleared status and void flag, and for investments the same action, security, shares, price, commission and split ratio. Its lines (amounts, categories, transfer accounts and partners, memos and tags, in order) must equal those of a fresh import of the same file in memory. The fresh import catches a line moved between categories that keeps every total, but not a mistake the importer makes every time; the checks against Quicken's reports below do.
+3. **The database's own rules hold:** `violations` is empty.
+4. **Balances match Quicken:** account balances on a given date equal Quicken's Account Balances report, saved as CSV. Investment balances there are market value, so they also need the security prices on that date. Every account in the report must match to the cent, and every other account must be zero.
+5. **Shares and cash match Quicken:** each investment account's share counts (to the 4 decimals Quicken shows) and cash equal the Portfolio Value report, saved as tab-separated text, and investment accounts not in it hold nothing. Older Quicken versions can keep an investment account's cash in a linked bank account and report that account's balance as the cash; QIF doesn't record the link, so a cash figure that equals exactly one other account's balance is accepted and listed. Prices that differ are listed but don't fail the check, since they come from Quicken's price history rather than the import.
 
 Run it with `hasten-tool validate <file.qif> <file.hasten> --balances <report.csv> --portfolio <report.txt>`. It prints counts only; `--details` lists each failure or note by account and amount.
 
-On the reference export, checks 1, 2 and 4 pass: every record is accounted for, no rule is broken, and all 6 holdings, 12 cash balances and 21 empty investment accounts match. For check 3, 121 of 122 accounts match to the cent. The one left holds a security with no symbol, so the QIF has no price lines for it and its latest price is from a February 2026 transaction; with the price the Portfolio Value report shows, it matches too.
+On the reference export, checks 1, 2, 3 and 5 pass: every record is accounted for, no rule is broken, and all 6 holdings, 12 cash balances and 21 empty investment accounts match. For check 4, 121 of 122 accounts match to the cent. The one left holds a security with no symbol, so the QIF has no price lines for it and its latest price is from a February 2026 transaction; with the price the Portfolio Value report shows, it matches too.
 
 ## Renaming
 

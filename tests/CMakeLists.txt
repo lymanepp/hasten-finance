@@ -36,3 +36,6 @@ if(CMAKE_BUILD_TYPE STREQUAL "Release")
     add_test(NAME speed_10x COMMAND speed_test --scale 10)
     set_tests_properties(speed speed_10x PROPERTIES RUN_SERIAL TRUE TIMEOUT 600)
 endif()
+
+add_test(NAME tool_files COMMAND ${CMAKE_COMMAND} -DTOOL=$<TARGET_FILE:hasten-tool>
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/tool_files.cmake)

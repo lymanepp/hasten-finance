@@ -3,6 +3,8 @@
 
 #include "core/balances.h"
 #include "core/money.h"
+#include "core/qif_import.h"
+#include "core/sha256.h"
 
 #include <map>
 #include <regex>
@@ -302,6 +304,42 @@ Check holdingsMatch(Database& db, const PortfolioReport& report)
     return check;
 }
 
+Check sourceIdentity(Database& db, std::string_view bytes)
+{
+    Statement query = db.prepare("SELECT 1 FROM import_file WHERE sha256 = ?1");
+    query.bind(1, sha256Hex(bytes));
+    Check check{"The QIF matches the imported file", query.step(), {}, {}};
+    if (!check.passed)
+        check.summary.push_back("Different export or missing import digest. Comparing records anyway.");
+    return check;
+}
+
+// Compare normalized lines against a clean replay. This includes conversion
+// rules such as splitting a combined 401(k) transfer and reinvestment cash
+// legs. The independent QIF and statement checks remain necessary because
+// replay alone cannot detect a deterministic bug in the importer.
+static Statement normalizedLines(Database& db)
+{
+    return db.prepare(R"sql(
+        WITH RECURSIVE path(id, name) AS (
+            SELECT id, name FROM category WHERE parent_id IS NULL
+            UNION ALL SELECT c.id, p.name || ':' || c.name
+            FROM category c JOIN path p ON c.parent_id = p.id
+        )
+        SELECT l.line, json_array(s.seq, s.amount, s.memo, path.name, a.name, pl.line, partner.seq,
+            (SELECT json_group_array(tag.name ORDER BY tag.name)
+             FROM split_tag st JOIN tag ON tag.id = st.tag_id WHERE st.split_id = s.id))
+        FROM split s JOIN txn t ON t.id = s.txn_id
+        JOIN source_line l ON l.id = t.source_id
+        LEFT JOIN path ON path.id = s.category_id
+        LEFT JOIN account a ON a.id = s.transfer_account_id
+        LEFT JOIN split partner ON partner.id = s.partner_id
+        LEFT JOIN txn pt ON pt.id = partner.txn_id
+        LEFT JOIN source_line pl ON pl.id = pt.source_id
+        ORDER BY l.line, s.seq
+    )sql");
+}
+
 Check everyRecord(Database& db, const qif::File& file)
 {
     Check check{"Every QIF record is in the database or on the review list", true, {}, {}};
@@ -323,10 +361,27 @@ Check everyRecord(Database& db, const qif::File& file)
     std::map<int64_t, std::tuple<std::string, int64_t, std::string, std::optional<int64_t>, std::string>> stored;
     Statement query = db.prepare(
         "SELECT sl.line, a.name, (SELECT ifnull(sum(amount), 0) FROM split WHERE txn_id = t.id), "
-        "i.action, i.quantity, s.name "
+        "i.action, i.quantity, s.name, t.date, t.payee, t.memo, t.void, t.num, t.cleared, "
+        "i.price, i.commission, i.ratio_new, i.ratio_old "
         "FROM txn t JOIN source_line sl ON sl.id = t.source_id JOIN account a ON a.id = t.account_id "
         "LEFT JOIN invest i ON i.txn_id = t.id LEFT JOIN security s ON s.id = i.security_id");
+    if (db.queryInt("SELECT count(*) FROM txn") != static_cast<int64_t>(file.transactions.size()))
+        fail("Unexpected transaction count");
+    // Date, payee, memo, void, number, cleared status; for investments the
+    // price, commission and split ratio (new, old).
+    using Header = std::tuple<std::string, std::string, std::string, bool, std::string, int64_t>;
+    using Invest = std::tuple<std::optional<int64_t>, int64_t, std::optional<int64_t>, std::optional<int64_t>>;
+    std::map<int64_t, Header> headers;
+    std::map<int64_t, Invest> invest;
     while (query.step()) {
+        if (stored.contains(query.integer(0)))
+            fail("Duplicate transaction for QIF line " + std::to_string(query.integer(0)));
+        headers[query.integer(0)] = {query.text(6), query.text(7), query.text(8), query.integer(9) != 0,
+                                     query.text(10), query.integer(11)};
+        if (!query.isNull(3)) {
+            invest[query.integer(0)] = {query.optionalInteger(12), query.integer(13), query.optionalInteger(14),
+                                        query.optionalInteger(15)};
+        }
         stored[query.integer(0)] = {fold(query.text(1)), query.integer(2), query.isNull(3) ? "" : query.text(3),
                                     query.optionalInteger(4), query.isNull(5) ? "" : fold(query.text(5))};
     }
@@ -339,11 +394,29 @@ Check everyRecord(Database& db, const qif::File& file)
             continue;
         }
         const auto& [account, total, action, quantity, security] = found->second;
-        bool ok = account == fold(txn.account);
-        if (txn.accountType == "Invst") {
+        const bool isVoid = txn.payee.starts_with("**VOID**");
+        const bool investment = txn.accountType == "Invst";
+        const int64_t cleared = txn.cleared == '*' || txn.cleared == 'c' ? 1
+                                : txn.cleared == 'X' || txn.cleared == 'R' ? 2
+                                                                           : 0;
+        bool ok = account == fold(txn.account)
+                  && headers.at(txn.source.line)
+                         == Header{isoDate(txn.date), txn.payee.substr(isVoid ? 8 : 0), txn.memo, isVoid,
+                                   investment ? "" : txn.number, cleared};
+        if (investment) {
             ok = ok && action == txn.action && security == fold(txn.security);
             if (txn.action != "StkSplit" && txn.quantity)
                 ok = ok && quantity == txn.quantity;
+            if (const auto details = invest.find(txn.source.line); details != invest.end()) {
+                const auto& [price, commission, ratioNew, ratioOld] = details->second;
+                // A negative price in the file is left out.
+                const int64_t expectedPrice = txn.price.value_or(-1);
+                ok = ok && price.value_or(-1) == (expectedPrice >= 0 ? expectedPrice : -1)
+                     && commission == txn.commissionCents.value_or(0);
+                // QIF writes a split's ratio times ten: 2 for 1 is 20.
+                if (txn.action == "StkSplit" && txn.quantity && *txn.quantity > 0)
+                    ok = ok && ratioNew && ratioOld && *ratioNew * 10'000'000 == *txn.quantity * *ratioOld;
+            }
         } else {
             ok = ok && total == txn.cents.value_or(0);
         }
@@ -353,8 +426,31 @@ Check everyRecord(Database& db, const qif::File& file)
             fail(where + ": imported differently (" + txn.account + ")");
     }
     check.summary.push_back(count("QIF transactions", static_cast<int64_t>(file.transactions.size()))
-                            + ", imported with the same account and amount, action, security and shares "
+                            + ", imported with the same account, date, payee, memo, number, cleared status, amount, "
+                              "action, security, shares, price, commission and split ratio "
                             + std::to_string(matched));
+
+    try {
+        Database replay(":memory:");
+        Ledger ledger(replay);
+        importQif(ledger, file, "validation.qif", "replay");
+        Statement expected = normalizedLines(replay);
+        Statement actual = normalizedLines(db);
+        while (true) {
+            const bool left = expected.step(), right = actual.step();
+            if (!left && !right)
+                break;
+            if (!left || !right || expected.integer(0) != actual.integer(0) || expected.text(1) != actual.text(1)) {
+                fail("First differing split or investment cash line near QIF line "
+                     + std::to_string(left ? expected.integer(0) : actual.integer(0)));
+                break;
+            }
+        }
+    } catch (const RefusedChange&) {
+        fail("The supplied export failed ledger checks during comparison");
+    } catch (const DatabaseError& error) {
+        fail(std::string("Cannot compare normalized lines: ") + error.what());
+    }
 
     // Every price, by symbol (or name) and date, with the same value. The
     // security is looked up first so each price is one primary-key read.

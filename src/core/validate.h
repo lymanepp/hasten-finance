@@ -46,6 +46,7 @@ struct Check {
     std::vector<std::string> details; // Each failure, which names accounts and amounts.
 };
 
+Check sourceIdentity(Database& db, std::string_view bytes);
 // 1. Every QIF record is in the database or on the review list.
 Check everyRecord(Database& db, const qif::File& file);
 // 2. The database's own rules hold.

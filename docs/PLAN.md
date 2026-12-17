@@ -212,16 +212,39 @@ Build spending by category, payee and tag, income and expense, net worth over ti
 
 Add holdings, lots, gains, dividends and prices. Start with taxable accounts, because cost basis for tax purposes matters there and not inside retirement accounts. **Done when** shares match every broker statement and taxable gains match a full year's Form 1099-B.
 
-**Prices** come from three places, in this order:
+**Status: design finalized on 2026-12-17 from the decisions already made. Review it again before starting.**
+
+**Lots** are stored the way Quicken keeps them ([decision 4](DATABASE.md#the-eight-decisions-from-the-plan)):
+
+- A lot for each acquisition (a purchase, reinvestment, shares moved in, grant or vest), with its shares, cost and original acquisition date. Shares moved in from another account keep their original date and cost.
+- Each sale or removal records which lots it took shares from. You can pick specific lots; otherwise the account's method picks them (first in, first out by default, or average cost), with an override per security. Either way the choice is stored and never silently re-worked.
+- The database refuses a sale whose lot shares don't add up to the shares sold, a lot giving more than it has left, and a lot from another security or account. A stock split adjusts each open lot's shares and cost per share.
+- Quicken's lot choices aren't in its QIF export. The importer assigns lots first in, first out and lists taxable sales on the review page, to check against Quicken's lots or the 1099-B.
+
+**Values** come from one shared calculation used by registers, account lists, reports and the validator:
+
+- A holding with no price is never valued at zero. The total shows what is known and is marked incomplete, listing the unpriced holdings. A price of zero entered on purpose is kept apart from a missing one.
+- Each holding shows the date and source of the price used, and a price older than a stock split is flagged until a newer one arrives.
+- Prices are unadjusted closes. Transactions already record splits and dividends, so adjusted prices would count them twice.
+
+**Prices** come from four places, in this order:
 
 1. **History from Quicken.** Quicken's QIF export includes price history only for securities that have a ticker symbol, so 43 securities in the reference export came across with none. Before the final export, give each of them a placeholder symbol starting with `_` and turn off online quotes for them; the importer drops those placeholders.
-2. **Daily closing prices online,** for securities currently held, as a background update after the market closes. Real-time quotes aren't needed. The price source is a swappable module:
-   - **Tiingo** is the default: a documented end-of-day API covering stocks, ETFs and mutual funds, used with each user's own free key, kept in the system credential store. Its free plan allows 50 requests an hour and 1,000 a day.
-   - **Yahoo Finance** is an option each user turns on at their own risk. Its chart endpoint returns a security's full daily history with dividends and splits, without a key, but it is unofficial, against Yahoo's terms, and can break without notice. Its current-quote endpoint already refuses programs.
-   - Fidelity has no API for individual investors.
-3. **Bank sync,** for funds with no public ticker, such as many 401(k) plan funds, if the feed passes holdings through. Otherwise the user enters the price from a statement.
+2. **A daily download of the whole US market** for stocks and ETFs: one request per trading day, after 8:15 PM Eastern, filtered on your computer to what you hold. The request names no securities, so the provider learns nothing about your holdings. Massive offers this. It is a pilot: it becomes the default only if it covers your holdings, agrees with statements, is permitted for this use and the daily download is an acceptable size.
+3. **Tiingo, for mutual fund prices,** which are published around midnight, and for filling in history and gaps. Its requests name securities, so it is used only after you agree to that separately. A failed market download never switches to it on its own.
+4. **Statements and bank-feed files** for funds with no public ticker, such as many 401(k) plan funds, or the price entered by hand.
 
-An online service learns which tickers are held, but never share counts or account details.
+Online prices are optional, and Hasten works fully offline. Yahoo Finance is left out: its usable endpoints are unofficial and against its terms. Fidelity has no API for individual investors. Keys are kept in the system credential store, and no share counts or account details are ever sent. Downloaded data isn't redistributed.
+
+**Updating prices:**
+
+- After the evening download, and on startup, Hasten fetches any trading days it missed while a security was held, skipping weekends and market holidays. It respects each provider's limits, waits and retries after a temporary failure, and tells a price not yet published apart from a bad key or an unavailable plan. Until then it shows the previous price with its date.
+- It rechecks the last few trading days for corrections. Prices are saved in one short write after the download finishes. Downloading the same data again changes nothing, and a partial download leaves the missing securities to retry.
+- Prices entered by hand or imported from Quicken are protected by default. A download can correct an earlier download from the same provider, and the preferred provider can replace a fallback one, never the reverse. Automatic corrections are recorded with the old value, separately from undo.
+
+**Database changes,** in one numbered migration: the `lot` and `lot_use` tables; the cost-basis method on each account, with an override per security; on each price, the provider, the time it was fetched and a lock (keeping the existing `source`: entered by hand, imported or downloaded); each provider's symbol for a security, since providers spell some differently; a switch per security to turn online prices off; and the record of automatic price corrections.
+
+**Tests before the default provider is chosen:** a `hasten-tool quotes-test` command reports coverage, differences from Quicken's and statement prices, request counts, download size, memory and time, without saving any prices. Cases: a normal month end, a holiday week, a stock split, a late fund price, a price of zero, a missing price, a month offline, an interrupted download, rate limiting, a corrected close and locked prices. Checking the outgoing requests proves the market download sends no symbols, even when a holding has no price. The [price proposal](QUOTE_DESIGN_REVIEW.md) has the evidence for each provider.
 
 ### Phase 7: Parallel run and cutover
 
@@ -248,6 +271,7 @@ Keep both systems current through three month-ends. **Done when** all three matc
 
 - [SimpleFIN Bridge](https://beta-bridge.simplefin.org/): price and limits
 - [Tiingo end-of-day API](https://api.tiingo.com/documentation) and [its free plan limits](https://api.tiingo.com/products/fundamental-data-api)
+- [Massive daily market summary](https://massive.com/docs/rest/stocks/aggregates/daily-market-summary) and [when the free plan's data is available](https://massive.com/knowledge-base/article/on-the-free-basic-plan-when-can-i-pull-the-previous-trading-days-data)
 - [Quicken Community: prices for securities with no ticker](https://community.quicken.com/discussion/comment/20404103)
 - [Fidelity: real-time quotes](https://fidelity.com/customer-service/how-to-get-real-time-quotes)
 - [SimpleFIN developer notes](https://beta-bridge.simplefin.org/info/developers): request limits and access URL

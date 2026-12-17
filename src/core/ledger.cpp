@@ -34,11 +34,14 @@ Ledger::Ledger(Database& db)
     : db_(db)
 {
     openSchema(db_);
-    db_.exec(sql::kConnection);
+    if (!db_.inspecting())
+        db_.exec(sql::kConnection);
 }
 
 void Ledger::write(const std::function<void(Database&)>& change, Mode mode)
 {
+    if (db_.inspecting())
+        throw DatabaseError("Cannot edit an inspection snapshot.");
     Transaction transaction(db_);
     db_.exec("DELETE FROM temp.touched; UPDATE session_state SET group_id = group_id + 1");
     if (mode == Mode::Bulk) {

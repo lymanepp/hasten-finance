@@ -285,7 +285,8 @@ int reportCommand(const std::string& dbPath, const std::string& outPath, const s
         std::cerr << "Error: " << dbPath << " doesn't exist\n";
         return 1;
     }
-    core::Database db(dbPath);
+    checkReportPath(outPath, dbPath, qifPath, balancesPath, portfolioPath);
+    core::Database db(dbPath, core::Database::Mode::Inspect);
     core::Ledger ledger(db);
 
     std::optional<validate::BalanceReport> balances;
@@ -297,19 +298,21 @@ int reportCommand(const std::string& dbPath, const std::string& outPath, const s
     const core::Date asOf = balances ? balances->asOf : today();
 
     std::vector<validate::Check> checks;
-    if (!qifPath.empty())
-        checks.push_back(validate::everyRecord(db, core::qif::parse(readBytes(qifPath))));
+    if (!qifPath.empty()) {
+        const auto bytes = readBytes(qifPath);
+        checks.push_back(validate::sourceIdentity(db, bytes));
+        checks.push_back(validate::everyRecord(db, core::qif::parse(bytes)));
+    }
     checks.push_back(validate::rulesHold(ledger));
     if (balances)
         checks.push_back(validate::balancesMatch(db, *balances));
     if (portfolio)
         checks.push_back(validate::holdingsMatch(db, *portfolio));
 
-    std::ofstream out(outPath, std::ios::binary | std::ios::trunc);
-    if (!out) {
-        std::cerr << "Error: can't write " << outPath << '\n';
-        return 1;
-    }
+    StagedFile staged(outPath);
+    std::ofstream out;
+    out.exceptions(std::ios::badbit | std::ios::failbit);
+    out.open(staged.path(), std::ios::binary);
     Report report(db, out);
 
     std::string fileName = "(unknown file)", importedAt;
@@ -493,6 +496,7 @@ int reportCommand(const std::string& dbPath, const std::string& outPath, const s
 
     out << "<script>" << kScript << "</script></body></html>\n";
     out.close();
+    staged.publishReport();
     std::printf("Wrote %s\n", outPath.c_str());
     return 0;
 }

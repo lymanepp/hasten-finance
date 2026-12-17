@@ -24,7 +24,9 @@ class Statement;
 class Database {
 public:
     // Opens or creates the file; ":memory:" gives a private in-memory database.
-    explicit Database(const std::string& path);
+    enum class Mode { ReadWrite, Inspect };
+    explicit Database(const std::string& path, Mode mode = Mode::ReadWrite);
+    bool inspecting() const { return inspecting_; }
     ~Database();
     Database(const Database&) = delete;
     Database& operator=(const Database&) = delete;
@@ -39,6 +41,7 @@ public:
     [[noreturn]] void fail(const char* what) const;
 
 private:
+    bool inspecting_;
     sqlite3* db_ = nullptr;
 };
 
