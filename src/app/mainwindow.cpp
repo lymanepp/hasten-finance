@@ -187,6 +187,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
     findLayout->setContentsMargins(0, 0, 0, 0);
     findLayout->addWidget(new QLabel(tr("Find:"), findBar_));
     findText_ = new QLineEdit(findBar_);
+    findText_->setObjectName(QStringLiteral("findText"));
     findText_->setPlaceholderText(tr("Date, payee, category, memo or amount"));
     findText_->setClearButtonEnabled(true);
     findLayout->addWidget(findText_, 1);
@@ -242,6 +243,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
     split_ = transaction->addAction(tr("&Split…"), this, [this] { showSplit(table_->currentIndex().row(), 0); });
     split_->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_S));
     transfer_ = transaction->addAction(tr("Go to Matching &Transfer"), this, &MainWindow::followTransfer);
+    transfer_->setObjectName(QStringLiteral("goToTransfer"));
     for (auto* action : {back_, forward_, transfer_})
         bar->addAction(action);
     table_->setContextMenuPolicy(Qt::ActionsContextMenu);
@@ -265,6 +267,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
     const bool standard = QSettings().value(QStringLiteral("windowsKeys"), true).toBool();
     for (bool windows : {false, true}) {
         auto* action = keys->addAction(windows ? tr("Windows Standard") : tr("Quicken Standard"));
+        action->setObjectName(windows ? QStringLiteral("windowsKeys") : QStringLiteral("quickenKeys"));
         group->addAction(action);
         action->setCheckable(true);
         action->setChecked(standard == windows);
@@ -592,8 +595,12 @@ void MainWindow::followTransfer()
         return;
     const auto& parts = model_->line(row).parts;
     const auto first = std::find_if(parts.begin(), parts.end(), [](const auto& part) { return part.destination != 0; });
-    if (first == parts.end())
+    if (first == parts.end()) {
+        // Never guess the other side from amount, date or payee: stay put.
+        if (model_->line(row).unpaired())
+            statusBar()->showMessage(tr("This transfer's other side isn't linked. It's on the review list."));
         return;
+    }
     if (model_->line(row).transfers() == 1) {
         navigate(first->destination, first->partner);
         return;
@@ -620,7 +627,7 @@ void MainWindow::showSplit(int row, int part)
 MainWindow::Visit MainWindow::current() const
 {
     const auto row = table_->currentIndex().row();
-    return {active_, row < 0 ? 0 : model_->line(row).id(), table_->verticalScrollBar()->value()};
+    return {active_, row < 0 ? 0 : model_->line(row).id(), table_->verticalScrollBar()->value(), accounts_->hasFocus()};
 }
 
 bool MainWindow::showVisit(Visit visit)
@@ -660,7 +667,10 @@ bool MainWindow::showVisit(Visit visit)
     }
     if (visit.scroll >= 0)
         table_->verticalScrollBar()->setValue(visit.scroll);
-    table_->setFocus();
+    if (visit.inList)
+        accounts_->setFocus();
+    else
+        table_->setFocus();
     QString message = tr("Read-only   •   %1 transactions   •   Account balances as of %2")
                           .arg(model_->rowCount()).arg(QDate::currentDate().toString(Qt::ISODate));
     if (row < 0 && visit.split) {
@@ -687,7 +697,8 @@ void MainWindow::navigate(qint64 account, qint64 split)
         return;
     }
     const auto before = current();
-    const auto target = !split && positions_.contains(account) ? positions_.at(account) : Visit{account, split};
+    auto target = !split && positions_.contains(account) ? positions_.at(account) : Visit{account, split};
+    target.inList = false; // Opening an account always lands in its register.
     if (showVisit(target)) {
         positions_[before.account] = before;
         past_.push_back(before);
@@ -712,7 +723,7 @@ void MainWindow::updateActions()
     back_->setEnabled(!past_.empty());
     forward_->setEnabled(!future_.empty());
     const int row = table_->currentIndex().row();
-    transfer_->setEnabled(row >= 0 && model_->line(row).transfers() > 0);
+    transfer_->setEnabled(row >= 0 && (model_->line(row).transfers() > 0 || model_->line(row).unpaired()));
     split_->setEnabled(row >= 0);
 }
 void MainWindow::showAbout()

@@ -4,6 +4,7 @@
 #   tools/dev/run-vm send                  build a release in Docker and copy it to the VM
 #   tools/dev/run-vm app [options]         open the app in the VM's desktop session
 #   tools/dev/run-vm prototype [options]   open the register prototype there
+#   tools/dev/run-vm test [test names]     run the shell tests in the VM's desktop session
 #   tools/dev/run-vm shot <file.png>       screenshot the VM's screen to a local file
 #   tools/dev/run-vm ssh [command]         a shell or command in the VM
 #
@@ -40,7 +41,8 @@ send() {
     local bundle="$repo/build/vm-bundle"
     rm -rf "$bundle"
     mkdir -p "$bundle/bin" "$bundle/lib" "$bundle/plugins"
-    cp "$repo/build/release/src/app/hasten" "$repo/build/release/prototypes/register/register_prototype" "$bundle/bin/"
+    cp "$repo/build/release/src/app/hasten" "$repo/build/release/prototypes/register/register_prototype" \
+       "$repo/build/release/src/app/shell_test" "$bundle/bin/"
     # The Qt plugins a desktop session loads, then every library from the
     # build image's Qt that the programs or those plugins need.
     "$repo/tools/dev/run" bash -c '
@@ -83,10 +85,18 @@ case "$command" in
         quoted=""
         for arg in "$@"; do quoted+=" '${arg//\'/\'\\\'\'}'"; done
         remote "$session nohup ~/hasten-dev/run $program$quoted > ~/hasten-dev/$program.log 2>&1 & echo started" ;;
+    test)
+        # On the real desktop, not offscreen: windows open and close on the
+        # VM's screen while it runs. Unlock the VM's screen first: while it's
+        # locked no window can become active, and the keyboard tests fail.
+        shift
+        quoted=""
+        for arg in "$@"; do quoted+=" '${arg//\'/\'\\\'\'}'"; done
+        remote "$session ~/hasten-dev/run shell_test$quoted" ;;
     shot)
         out="${2:?usage: run-vm shot <file.png>}"
         remote "$session rm -f /tmp/hasten-shot.png; spectacle -b -n -f -o /tmp/hasten-shot.png >/dev/null 2>&1; cat /tmp/hasten-shot.png" > "$out"
         [[ -s "$out" ]] || { echo "No screenshot was taken." >&2; exit 1; } ;;
     ssh) shift; remote "$@" ;;
-    *) sed -n '2,19p' "$0"; exit 2 ;;
+    *) sed -n '2,20p' "$0"; exit 2 ;;
 esac

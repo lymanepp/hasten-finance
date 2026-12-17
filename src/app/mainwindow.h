@@ -52,6 +52,7 @@ private:
         qint64 account = 0;
         qint64 split = 0;
         int scroll = -1;
+        bool inList = false; // Focus was in the account list.
     };
     Visit current() const;
     bool showVisit(Visit visit);

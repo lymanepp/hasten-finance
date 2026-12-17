@@ -18,6 +18,7 @@ public:
         qint64 partner = 0;     // The partner line of a transfer, or 0.
         qint64 destination = 0; // The account that partner line is in, or 0.
         QString category, memo, amount;
+        bool unpaired = false; // A transfer whose other side isn't linked: on the review list.
     };
     struct Row {
         std::vector<Part> parts;
@@ -25,6 +26,7 @@ public:
         qint64 id() const { return parts.front().split; } // Names the row in visits.
         bool isSplit() const { return parts.size() > 1; }
         int transfers() const;
+        bool unpaired() const; // Any line is a transfer with no linked other side.
     };
 
     explicit RegisterModel(QObject* parent) : QAbstractTableModel(parent) {}
