@@ -15,7 +15,8 @@ class QTableView;
 class QTreeWidget;
 class QTreeWidgetItem;
 class RegisterModel;
-namespace core { class Database; }
+class RegisterView;
+namespace core { class Database; class Ledger; }
 
 class MainWindow final : public QMainWindow {
     Q_OBJECT
@@ -43,6 +44,7 @@ private:
     void followTransfer();
     void showSplit(int row, int part);
     QAction* split_;
+    QAction* remove_;
     QWidget* findBar_;
     QLineEdit* findText_;
     QLabel* findStatus_;
@@ -60,6 +62,8 @@ private:
     void navigate(qint64 account, qint64 split = 0);
     void travel(std::vector<Visit>& from, std::vector<Visit>& to);
     void updateActions();
+    int currentLine() const; // The current transaction's row, or -1 on the blank row.
+    void refreshBalances();
     void showAbout();
     void closeEvent(QCloseEvent* event) override;
 
@@ -76,9 +80,10 @@ private:
     std::unique_ptr<QLockFile> lock_; // Held while the ledger is open.
 
     std::unique_ptr<core::Database> db_;
+    std::unique_ptr<core::Ledger> ledger_; // Writes to db_.
     QDockWidget* dock_;
     QTreeWidget* accounts_;
-    QTableView* table_;
+    RegisterView* table_;
     RegisterModel* model_;
     QLabel* title_;
     QAction *back_, *forward_, *transfer_;

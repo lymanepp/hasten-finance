@@ -222,7 +222,7 @@ Build entry, editing, splits, transfers, search, payee autofill and undo, all us
 Built in this order, each step usable and committed before the next (the [shell design](SHELL.md#register-editing-phase-3b) has the details):
 
 - [x] 1. Writable ledgers: saved as each transaction is recorded, one copy of Hasten per ledger, a daily backup keeping the newest 10. **Completed:** ledgers open for editing (the register stays read-only until step 2), a `.lock` file beside the ledger keeps a second copy out, and a missing file is refused rather than created. The backup of a 30 MB ledger takes about 150 ms.
-- [ ] 2. Entering, editing and deleting a transaction inline, with Payment and Deposit or one Amount column, and the column chooser.
+- [x] 2. Entering, editing and deleting a transaction inline, with Payment and Deposit or one Amount column, and the column chooser. **Completed:** a blank row at the bottom (Ctrl+N) takes a new transaction; typing or F2 edits a field, Tab and Shift+Tab stay within the transaction, Enter records it and Escape abandons its changes. Moving off a changed row asks to record, discard or stay. Ctrl+D deletes after asking. An unknown category is refused with the reason, keeping what was typed. Until steps 3 and 4, a transfer's date, payee and amount and a split's lines aren't changed in the register, and a transfer isn't deleted; their memos and numbers are.
 - [ ] 3. Categories and transfers, with the other side kept in step.
 - [ ] 4. An editable Split window.
 - [ ] 5. Payee autofill: category and memo, never the amount.
@@ -237,7 +237,7 @@ Deferred to this phase, found while testing Check 4:
 From the review of Quicken's preferences (the [shell design](SHELL.md#preferences-and-fixed-behavior) has the full list), fixed behavior with no setting:
 
 - [ ] Reconciled transactions shown grey.
-- [ ] Enter records the transaction, Tab moves between fields; typing 12 means 12.00.
+- [x] Enter records the transaction, Tab moves between fields; typing 12 means 12.00.
 - [ ] Capital first letter on payees and categories as typed.
 - [ ] Payee autofill from previous entries and memorized payees, memorizing new payees automatically and suggesting only payees used in the last 12 months. It fills the category and memo, never the amount.
 - [ ] Warnings: a date more than a year back or a few months ahead, a reused check number, moving a transaction to another account, changing a reconciled transaction, and leaving an edited row unsaved.

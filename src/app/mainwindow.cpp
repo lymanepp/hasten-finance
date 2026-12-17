@@ -5,6 +5,7 @@
 #include "product.h"
 #include "dateedit.h"
 #include "registermodel.h"
+#include "registerview.h"
 #include "splitdialog.h"
 #include "core/backup.h"
 #include "core/balances.h"
@@ -15,6 +16,7 @@
 
 #include <QActionGroup>
 #include <QApplication>
+#include <QCloseEvent>
 #include <QDate>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -170,18 +172,11 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
     font.setPointSizeF(font.pointSizeF() * 1.35);
     title_->setFont(font);
     layout->addWidget(title_);
-    table_ = new QTableView(page);
-    model_ = new RegisterModel(table_);
-    table_->setModel(model_);
-    table_->setSelectionBehavior(QAbstractItemView::SelectRows);
-    table_->setSelectionMode(QAbstractItemView::SingleSelection);
-    table_->setAlternatingRowColors(true);
-    table_->setShowGrid(false);
-    table_->verticalHeader()->hide();
-    table_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Stretch);
-    table_->setColumnWidth(2, 170);
-    table_->setColumnWidth(5, 130);
+    model_ = new RegisterModel(page);
+    table_ = new RegisterView(model_, page);
     layout->addWidget(table_);
+    connect(table_, &RegisterView::recorded, this, &MainWindow::refreshBalances);
+    connect(table_, &RegisterView::splitsRequested, this, [this](int row) { showSplit(row, 0); });
 
     // The find bar, under the register: searches the open account as you type.
     findBar_ = new QWidget(page);
@@ -242,7 +237,14 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
     back_->setShortcut(QKeySequence(Qt::ALT | Qt::Key_Left));
     forward_->setShortcut(QKeySequence(Qt::ALT | Qt::Key_Right));
     auto* transaction = menuBar()->addMenu(tr("&Transaction"));
-    split_ = transaction->addAction(tr("&Split…"), this, [this] { showSplit(table_->currentIndex().row(), 0); });
+    auto* add = transaction->addAction(tr("&New Transaction"), table_, &RegisterView::newTransaction);
+    add->setObjectName(QStringLiteral("newTransaction"));
+    add->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_N));
+    remove_ = transaction->addAction(tr("&Delete Transaction"), table_, &RegisterView::deleteCurrent);
+    remove_->setObjectName(QStringLiteral("deleteTransaction"));
+    remove_->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_D));
+    transaction->addSeparator();
+    split_ = transaction->addAction(tr("&Split…"), this, [this] { showSplit(currentLine(), 0); });
     split_->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_S));
     transfer_ = transaction->addAction(tr("Go to Matching &Transfer"), this, &MainWindow::followTransfer);
     transfer_->setObjectName(QStringLiteral("goToTransfer"));
@@ -251,11 +253,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
     table_->setContextMenuPolicy(Qt::ActionsContextMenu);
     table_->addAction(split_);
     table_->addAction(transfer_);
-    // Double-clicking a split transaction opens its Split window.
-    connect(table_, &QTableView::doubleClicked, this, [this](const QModelIndex& index) {
-        if (model_->line(index.row()).isSplit())
-            showSplit(index.row(), 0);
-    });
+    table_->addAction(remove_);
     auto* keys = view->addMenu(tr("Keyboard shortcuts"));
     auto* group = new QActionGroup(this);
     const auto configure = [this](bool windows) {
@@ -307,6 +305,10 @@ MainWindow::~MainWindow() = default;
 
 void MainWindow::closeEvent(QCloseEvent* event)
 {
+    if (!table_->settle()) {
+        event->ignore();
+        return;
+    }
     QSettings().setValue(QStringLiteral("layout"), saveState());
     QMainWindow::closeEvent(event);
 }
@@ -414,6 +416,8 @@ void MainWindow::openLast()
 
 bool MainWindow::openLedger(const QString& path)
 {
+    if (!table_->settle())
+        return false;
     try {
         const bool demo = path.isEmpty();
         // Only one copy of Hasten edits a ledger at a time. Reopening the
@@ -432,9 +436,9 @@ bool MainWindow::openLedger(const QString& path)
         }
         // Opened for editing; an older ledger is upgraded here, after its own backup.
         auto db = std::make_unique<core::Database>(demo ? std::string(":memory:") : path.toStdString());
-        core::Ledger ledger(*db);
+        auto ledger = std::make_unique<core::Ledger>(*db);
         if (demo)
-            ledger.write(sample);
+            ledger->write(sample);
         const auto today = QDate::currentDate();
         const auto balances = core::accountBalances(*db, std::chrono::year{today.year()}
             / today.month() / today.day());
@@ -461,8 +465,10 @@ bool MainWindow::openLedger(const QString& path)
                                               [&](const AccountRow& row) { return row.id == last.toLongLong(); }))
                 start = last.toLongLong();
         }
-        model_->load(*db, start);
+        model_->load(*ledger, start);
+        ledger_.reset();
         db_ = std::move(db);
+        ledger_ = std::move(ledger);
         if (lock)
             lock_ = std::move(lock);
         else if (demo)
@@ -487,7 +493,7 @@ bool MainWindow::openLedger(const QString& path)
         if (!demo)
             addRecent(path_);
         fillRecent();
-        setWindowTitle(tr("%1 — %2 (read-only)").arg(product::name(),
+        setWindowTitle(tr("%1 — %2").arg(product::name(),
             demo ? tr("Sample accounts") : QFileInfo(path).fileName()));
         if (demo)
             statusBar()->showMessage(tr("Sample accounts. Use File → New to start your own ledger, "
@@ -563,7 +569,7 @@ void MainWindow::find(int direction, bool fromCurrent)
         findStatus_->clear();
         return;
     }
-    const int rows = model_->rowCount();
+    const int rows = model_->transactions();
     int total = 0;
     for (int row = 0; row < rows; ++row)
         total += model_->matches(row, text) ? 1 : 0;
@@ -571,7 +577,7 @@ void MainWindow::find(int direction, bool fromCurrent)
         findStatus_->setText(tr("No matches"));
         return;
     }
-    const int start = std::max(table_->currentIndex().row(), 0);
+    const int start = std::clamp(table_->currentIndex().row(), 0, rows - 1);
     for (int step = fromCurrent ? 0 : 1; step <= rows; ++step) {
         const int row = ((start + direction * step) % rows + rows) % rows;
         if (model_->matches(row, text)) {
@@ -593,9 +599,9 @@ void MainWindow::find(int direction, bool fromCurrent)
 // from it, and F4 opens a calendar.
 void MainWindow::goToDate()
 {
-    if (model_->rowCount() == 0)
+    if (model_->transactions() == 0)
         return;
-    const int row = std::max(table_->currentIndex().row(), 0);
+    const int row = std::max(currentLine(), 0);
     QDialog dialog(this);
     dialog.setWindowTitle(tr("Go to Date"));
     auto* form = new QFormLayout(&dialog);
@@ -622,7 +628,7 @@ void MainWindow::goToDate()
 // the first so one can be chosen.
 void MainWindow::followTransfer()
 {
-    const int row = table_->currentIndex().row();
+    const int row = currentLine();
     if (row < 0)
         return;
     const auto& parts = model_->line(row).parts;
@@ -658,7 +664,7 @@ void MainWindow::showSplit(int row, int part)
 
 MainWindow::Visit MainWindow::current() const
 {
-    const auto row = table_->currentIndex().row();
+    const auto row = currentLine();
     return {active_, row < 0 ? 0 : model_->line(row).id(), table_->verticalScrollBar()->value(), accounts_->hasFocus()};
 }
 
@@ -671,8 +677,10 @@ bool MainWindow::showVisit(Visit visit)
     if (account == accountRows_.end())
         return false;
     if (active_ != visit.account) {
+        if (!table_->settle())
+            return false;
         try {
-            model_->load(*db_, visit.account);
+            model_->load(*ledger_, visit.account);
         } catch (const std::exception& error) {
             QMessageBox::warning(this, tr("Cannot open account"), QString::fromUtf8(error.what()));
             return false;
@@ -703,8 +711,8 @@ bool MainWindow::showVisit(Visit visit)
         accounts_->setFocus();
     else
         table_->setFocus();
-    QString message = tr("Read-only   •   %1 transactions   •   Account balances as of %2")
-                          .arg(model_->rowCount()).arg(QDate::currentDate().toString(Qt::ISODate));
+    QString message = tr("%1 transactions   •   Account balances as of %2")
+                          .arg(model_->transactions()).arg(QDate::currentDate().toString(Qt::ISODate));
     if (row < 0 && visit.split) {
         message = tr("The selected line is unavailable.");
     } else if (row >= 0 && visit.split && model_->line(row).isSplit()) {
@@ -750,13 +758,41 @@ void MainWindow::travel(std::vector<Visit>& from, std::vector<Visit>& to)
     }
 }
 
+int MainWindow::currentLine() const
+{
+    const int row = table_->currentIndex().row();
+    return row >= 0 && row < model_->transactions() ? row : -1;
+}
+
+// After a change: the account list's balances, and the status line's count.
+void MainWindow::refreshBalances()
+{
+    const auto today = QDate::currentDate();
+    try {
+        const auto balances = core::accountBalances(*db_, std::chrono::year{today.year()} / today.month() / today.day());
+        for (AccountRow& row : accountRows_)
+            row.balance = balances.at(row.id);
+    } catch (const std::exception& error) {
+        statusBar()->showMessage(tr("Balances couldn't be updated: %1").arg(QString::fromUtf8(error.what())));
+        return;
+    }
+    const bool inList = accounts_->hasFocus();
+    fillAccounts();
+    if (!inList)
+        table_->setFocus();
+    statusBar()->showMessage(tr("%1 transactions   •   Account balances as of %2")
+                                 .arg(model_->transactions()).arg(today.toString(Qt::ISODate)));
+    updateActions();
+}
+
 void MainWindow::updateActions()
 {
     back_->setEnabled(!past_.empty());
     forward_->setEnabled(!future_.empty());
-    const int row = table_->currentIndex().row();
+    const int row = currentLine();
     transfer_->setEnabled(row >= 0 && (model_->line(row).transfers() > 0 || model_->line(row).unpaired()));
     split_->setEnabled(row >= 0);
+    remove_->setEnabled(row >= 0);
 }
 void MainWindow::showAbout()
 {

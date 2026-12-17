@@ -3,6 +3,7 @@
 #include "dateedit.h"
 #include "mainwindow.h"
 #include "newledgerdialog.h"
+#include "registermodel.h"
 #include "core/import_file.h"
 #include "core/ledger.h"
 #include "core/schema.h"
@@ -16,6 +17,7 @@
 #include <QDockWidget>
 #include <QFile>
 #include <QFileInfo>
+#include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
@@ -276,14 +278,14 @@ private slots:
         auto* title = window.findChild<QLabel*>(QStringLiteral("registerTitle"));
         auto* goTo = window.findChild<QAction*>(QStringLiteral("goToTransfer"));
         QCOMPARE(title->text(), QStringLiteral("Checking"));
-        QCOMPARE(table->model()->rowCount(), 303); // 300 generated, plus three.
+        QCOMPARE(table->model()->rowCount(), 304); // 300 generated, three more, and the blank row.
         const auto rowOf = [table](const QString& payee) {
             for (int row = 0; row < table->model()->rowCount(); ++row)
-                if (table->model()->index(row, 1).data().toString() == payee)
+                if (table->model()->index(row, 2).data().toString() == payee)
                     return row;
             return -1;
         };
-        const auto payee = [table] { return table->currentIndex().siblingAtColumn(1).data().toString(); };
+        const auto payee = [table] { return table->currentIndex().siblingAtColumn(2).data().toString(); };
         const auto scroll = [table] { return table->verticalScrollBar()->value(); };
         const auto follow = [table] { QTest::keyClick(table, Qt::Key_X, Qt::ControlModifier | Qt::ShiftModifier); };
         const auto back = [] { QTest::keyClick(QApplication::focusWidget(), Qt::Key_Left, Qt::AltModifier); };
@@ -299,7 +301,7 @@ private slots:
         follow();
         QCOMPARE(title->text(), QStringLiteral("Card"));
         QCOMPARE(payee(), QStringLiteral("Card payment"));
-        QCOMPARE(table->currentIndex().siblingAtColumn(2).data().toString(), QStringLiteral("[Checking]"));
+        QCOMPARE(table->currentIndex().siblingAtColumn(3).data().toString(), QStringLiteral("[Checking]"));
         QVERIFY(table->hasFocus());
         table->verticalScrollBar()->setValue(scroll() + 3);
         const int cardScroll = scroll();
@@ -346,7 +348,7 @@ private slots:
             });
             QCOMPARE(title->text(), QString::fromLatin1(account));
             QCOMPARE(payee(), QStringLiteral("Allocation"));
-            QCOMPARE(table->currentIndex().siblingAtColumn(4).data().toString(), QStringLiteral("200.00"));
+            QCOMPARE(table->currentIndex().siblingAtColumn(8).data().toString(), QStringLiteral("200.00"));
             back();
             QCOMPARE(table->currentIndex().row(), allocation);
         }
@@ -474,6 +476,255 @@ private slots:
         QVERIFY(!QFile::exists(missing));
     }
 
+    // Phase 3b step 2: entering, changing and deleting transactions in the
+    // register, by keyboard as a user would.
+    void registerEditing()
+    {
+        QTemporaryDir settings, dir;
+        QVERIFY(settings.isValid() && dir.isValid());
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+        const auto path = dir.filePath(QStringLiteral("Entry.hasten"));
+        {
+            core::Database db(path.toStdString());
+            core::Ledger ledger(db);
+            ledger.write([](core::Database& file) {
+                file.exec(R"(
+                    INSERT INTO account(id,name,kind) VALUES (1,'Checking','bank'),(2,'Card','credit_card');
+                    INSERT INTO category(id,name,kind,parent_id) VALUES
+                      (1,'Groceries','expense',NULL),(2,'Auto','expense',NULL),(3,'Fuel','expense',2);
+                    INSERT INTO txn(id,account_id,date,payee) VALUES (1,1,'2025-01-02','Opening'),
+                      (2,1,'2025-02-01','Card payment'),(3,2,'2025-02-01','Card payment'),(4,1,'2025-02-10','Shop');
+                    INSERT INTO split(id,txn_id,seq,category_id,transfer_account_id,partner_id,amount) VALUES
+                      (1,1,0,NULL,NULL,NULL,100000),(2,2,0,NULL,2,3,-5000),(3,3,0,NULL,1,2,5000),
+                      (4,4,0,1,NULL,NULL,-1000),(5,4,1,3,NULL,NULL,-2000);
+                )");
+            });
+        }
+        // What the file holds, read through a separate connection.
+        const auto value = [&path](const char* sql) {
+            core::Database db(path.toStdString(), core::Database::Mode::Inspect);
+            auto query = db.prepare(sql);
+            return query.step() ? QString::fromStdString(query.text(0)) : QString{};
+        };
+        // Answers the message boxes an action shows, in order, once each
+        // appears; returns their text.
+        QWidget* main = nullptr;
+        const auto answer = [&main](QList<QMessageBox::StandardButton> buttons, const std::function<void()>& act) {
+            QStringList texts;
+            QTimer timer;
+            timer.setInterval(10);
+            QObject::connect(&timer, &QTimer::timeout, [&] {
+                auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+                if (!box || buttons.isEmpty())
+                    return;
+                texts << box->text();
+                box->button(buttons.takeFirst())->click();
+            });
+            timer.start();
+            act();
+            if (!QTest::qWaitFor([&] { return buttons.isEmpty(); }, 3000))
+                texts << QStringLiteral("(no box appeared)");
+            // The offscreen platform doesn't reactivate the window.
+            main->activateWindow();
+            if (!QTest::qWaitForWindowActive(main))
+                texts << QStringLiteral("(window not active)");
+            return texts;
+        };
+        const auto field = [] { return qobject_cast<QLineEdit*>(QApplication::focusWidget()); };
+        const auto type = [&field](const QString& text) {
+            QVERIFY(field());
+            field()->selectAll();
+            QTest::keyClicks(field(), text);
+        };
+        const auto tab = [&field] { QTest::keyClick(field(), Qt::Key_Tab); };
+
+        MainWindow window;
+        window.show();
+        QVERIFY(QTest::qWaitForWindowActive(&window));
+        main = &window;
+        QVERIFY(window.openLedger(path));
+        QVERIFY(!window.windowTitle().contains(QStringLiteral("read-only")));
+        auto* table = window.findChild<QTableView*>();
+        auto* model = table->model();
+        auto* accounts = window.findChild<QTreeWidget*>();
+        const auto rowOf = [model](const QString& payee) {
+            for (int row = 0; row < model->rowCount(); ++row)
+                if (model->index(row, RegisterModel::Payee).data().toString() == payee)
+                    return row;
+            return -1;
+        };
+        const auto balance = [accounts] {
+            return accounts->findItems(QStringLiteral("Checking"), Qt::MatchRecursive).value(0)->text(1);
+        };
+        QCOMPARE(model->rowCount(), 4); // Three transactions and the blank row, where it opens.
+        QCOMPARE(table->currentIndex().row(), 3);
+        QCOMPARE(balance(), QStringLiteral("920.00"));
+        const auto history = value("SELECT count(*) FROM change_log").toInt();
+
+        // 1. Ctrl+N, then a whole transaction typed with Tab between fields;
+        //    "12" means 12.00 and a category completes. Enter records it.
+        QTest::keyClick(table, Qt::Key_N, Qt::ControlModifier);
+        QCOMPARE(table->currentIndex().column(), int(RegisterModel::Date));
+        type(QDate(2025, 3, 1).toString(DateEdit::format()));
+        tab();
+        type(QStringLiteral("101"));
+        tab();
+        type(QStringLiteral("Corner Grocer"));
+        tab();
+        type(QStringLiteral("groc"));
+        tab();
+        type(QStringLiteral("weekly"));
+        tab();
+        QCOMPARE(table->currentIndex().column(), int(RegisterModel::Payment)); // Clr is skipped.
+        type(QStringLiteral("12"));
+        QTest::keyClick(field(), Qt::Key_Return);
+        QTRY_COMPARE(value("SELECT date || num || txn.memo || '|' || amount || '|' || category_id FROM txn "
+                           "JOIN split ON txn_id = txn.id WHERE payee = 'Corner Grocer'"),
+                     QStringLiteral("2025-03-01101weekly|-1200|1"));
+        QVERIFY(value("SELECT count(*) FROM change_log").toInt() > history);
+        QCOMPARE(model->rowCount(), 5);
+        QCOMPARE(table->currentIndex().row(), 4); // The blank row, ready for the next.
+        QCOMPARE(balance(), QStringLiteral("908.00"));
+
+        // 2. Escape abandons a change; Enter records one, and a new date
+        //    moves the transaction, which stays current.
+        table->setCurrentIndex(model->index(rowOf(QStringLiteral("Corner Grocer")), RegisterModel::Payee));
+        QTest::keyClick(table, Qt::Key_F2);
+        type(QStringLiteral("Market"));
+        QTest::keyClick(field(), Qt::Key_Escape);
+        QVERIFY(rowOf(QStringLiteral("Corner Grocer")) >= 0);
+        QCOMPARE(value("SELECT count(*) FROM txn WHERE payee = 'Market'"), QStringLiteral("0"));
+        QTest::keyClick(table, Qt::Key_F2);
+        type(QStringLiteral("Market"));
+        tab();
+        tab();
+        QCOMPARE(table->currentIndex().column(), int(RegisterModel::Memo));
+        QTest::keyClick(field(), Qt::Key_Backtab, Qt::ShiftModifier);
+        QTest::keyClick(field(), Qt::Key_Backtab, Qt::ShiftModifier);
+        QTest::keyClick(field(), Qt::Key_Backtab, Qt::ShiftModifier);
+        QTest::keyClick(field(), Qt::Key_Backtab, Qt::ShiftModifier);
+        QCOMPARE(table->currentIndex().column(), int(RegisterModel::Date));
+        type(QDate(2025, 1, 1).toString(DateEdit::format()));
+        QTest::keyClick(field(), Qt::Key_Return);
+        QTRY_COMPARE(value("SELECT date FROM txn WHERE payee = 'Market'"), QStringLiteral("2025-01-01"));
+        QCOMPARE(rowOf(QStringLiteral("Market")), 0);
+        QCOMPARE(table->currentIndex().row(), 0);
+
+        // 3. Leaving a changed row asks: Discard drops the change, Record
+        //    saves it, and either way the move goes ahead.
+        const auto opening = [&] { return model->index(rowOf(QStringLiteral("Opening")), RegisterModel::Memo); };
+        table->setCurrentIndex(model->index(0, RegisterModel::Memo));
+        QTest::keyClick(table, Qt::Key_F2);
+        type(QStringLiteral("note"));
+        auto texts = answer({QMessageBox::Discard}, [&] { table->setCurrentIndex(opening()); });
+        QVERIFY(texts.value(0).contains(QStringLiteral("haven't been recorded")));
+        QCOMPARE(value("SELECT memo FROM txn WHERE payee = 'Market'"), QStringLiteral("weekly"));
+        QCOMPARE(table->currentIndex(), opening());
+        table->setCurrentIndex(model->index(0, RegisterModel::Memo));
+        QTest::keyClick(table, Qt::Key_F2);
+        type(QStringLiteral("note"));
+        answer({QMessageBox::Save}, [&] { table->setCurrentIndex(opening()); });
+        QCOMPARE(value("SELECT memo FROM txn WHERE payee = 'Market'"), QStringLiteral("note"));
+        QCOMPARE(table->currentIndex(), opening());
+        // Cancel stays on the changed row, keeping the change.
+        table->setCurrentIndex(model->index(0, RegisterModel::Memo));
+        QTest::keyClick(table, Qt::Key_F2);
+        type(QStringLiteral("again"));
+        answer({QMessageBox::Cancel}, [&] { table->setCurrentIndex(opening()); });
+        QCOMPARE(table->currentIndex().row(), 0);
+        QCOMPARE(model->index(0, RegisterModel::Memo).data().toString(), QStringLiteral("again"));
+        QTest::keyClick(table, Qt::Key_Escape);
+        QCOMPARE(model->index(0, RegisterModel::Memo).data().toString(), QStringLiteral("note"));
+
+        // 4. An unknown category is refused with the reason; nothing is
+        //    saved and what was typed stays until Escape.
+        QTest::keyClick(table, Qt::Key_N, Qt::ControlModifier);
+        tab();
+        tab();
+        type(QStringLiteral("Nowhere"));
+        tab();
+        type(QStringLiteral("Nope"));
+        tab();
+        tab();
+        type(QStringLiteral("5"));
+        texts = answer({QMessageBox::Ok}, [&] { QTest::keyClick(field(), Qt::Key_Return); });
+        QVERIFY2(texts.value(0).contains(QStringLiteral("no category named")), qPrintable(texts.join(u'|')));
+        QCOMPARE(value("SELECT count(*) FROM txn WHERE payee = 'Nowhere'"), QStringLiteral("0"));
+        const int blank = model->rowCount() - 1;
+        QCOMPARE(model->index(blank, RegisterModel::Payee).data().toString(), QStringLiteral("Nowhere"));
+        QTest::keyClick(table, Qt::Key_Escape);
+        QVERIFY(model->index(blank, RegisterModel::Payee).data().toString().isEmpty());
+
+        // 5. A split's lines and a transfer's amount aren't changed in the
+        //    register (yet); their memos are.
+        const auto editable = [model](int row, int column) {
+            return bool(model->flags(model->index(row, column)) & Qt::ItemIsEditable);
+        };
+        const int shop = rowOf(QStringLiteral("Shop")), payment = rowOf(QStringLiteral("Card payment"));
+        QVERIFY(!editable(shop, RegisterModel::Payment) && !editable(shop, RegisterModel::Category));
+        QVERIFY(editable(shop, RegisterModel::Payee) && editable(shop, RegisterModel::Memo));
+        QVERIFY(!editable(payment, RegisterModel::Payment) && !editable(payment, RegisterModel::Payee));
+        QVERIFY(editable(payment, RegisterModel::Memo));
+
+        // 6. Deleting asks first; a transfer isn't deleted, and says why.
+        table->setCurrentIndex(model->index(rowOf(QStringLiteral("Market")), RegisterModel::Payee));
+        answer({QMessageBox::No}, [&] { QTest::keyClick(table, Qt::Key_D, Qt::ControlModifier); });
+        QCOMPARE(value("SELECT count(*) FROM txn WHERE payee = 'Market'"), QStringLiteral("1"));
+        answer({QMessageBox::Yes}, [&] { QTest::keyClick(table, Qt::Key_D, Qt::ControlModifier); });
+        QCOMPARE(value("SELECT count(*) FROM txn WHERE payee = 'Market'"), QStringLiteral("0"));
+        QCOMPARE(balance(), QStringLiteral("920.00"));
+        table->setCurrentIndex(model->index(rowOf(QStringLiteral("Card payment")), RegisterModel::Payee));
+        texts = answer({QMessageBox::Yes, QMessageBox::Ok},
+                       [&] { QTest::keyClick(table, Qt::Key_D, Qt::ControlModifier); });
+        QVERIFY2(texts.value(1).contains(QStringLiteral("transfer")), qPrintable(texts.join(u'|')));
+        QCOMPARE(value("SELECT count(*) FROM txn WHERE payee = 'Card payment'"), QStringLiteral("2"));
+
+        // 7. The column chooser: one signed Amount column, and Num hidden,
+        //    remembered on this computer.
+        const auto choose = [table](const char* name) {
+            QTimer timer;
+            timer.setInterval(10);
+            bool chosen = false;
+            QObject::connect(&timer, &QTimer::timeout, [&] {
+                if (auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget())) {
+                    menu->findChild<QAction*>(QLatin1String(name))->trigger();
+                    menu->close();
+                    chosen = true;
+                    timer.stop();
+                }
+            });
+            timer.start();
+            emit table->horizontalHeader()->customContextMenuRequested(QPoint(5, 5));
+            QVERIFY(chosen);
+        };
+        QVERIFY(table->isColumnHidden(RegisterModel::Amount) && !table->isColumnHidden(RegisterModel::Payment));
+        choose("oneAmountColumn");
+        QVERIFY(!table->isColumnHidden(RegisterModel::Amount));
+        QVERIFY(table->isColumnHidden(RegisterModel::Payment) && table->isColumnHidden(RegisterModel::Deposit));
+        choose("columnNum");
+        QVERIFY(table->isColumnHidden(RegisterModel::Num));
+        QTest::keyClick(table, Qt::Key_N, Qt::ControlModifier);
+        tab();
+        QCOMPARE(table->currentIndex().column(), int(RegisterModel::Payee)); // Num is hidden.
+        type(QStringLiteral("Refund"));
+        tab();
+        tab();
+        tab();
+        QCOMPARE(table->currentIndex().column(), int(RegisterModel::Amount));
+        type(QStringLiteral("7.5"));
+        QTest::keyClick(field(), Qt::Key_Return);
+        QTRY_COMPARE(value("SELECT amount FROM split JOIN txn ON txn.id = txn_id WHERE payee = 'Refund'"),
+                     QStringLiteral("750"));
+        {
+            MainWindow restarted;
+            auto* view = restarted.findChild<QTableView*>();
+            QVERIFY(view->isColumnHidden(RegisterModel::Num) && view->isColumnHidden(RegisterModel::Payment));
+            QVERIFY(!view->isColumnHidden(RegisterModel::Amount));
+        }
+        QCOMPARE(value("SELECT count(*) FROM review"), QStringLiteral("0"));
+        QVERIFY(window.openLedger({}));
+    }
+
     void importFromMenu()
     {
         QTemporaryDir dir;
@@ -518,8 +769,8 @@ private slots:
         QTRY_VERIFY(dialog.isNull());
         QVERIFY(window.windowTitle().contains(QStringLiteral("Résumé.hasten")));
         auto* table = window.findChild<QTableView*>();
-        QCOMPARE(table->model()->rowCount(), 1);
-        QCOMPARE(table->model()->index(0, 4).data().toString(), QStringLiteral("12.34"));
+        QCOMPARE(table->model()->rowCount(), 2); // And the blank row.
+        QCOMPARE(table->model()->index(0, 8).data().toString(), QStringLiteral("12.34"));
         // The ledger reopens on the account last viewed in it.
         auto* tree = window.findChild<QTreeWidget*>();
         const auto broker = tree->findItems(QStringLiteral("Broker"), Qt::MatchExactly | Qt::MatchRecursive);
@@ -665,9 +916,9 @@ private slots:
         QCOMPARE(window.dockWidgetArea(dock), Qt::LeftDockWidgetArea);
         QCOMPARE(accounts->currentItem()->text(0), QStringLiteral("Checking"));
         // One row per transaction; the two-line allocation is one "--Split--" row.
-        QCOMPARE(table->model()->rowCount(), 6);
-        QCOMPARE(table->model()->index(4, 2).data().toString(), QStringLiteral("--Split--"));
-        QCOMPARE(table->model()->index(4, 4).data().toString(), QStringLiteral("-400.00"));
+        QCOMPARE(table->model()->rowCount(), 7); // And the blank row.
+        QCOMPARE(table->model()->index(4, 3).data().toString(), QStringLiteral("--Split--"));
+        QCOMPARE(table->model()->index(4, 8).data().toString(), QStringLiteral("-400.00"));
         // Windows Standard keys by default: Ctrl+X is left for cutting, and
         // Ctrl+Shift+X follows a transfer.
         const auto profile = [&window](const QString& name) {
@@ -714,7 +965,7 @@ private slots:
         table->setCurrentIndex(table->model()->index(5, 0));
         QTest::keyClick(table, Qt::Key_X, Qt::ControlModifier);
         QCOMPARE(title->text(), QStringLiteral("Old savings (closed)"));
-        QCOMPARE(table->currentIndex().siblingAtColumn(2).data().toString(), QStringLiteral("[Checking]"));
+        QCOMPARE(table->currentIndex().siblingAtColumn(3).data().toString(), QStringLiteral("[Checking]"));
         QVERIFY(accounts->selectedItems().isEmpty());
         QTest::keyClick(table, Qt::Key_X, Qt::ControlModifier);
         QCOMPARE(title->text(), QStringLiteral("Checking"));
@@ -837,7 +1088,7 @@ private slots:
                 QTest::keyClick(split, Qt::Key_Return);
             }, [&] { QTest::keyClick(table, Qt::Key_X, Qt::ControlModifier); });
             QCOMPARE(accounts->currentItem()->text(0), line == 0 ? QStringLiteral("Savings") : QStringLiteral("Brokerage"));
-            QCOMPARE(table->currentIndex().siblingAtColumn(2).data().toString(), QStringLiteral("[Checking]"));
+            QCOMPARE(table->currentIndex().siblingAtColumn(3).data().toString(), QStringLiteral("[Checking]"));
             QTest::keyClick(table, Qt::Key_Left, Qt::AltModifier);
             QCOMPARE(table->currentIndex().row(), 4);
         }
@@ -851,7 +1102,7 @@ private slots:
         QVERIFY(accounts->hasFocus());
         QTest::keyClick(accounts, Qt::Key_Down);
         QTest::keyClick(accounts, Qt::Key_Return);
-        QCOMPARE(table->model()->rowCount(), 2);
+        QCOMPARE(table->model()->rowCount(), 3); // And the blank row.
         QVERIFY(table->hasFocus());
         const auto path = settings.filePath(QStringLiteral("example.db"));
         {
@@ -866,9 +1117,9 @@ private slots:
             });
         }
         QVERIFY(window.openLedger(path));
-        QCOMPARE(table->model()->rowCount(), 1);
-        QCOMPARE(table->model()->index(0, 2).data().toString(), QStringLiteral("StkSplit"));
-        QVERIFY(table->model()->index(0, 4).data().toString().isEmpty());
+        QCOMPARE(table->model()->rowCount(), 2); // And the blank row.
+        QCOMPARE(table->model()->index(0, 3).data().toString(), QStringLiteral("StkSplit"));
+        QVERIFY(table->model()->index(0, 8).data().toString().isEmpty());
         window.addDockWidget(Qt::RightDockWidgetArea, dock);
         window.close();
         MainWindow reopened;

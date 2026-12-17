@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include <QStyledItemDelegate>
+#include <QTableView>
+
+class RegisterModel;
+
+// The register's table, edited in place as in Quicken: typing or F2 edits a
+// field, Tab moves to the next field of the same transaction, Enter records
+// the transaction and Escape abandons its changes. Moving to another row
+// with changes unrecorded asks to save or discard them.
+class RegisterView final : public QTableView {
+    Q_OBJECT
+
+public:
+    RegisterView(RegisterModel* model, QWidget* parent);
+
+    // Asks to record or discard an edited transaction before something else
+    // happens, such as opening another account. False if the user cancels,
+    // or recording fails: then the edited row stays current.
+    bool settle();
+    // Records the edited transaction. False, after saying why, if it can't be.
+    bool record();
+    // Ctrl+N: starts a new transaction in the blank row.
+    void newTransaction();
+    // Deletes the current transaction, after asking.
+    void deleteCurrent();
+    // Shows the columns chosen on this computer.
+    void applyColumns();
+
+signals:
+    void recorded();                // A change was saved, so balances changed.
+    void splitsRequested(int row);  // Open the Split window.
+
+protected:
+    void keyPressEvent(QKeyEvent* event) override;
+    bool edit(const QModelIndex& index, EditTrigger trigger, QEvent* event) override;
+    void closeEditor(QWidget* editor, QAbstractItemDelegate::EndEditHint hint) override;
+    void currentChanged(const QModelIndex& current, const QModelIndex& previous) override;
+
+private:
+    bool opensSplits(const QModelIndex& index) const;
+    void leaveRow(qint64 target, int column);
+    int nextField(int row, int column, int step) const;
+    void chooseColumns(const QPoint& at);
+
+    RegisterModel* model_;
+    bool settling_ = false;
+};
+
+// The register's editors: Quicken's date keys in the date, completion over
+// categories, and amounts aligned right.
+class RegisterDelegate final : public QStyledItemDelegate {
+    Q_OBJECT
+
+public:
+    RegisterDelegate(RegisterModel* model, QObject* parent);
+    QWidget* createEditor(QWidget* parent, const QStyleOptionViewItem& option, const QModelIndex& index) const override;
+    void setEditorData(QWidget* editor, const QModelIndex& index) const override;
+    void setModelData(QWidget* editor, QAbstractItemModel* model, const QModelIndex& index) const override;
+
+private:
+    RegisterModel* model_;
+};
