@@ -63,6 +63,21 @@ Use **Windows Standard** by default, so Ctrl+Z, X, C and V work as in other apps
 
 The shell milestone covers account and transfer navigation and switching profiles. Leave unsupported commands inactive. Verify the remaining bindings against the user's Quicken version before implementing them, especially Ctrl+V and Ctrl+Y. Quicken's [setup preferences](https://info.quicken.com/win/setup-preferences) and [shortcut reference](https://info.quicken.com/win/keyboard-shortcuts-in-quicken) disagree on the paste key. Its [transfer instructions](https://info.quicken.com/win/how-do-i-transfer-money-between-accounts) document Ctrl+Shift+X and selecting a split line.
 
+## Register editing (phase 3b)
+
+Built from the [register prototype](../prototypes/register), saving through the ledger's single write path, so every rule is checked and every change goes into the edit history.
+
+- **Saving.** A ledger opens for editing. Each recorded transaction is saved at once; there is no File → Save. Only one copy of Hasten can have a ledger open: a second is told the ledger is in use.
+- **Backups.** The first time a ledger opens each day, a copy goes to a `Backups` folder beside it, named for the ledger and the date, such as `Personal 2026-12-17.hasten`. The newest 10 are kept.
+- **Columns.** Date, Num, Payee, Category, Memo, Clr, Payment, Deposit and Balance. Right-clicking the header ticks Num, Memo, Clr and Balance on or off, and chooses one Amount column instead of Payment and Deposit. The choice is remembered on that computer.
+- **Entry.** Inline in the row, with a blank row at the bottom for a new transaction (Ctrl+N). Tab moves between fields, Enter records, Escape abandons the edit, and leaving an edited row asks to save or discard it. Deleting asks first. Typing 12 in an amount means 12.00. Dates use Quicken's keys.
+- **Categories and transfers.** The category field completes over categories and `[Account]` transfers; an unknown category offers to create it. A transfer creates its other side and keeps it in step: date, amount, payee and deletion.
+- **Splits.** The Split window becomes where lines are added and changed.
+- **Payee autofill.** Completes from payees used in the last 12 months and memorizes new ones. Choosing a payee fills its category and memo from its most recent transaction, or from Quicken's memorized payee if it has none; for a split, the lines' categories and memos. **Amounts are never filled in.**
+- **Undo and redo** through the edit history (decision 7): without limit, and surviving a restart.
+- **Investments.** Investment actions stay read-only until phase 6; plain cash lines in investment accounts can be edited.
+- File → New has no shortcut: creating a ledger is rare, and Ctrl+N is for a new transaction.
+
 ## Preferences and fixed behavior
 
 Hasten replaces the user's own uses of Quicken, not all of Quicken. Reviewing Quicken's preferences against the user's settings, almost everything they rely on becomes how Hasten always behaves, so Preferences stays small:
@@ -81,7 +96,7 @@ Fixed behavior, with no setting:
 | Register | Reconciled transactions are grey | 3b |
 | Entry | Enter records the transaction; Tab moves between fields. Typing 12 means 12.00 | 3b |
 | Entry | Payees and categories get a capital first letter as typed | 3b |
-| Payee autofill | Completes from previous entries and recalls the memorized payee's category. New payees are memorized automatically. Only payees used in the last 12 months are suggested; nothing is deleted | 3b |
+| Payee autofill | Completes from previous entries and recalls the memorized payee's category and memo, never the amount. New payees are memorized automatically. Only payees used in the last 12 months are suggested; nothing is deleted | 3b |
 | Warnings | Before recording a date more than a year back or more than a few months ahead; a check number already used in the account; moving an existing transaction to another account; changing a reconciled transaction (decision 5); leaving an edited row unsaved (save or discard) | 3b |
 | Downloads | Never added to a register without you (decision 10). Categorized from the memorized payee. Your date is kept when matching | 4 |
 | Downloads | An ALL-CAPS bank description gets a capital first letter only ("Corner cafe") before renaming rules apply | 4 |
