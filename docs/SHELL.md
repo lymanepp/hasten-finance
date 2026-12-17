@@ -13,7 +13,7 @@ The following sections describe the target behavior. Filtering, editing and full
 The File menu holds:
 
 - **New…** (Ctrl+N): a name and folder (`Documents/Hasten` by default), starting from an empty ledger or from Quicken data. A Quicken start imports a QIF export, checks it and, given Quicken's reports, compares balances and holdings, all before anything is saved. An existing file is never replaced.
-- **Open…** (Ctrl+O): any ledger, read-only for now.
+- **Open…** (Ctrl+O): any ledger. It opens for editing, with that day's backup (below); the register itself is read-only until editing arrives.
 - **Import…**: transactions into the open ledger, from files and downloads. Inactive until Phase 4. Converting from Quicken belongs to New.
 - **Recent ledgers**: up to nine, newest first, numbered for Alt+F then a digit. Names show without ".hasten", with the folder added when two share a name; the open ledger is ticked and the full path is the tip. Choosing a missing one offers to remove it from the list.
 - **Exit**: Ctrl+Q on Linux, Alt+F4 on Windows.
@@ -67,7 +67,7 @@ The shell milestone covers account and transfer navigation and switching profile
 
 Built from the [register prototype](../prototypes/register), saving through the ledger's single write path, so every rule is checked and every change goes into the edit history.
 
-- **Saving.** A ledger opens for editing. Each recorded transaction is saved at once; there is no File → Save. Only one copy of Hasten can have a ledger open: a second is told the ledger is in use.
+- **Saving.** A ledger opens for editing. Each recorded transaction is saved at once; there is no File → Save. Only one copy of Hasten can have a ledger open: a second is told the ledger is in use. A `.lock` file beside the ledger marks it, and is cleared automatically if that copy of Hasten has crashed.
 - **Backups.** The first time a ledger opens each day, a copy goes to a `Backups` folder beside it, named for the ledger and the date, such as `Personal 2026-12-17.hasten`. The newest 10 are kept.
 - **Columns.** Date, Num, Payee, Category, Memo, Clr, Payment, Deposit and Balance. Right-clicking the header ticks Num, Memo, Clr and Balance on or off, and chooses one Amount column instead of Payment and Deposit. The choice is remembered on that computer.
 - **Entry.** Inline in the row, with a blank row at the bottom for a new transaction (Ctrl+N). Tab moves between fields, Enter records, Escape abandons the edit, and leaving an edited row asks to save or discard it. Deleting asks first. Typing 12 in an amount means 12.00. Dates use Quicken's keys.

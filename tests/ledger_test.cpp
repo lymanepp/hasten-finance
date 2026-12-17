@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Tries to save bad data through the single write path and confirms it is
 // refused (phase 1, "Try to break it"), and that good data is accepted.
+#include "core/backup.h"
 #include "core/balances.h"
 #include "core/database.h"
+#include "core/import_file.h"
 #include "core/ledger.h"
 #include "core/schema.h"
 
@@ -78,8 +80,57 @@ void addTransfer(Database& db, std::int64_t checkingAmount, std::int64_t cardAmo
 
 } // namespace
 
+// The daily backup: one copy a day, the newest ten kept, other ledgers'
+// copies and stray files left alone, and a name with accents works.
+void testDailyBackup()
+{
+    namespace fs = std::filesystem;
+    using namespace std::chrono;
+    const fs::path dir = fs::temp_directory_path() / "hasten-backup-test";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    const fs::path ledgerPath = dir / fs::path(u8"Résumé.hasten");
+    const fs::path backups = dir / "Backups";
+    {
+        Database db(core::utf8Path(ledgerPath));
+        Ledger ledger(db);
+        setUp(ledger);
+        const auto first = dailyBackup(db, ledgerPath, 2026y / December / 1);
+        check(first == backups / fs::path(u8"Résumé 2026-12-01.hasten") && fs::exists(first), "the first open of the day makes a copy");
+        check(dailyBackup(db, ledgerPath, 2026y / December / 1).empty(), "a second open the same day doesn't");
+        {
+            Database copy(core::utf8Path(first), Database::Mode::Inspect);
+            check(copy.queryInt("SELECT count(*) FROM account") == db.queryInt("SELECT count(*) FROM account")
+                      && copy.queryInt("PRAGMA user_version") == core::kSchemaVersion,
+                  "the copy is a complete ledger");
+        }
+        // Somebody else's copies, and a stray file, in the same folder.
+        std::ofstream(backups / fs::path(u8"Résumé 2 2026-01-01.hasten")) << "x";
+        std::ofstream(backups / "notes.txt") << "x";
+        for (int day = 2; day <= 14; ++day)
+            dailyBackup(db, ledgerPath, 2026y / December / day);
+    }
+    int ours = 0;
+    std::string oldest;
+    for (const auto& entry : fs::directory_iterator(backups)) {
+        const auto name = entry.path().filename().u8string();
+        const std::string text(name.begin(), name.end());
+        if (text.starts_with("R") && text.find(" 2026-12-") != std::string::npos && !text.starts_with("Résumé 2 ")) {
+            ++ours;
+            if (oldest.empty() || text < oldest)
+                oldest = text;
+        }
+    }
+    check(ours == 10, "the newest ten copies are kept");
+    check(oldest == "Résumé 2026-12-05.hasten", "the oldest copies are removed first");
+    check(fs::exists(backups / fs::path(u8"Résumé 2 2026-01-01.hasten")) && fs::exists(backups / "notes.txt"),
+          "another ledger's copies and other files are left alone");
+    fs::remove_all(dir);
+}
+
 int main()
 {
+    testDailyBackup();
     {
         Database db(":memory:");
         Ledger ledger(db);

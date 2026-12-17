@@ -6,6 +6,7 @@
 #include "dateedit.h"
 #include "registermodel.h"
 #include "splitdialog.h"
+#include "core/backup.h"
 #include "core/balances.h"
 #include "core/ledger.h"
 #include "core/money.h"
@@ -26,6 +27,7 @@
 #include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
+#include <QLockFile>
 #include <QMenuBar>
 #include <QMap>
 #include <QMenu>
@@ -84,7 +86,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
         connect(dialog, &QDialog::accepted, this, [this, dialog] { openLedger(dialog->destination()); });
         dialog->open();
     });
-    create->setShortcut(QKeySequence::New);
+    // No shortcut: creating a ledger is rare, and Ctrl+N is for a new transaction.
     create->setObjectName(QStringLiteral("newLedger"));
     auto* open = file->addAction(tr("&Open…"), this, [this] {
         const auto folder = path_.isEmpty() ? NewLedgerDialog::defaultFolder() : QFileInfo(path_).absolutePath();
@@ -414,8 +416,22 @@ bool MainWindow::openLedger(const QString& path)
 {
     try {
         const bool demo = path.isEmpty();
-        auto db = demo ? std::make_unique<core::Database>(":memory:")
-                       : std::make_unique<core::Database>(path.toStdString(), core::Database::Mode::Inspect);
+        // Only one copy of Hasten edits a ledger at a time. Reopening the
+        // ledger already open keeps its lock.
+        std::unique_ptr<QLockFile> lock;
+        if (!demo) {
+            if (!QFileInfo(path).isFile())
+                throw std::runtime_error(tr("%1 isn't there.").arg(QDir::toNativeSeparators(path)).toStdString());
+            if (canonical(path) != path_ || !lock_) {
+                lock = std::make_unique<QLockFile>(canonical(path) + QStringLiteral(".lock"));
+                lock->setStaleLockTime(0); // Stale only when the copy holding it has ended.
+                if (!lock->tryLock(0))
+                    throw std::runtime_error(tr("This ledger is open in another copy of %1. Close it there first.")
+                                                 .arg(product::name()).toStdString());
+            }
+        }
+        // Opened for editing; an older ledger is upgraded here, after its own backup.
+        auto db = std::make_unique<core::Database>(demo ? std::string(":memory:") : path.toStdString());
         core::Ledger ledger(*db);
         if (demo)
             ledger.write(sample);
@@ -447,6 +463,10 @@ bool MainWindow::openLedger(const QString& path)
         }
         model_->load(*db, start);
         db_ = std::move(db);
+        if (lock)
+            lock_ = std::move(lock);
+        else if (demo)
+            lock_.reset();
         accountRows_ = std::move(rows);
         positions_.clear();
         past_.clear();
@@ -454,6 +474,16 @@ bool MainWindow::openLedger(const QString& path)
         active_ = start;
         fillAccounts();
         path_ = demo ? QString{} : canonical(path);
+        QString backupProblem;
+        if (!demo) {
+            try {
+                const auto day = QDate::currentDate();
+                core::dailyBackup(*db_, QFileInfo(path_).filesystemAbsoluteFilePath(),
+                                  std::chrono::year{day.year()} / day.month() / day.day());
+            } catch (const std::exception& error) {
+                backupProblem = tr("Today's backup couldn't be made: %1").arg(QString::fromUtf8(error.what()));
+            }
+        }
         if (!demo)
             addRecent(path_);
         fillRecent();
@@ -468,9 +498,11 @@ bool MainWindow::openLedger(const QString& path)
             title_->setText(tr("No accounts yet"));
             statusBar()->showMessage(tr("This ledger has no accounts yet."));
             updateActions();
-            return true;
+        } else {
+            showVisit({active_});
         }
-        showVisit({active_});
+        if (!backupProblem.isEmpty())
+            QMessageBox::warning(this, tr("Backup"), backupProblem);
         return true;
     } catch (const std::exception& error) {
         QMessageBox::warning(this, tr("Cannot open ledger"), QString::fromUtf8(error.what()));

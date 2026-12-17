@@ -221,7 +221,7 @@ Build entry, editing, splits, transfers, search, payee autofill and undo, all us
 
 Built in this order, each step usable and committed before the next (the [shell design](SHELL.md#register-editing-phase-3b) has the details):
 
-- [ ] 1. Writable ledgers: saved as each transaction is recorded, one copy of Hasten per ledger, a daily backup keeping the newest 10.
+- [x] 1. Writable ledgers: saved as each transaction is recorded, one copy of Hasten per ledger, a daily backup keeping the newest 10. **Completed:** ledgers open for editing (the register stays read-only until step 2), a `.lock` file beside the ledger keeps a second copy out, and a missing file is refused rather than created. The backup of a 30 MB ledger takes about 150 ms.
 - [ ] 2. Entering, editing and deleting a transaction inline, with Payment and Deposit or one Amount column, and the column chooser.
 - [ ] 3. Categories and transfers, with the other side kept in step.
 - [ ] 4. An editable Split window.
