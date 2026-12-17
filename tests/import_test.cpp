@@ -61,6 +61,11 @@ const std::string kFile = crlf({
     "!Type:CCard",
     "D1/ 3'24", "T-80.00", "PStore", "LShopping", "^",
     "D1/10'24", "T500.00", "PPayment", "L[Checking]", "^",
+    // Same day, payee and amount, but genuine: both reconciled, or different memos.
+    "D1/20'24", "T-20.00", "CR", "PAirline", "LTravel", "^", "D1/20'24", "T-20.00", "CR", "PAirline", "LTravel", "^",
+    "D1/21'24", "T-15.00", "PCafe", "MAlex", "LDining", "^", "D1/21'24", "T-15.00", "PCafe", "MSam", "LDining", "^",
+    // A reconciliation that didn't balance.
+    "D1/31'24", "T-0.50", "CR", "PBalance Adjustment", "^",
     "!Account", "NBrokerage", "TInvst", "^",
     "!Type:Invst",
     "D2/ 1'24", "NCash", "T1,000.00", "L[Brokerage]", "^",
@@ -79,13 +84,13 @@ const std::string kFile = crlf({
     "!Type:Memorized", "KP", "PCorner Grocery", "T-50.00", "LGroceries", "^",
 });
 
-// Checking 1,000 + 2,000 - 500 - 50 - 50 - 25. Card -80 + 500. Brokerage
+// Checking 1,000 + 2,000 - 500 - 50 - 50 - 25. Card -80 + 500 - 40 - 30 - 0.50. Brokerage
 // cash 1,000 - 815 + 3 + 100 plus 81 shares at 10.50 (40 bought, 0.5
 // reinvested, split 2 for 1); the sweep fund is below zero, so worth
 // nothing. The 401(k): 500 cash and 2 shares, since a ShrsOut of -2 adds.
 const char* kReport = "Account Balances - As of 12/16/2026,,\n,,\n,Account,\"12/16/2026\nBalance\"\n,,\n"
                       ",Bank Accounts,\n,Checking,\"2,375.00\"\n,TOTAL Bank Accounts,\"2,375.00\"\n"
-                      ",Credit Card Accounts,\n,Card,420.00\n"
+                      ",Credit Card Accounts,\n,Card,349.50\n"
                       ",Investment Accounts,\n,Brokerage,\"1,138.50\"\n,401k,521.00\n,OVERALL TOTAL,\"4,454.50\"\n";
 
 // Tab-separated, as Quicken saves it. The sweep fund (below zero) and the
@@ -133,7 +138,7 @@ void testImport()
     core::Ledger ledger(db);
     const core::ImportResult result = core::importQif(ledger, file, "test.qif", core::sha256Hex(kFile));
 
-    check(result.accounts == 4 && result.securities == 4 && result.transactions == 18, "records imported");
+    check(result.accounts == 4 && result.securities == 4 && result.transactions == 23, "records imported");
     check(result.transferPairs == 3 && result.combinedTransfers == 1, "transfers paired, one combined line split");
     check(result.selfTransfers == 2, "opening balance and investment cash are transfers within one account");
     const auto review = [&](const char* kind) {
@@ -141,8 +146,11 @@ void testImport()
         return found == result.review.end() ? 0 : found->second;
     };
     check(review("unpaired_transfer") == 1, "the transfer without a partner is listed");
-    check(review("possible_duplicate") == 1, "the repeated grocery purchase is listed");
+    check(review("possible_duplicate") == 1,
+          "only the repeated grocery purchase is listed, not reconciled repeats or ones with different memos");
     check(review("blank_price") == 1, "the blank price is listed");
+    check(review("balance_adjustment") == 1,
+          "the balance adjustment is listed, but not opening balances or the brokerage's first cash");
     check(review("duplicate_symbol") == 1, "the shared symbol is listed");
     check(review("missing_quantity") == 1, "the ShrsIn without shares is listed");
     check(review("negative_holding") == 1, "the sweep fund below zero is listed");
@@ -151,7 +159,7 @@ void testImport()
                       "WHERE s.name = 'Index Fund Twin'") == 1,
           "a security whose symbol is shared still gets its prices");
     check(db.queryInt("SELECT count(*) FROM split_tag") == 2, "tags on lines");
-    check(db.queryInt("SELECT count(*) FROM txn WHERE void = 0 AND cleared = 2") == 1, "cleared status");
+    check(db.queryInt("SELECT count(*) FROM txn WHERE void = 0 AND cleared = 2") == 4, "cleared status");
     check(db.queryInt("SELECT ratio_new * 10 / ratio_old FROM invest WHERE action = 'StkSplit'") == 20,
           "stock split ratio 2 for 1");
     check(db.queryInt("SELECT count(*) FROM split WHERE txn_id = (SELECT txn_id FROM invest i JOIN txn t "
@@ -174,7 +182,7 @@ void testImport()
 
     // ...and fail when something is off.
     std::string wrong = kReport;
-    wrong.replace(wrong.find("420.00"), 6, "421.00");
+    wrong.replace(wrong.find("349.50"), 6, "351.00");
     const auto off = validate::balancesMatch(db, validate::readBalanceReport(wrong));
     check(!off.passed && off.details.size() == 1 && off.details[0].starts_with("Card:"), "a wrong balance is caught");
     // The Portfolio Value report: shares and cash per account.

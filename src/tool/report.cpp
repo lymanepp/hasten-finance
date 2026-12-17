@@ -80,8 +80,9 @@ const std::map<std::string, Kind> kKinds = {
       "Quicken. Possible matches within 15 days are listed; the date in one account was often edited later."}},
     {"possible_duplicate",
      {"Possible duplicates",
-      "Two or more transactions in one account with the same date, payee and amount. Many are genuine, such as two "
-      "purchases at the same shop on one day. Check the ones that look like the same download twice."}},
+      "Transactions in one account with the same date, payee and amount, and nothing else to tell them apart: the "
+      "same check number, memo and lines, no transfer partner of their own, and not all reconciled. Same-day "
+      "repeats that differ in any of those, or that were all reconciled against a statement, aren't listed."}},
     {"missing_quantity",
      {"Shares moved without a quantity",
       "An investment action that adds or removes shares, with no share count in the file. It changes no holding, so "
@@ -97,6 +98,16 @@ const std::map<std::string, Kind> kKinds = {
      {"Holdings below zero",
       "A holding that ends with fewer than zero shares, such as shares removed from a cash-sweep fund that only "
       "ever paid dividends. Quicken values it at nothing, and so does Hasten."}},
+    {"balance_adjustment",
+     {"Balance adjustments",
+      "Amounts that force a balance rather than record money moving: Quicken's Balance Adjustment when a "
+      "reconciliation didn't balance, Update Cash Balance in an investment account, or a transfer of an account to "
+      "itself other than its opening balance. The money in them has no source. Compare with the statement for that "
+      "period."}},
+    {"asset_value_update",
+     {"Asset value updates",
+      "Balance adjustments in asset accounts, which is how Quicken records a new estimate of a value such as a "
+      "home's or a car's. They are grouped by account: check that each account is one where estimates belong."}},
     {"blank_price",
      {"Blank prices", "Price lines with a date but no price. They were left out; nothing else depends on them."}},
     {"duplicate_symbol",
@@ -215,6 +226,7 @@ std::vector<int64_t> Report::duplicates(int64_t txnId)
         "SELECT t.id FROM txn t, me WHERE t.account_id = me.account_id AND t.date = me.date "
         "AND t.payee = me.payee COLLATE NOCASE AND t.void = 0 "
         "AND (SELECT sum(amount) FROM split WHERE txn_id = t.id) = me.total ORDER BY t.id");
+    // The whole group is shown, including members that differ, for context.
     group.bind(1, txnId);
     std::vector<int64_t> ids;
     while (group.step())
@@ -418,7 +430,22 @@ int reportCommand(const std::string& dbPath, const std::string& outPath, const s
             out << "<p class=\"meaning\">" << html(known->second.meaning) << "</p>";
 
         items.bind(1, kind);
-        if (kind == "blank_price") {
+        if (kind == "asset_value_update") {
+            // Grouped by account: an estimate updated every month adds up.
+            core::Statement byAccount = db.prepare(
+                "SELECT a.name, count(*), min(t.date), max(t.date), "
+                "sum((SELECT sum(amount) FROM split WHERE txn_id = t.id)) "
+                "FROM review r JOIN txn t ON t.id = r.txn_id JOIN account a ON a.id = t.account_id "
+                "WHERE r.kind = 'asset_value_update' AND r.resolved = 0 GROUP BY a.id ORDER BY a.name");
+            out << "<table class=\"plain\"><thead><tr><th>Account</th><th class=\"num\">Updates</th><th>From</th>"
+                   "<th>To</th><th class=\"num\">Total change</th></tr></thead><tbody>";
+            while (byAccount.step()) {
+                out << "<tr><td>" << html(byAccount.text(0)) << "</td><td class=\"num\">" << byAccount.integer(1)
+                    << "</td><td>" << html(byAccount.text(2)) << "</td><td>" << html(byAccount.text(3)) << "</td>"
+                    << amountCell(byAccount.integer(4)) << "</tr>";
+            }
+            out << "</tbody></table>";
+        } else if (kind == "blank_price") {
             // Grouped by symbol, since there can be hundreds.
             std::map<std::string, std::vector<std::string>> bySymbol;
             while (items.step()) {

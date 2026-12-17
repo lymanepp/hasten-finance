@@ -144,6 +144,7 @@ private:
     void splitCombinedTransfers();
     void duplicates();
     void negativeHoldings();
+    void balanceAdjustments();
     void memorized();
 
     Database& db_;
@@ -258,6 +259,7 @@ void Importer::run(const std::string& fileName, const std::string& sha256)
     transactions();
     pairTransfers();
     duplicates();
+    balanceAdjustments();
     negativeHoldings();
     memorized();
     for (const qif::Problem& problem : file_.problems)
@@ -636,11 +638,77 @@ void Importer::splitCombinedTransfers()
     }
 }
 
+// Transactions in one account with the same date, payee and amount are
+// common and usually genuine: several airline tickets, or two purchases at
+// one shop on one day. They are listed only when nothing tells them apart:
+// the same check number, memo and lines, no transfer partner of their own,
+// and not every copy reconciled. A reconciled copy was ticked off against a
+// statement, so the bank recorded it too.
 void Importer::duplicates()
 {
+    Statement fields = db_.prepare("SELECT num, memo, cleared FROM txn WHERE id = ?1");
+    Statement lines = db_.prepare(
+        "SELECT ifnull(category_id, 0), ifnull(transfer_account_id, 0), memo, amount, partner_id IS NOT NULL "
+        "FROM split WHERE txn_id = ?1 ORDER BY seq");
     for (const auto& [key, txns] : seen_) {
-        for (std::size_t i = 1; i < txns.size(); ++i)
-            review("possible_duplicate", txns[i], "");
+        if (txns.size() < 2)
+            continue;
+        // Members that look the same, by everything that could tell them apart.
+        std::map<std::string, std::vector<std::pair<int64_t, bool>>> alike; // Signature to (txn, reconciled).
+        for (const int64_t txn : txns) {
+            fields.bind(1, txn);
+            fields.step();
+            std::string signature = fields.text(0) + '\x1f' + fields.text(1);
+            const bool reconciled = fields.integer(2) == 2;
+            fields.reset();
+            bool ownPartner = false;
+            lines.bind(1, txn);
+            while (lines.step()) {
+                signature += '\x1e' + std::to_string(lines.integer(0)) + ',' + std::to_string(lines.integer(1)) + ','
+                             + lines.text(2) + ',' + std::to_string(lines.integer(3));
+                ownPartner = ownPartner || lines.integer(4) != 0;
+            }
+            lines.reset();
+            if (ownPartner)
+                signature += '\x1d' + std::to_string(txn); // Its partner makes it distinct.
+            alike[signature].emplace_back(txn, reconciled);
+        }
+        for (const auto& [signature, members] : alike) {
+            if (members.size() < 2)
+                continue;
+            const bool allReconciled =
+                std::all_of(members.begin(), members.end(), [](const auto& member) { return member.second; });
+            if (allReconciled)
+                continue;
+            for (std::size_t i = 1; i < members.size(); ++i)
+                review("possible_duplicate", members[i].first, "");
+        }
+    }
+}
+
+// Amounts that force a balance rather than record money moving: Quicken's
+// "Balance Adjustment" when a reconciliation doesn't balance, "Update Cash
+// Balance" in an investment account, or any transfer of an account to
+// itself other than its opening balance. In an asset account that is how a
+// value estimate, such as a home's, is updated; anywhere else it means money
+// with no source, so each one is listed.
+void Importer::balanceAdjustments()
+{
+    Statement query = db_.prepare(
+        "SELECT t.id, a.kind = 'asset', "
+        "lower(t.payee) LIKE '%balance adjustment%' OR lower(t.memo) LIKE '%balance adjustment%' "
+        "FROM txn t JOIN account a ON a.id = t.account_id "
+        "WHERE lower(t.payee) LIKE '%balance adjustment%' OR lower(t.memo) LIKE '%balance adjustment%' "
+        "OR (EXISTS (SELECT 1 FROM split s WHERE s.txn_id = t.id AND s.transfer_account_id = t.account_id) "
+        "    AND lower(t.payee) NOT LIKE '%opening balance%' "
+        "    AND t.id <> (SELECT min(id) FROM txn WHERE account_id = t.account_id)) "
+        "ORDER BY t.id");
+    std::vector<std::tuple<int64_t, bool, bool>> found;
+    while (query.step())
+        found.emplace_back(query.integer(0), query.integer(1) != 0, query.integer(2) != 0);
+    for (const auto& [txn, asset, labeled] : found) {
+        review(asset ? "asset_value_update" : "balance_adjustment", txn,
+               labeled ? "Labeled as a balance adjustment" : "A transfer of the account to itself");
     }
 }
 

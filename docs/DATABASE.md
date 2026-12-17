@@ -132,7 +132,10 @@ What the reference export contains, and how each part maps:
 - A security with no symbol has no price lines in the QIF, so its value uses its latest transaction price, which can be out of date.
 - Two securities can share a symbol. The schema keeps symbols unique, so the second keeps none, but both get the prices written under that symbol.
 
-**Review list,** never silently fixed: unpaired transfers, shares added without a quantity or cost, negative share quantities and holdings, possible duplicates (same account, date, amount and payee), blank prices, shared symbols, repeated memorized payees, and anything the importer can't read.
+**Review list,** never silently fixed: unpaired transfers, shares added without a quantity or cost, negative share quantities and holdings, possible duplicates, balance adjustments, blank prices, shared symbols, repeated memorized payees, and anything the importer can't read.
+
+- **Possible duplicates** are transactions in one account with the same date, payee and amount that nothing else tells apart: the same check number, memo and lines, no transfer partner of their own, and not every copy reconciled. In the reference export 256 groups share date, payee and amount, but 255 were reconciled against statements in full, so they are genuine (several airline tickets, two purchases at one shop); one is listed.
+- **Balance adjustments** are amounts that force a balance: Quicken's "Balance Adjustment", "Update Cash Balance", or a transfer of an account to itself other than its opening balance. Outside asset accounts each is listed; in asset accounts they are value estimates, such as a home's, and are grouped by account for a check that each account is one where estimates belong.
 
 **Running it:** `hasten-tool import <file.qif> <new.hasten>` imports into a new file in one change through the write path, with the edit history off, and prints counts only. The reference export (62,459 transactions, 140,482 prices) imports in about 10 seconds into a 29 MB file.
 
