@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "mainwindow.h"
+#include "importdialog.h"
 #include "product.h"
 #include "dateedit.h"
 #include "registermodel.h"
@@ -78,6 +79,13 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
         if (!path.isEmpty())
             openLedger(path);
     })->setShortcut(QKeySequence::Open);
+    auto* importAction = file->addAction(tr("&Import from Quicken…"), this, [this] {
+        auto* dialog = new ImportDialog(this);
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        connect(dialog, &QDialog::accepted, this, [this, dialog] { openLedger(dialog->destination()); });
+        dialog->open();
+    });
+    importAction->setObjectName(QStringLiteral("importQuicken"));
     file->addAction(tr("&Quit"), this, &QWidget::close)->setShortcut(QKeySequence::Quit);
 
     auto* view = menuBar()->addMenu(tr("&View"));

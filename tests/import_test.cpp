@@ -134,13 +134,15 @@ void testCsv()
     check(report.asOf == 2026y / December / 16, "report date");
     check(report.accounts.size() == 4 && report.accounts[0].first == "Checking" && report.accounts[0].second == 237500,
           "report accounts, without headings or totals");
-    bool refused = false;
-    try {
-        (void)validate::readBalanceReport(std::string(kReport) + ",Damaged,12..50\n");
-    } catch (const std::runtime_error&) {
-        refused = true;
+    for (const std::string value : {"12..50", "", "12/16/2026"}) {
+        try {
+            (void)validate::readBalanceReport(std::string(kReport) + ",Damaged," + value + "\n");
+            check(false, "invalid account amount accepted: " + value);
+        } catch (const std::runtime_error& e) {
+            check(std::string(e.what()).find("unreadable amount") != std::string::npos,
+                  "invalid account amount identified");
+        }
     }
-    check(refused, "an account row with an unreadable amount stops the check");
 }
 
 void testImport()
@@ -265,6 +267,17 @@ void testImport()
     std::string fewer = kPortfolio;
     fewer.replace(fewer.find("81.0000"), 7, "80.0000");
     check(!validate::holdingsMatch(db, validate::readPortfolioReport(fewer)).passed, "a wrong share count is caught");
+
+    // Repeat the import in a fresh ledger. The original reports and review
+    // counts must still agree, regardless of the export filename.
+    core::Database fresh(":memory:");
+    core::Ledger second(fresh);
+    const auto repeated = core::importQif(second, qif::parse(kFile), "fresh.qif", core::sha256Hex(kFile));
+    check(repeated.review == result.review && repeated.transactions == result.transactions
+          && repeated.transferPairs == result.transferPairs, "repeatable review and transfer counts");
+    check(validate::everyRecord(fresh, file).passed && validate::rulesHold(second).passed
+          && validate::balancesMatch(fresh, validate::readBalanceReport(kReport)).passed
+          && validate::holdingsMatch(fresh, portfolio).passed, "fresh import passes both original reports");
 
     db.exec("DELETE FROM price WHERE security_id = 1");
     check(!validate::everyRecord(db, file).passed, "a missing price is caught");
@@ -393,12 +406,46 @@ void testDuplicatesByTag()
     check(found != result.review.end() && found->second == 1, "a different tag makes a purchase distinct");
 }
 
+void testImportBoundaries()
+{
+    // A valid six-place quantity whose ratio overflows a 64-bit cross product.
+    const auto bytes = crlf({"!Type:Security", "NFund", "SFND", "^", "!Account", "NBroker", "TInvst",
+                             "^", "!Type:Invst", "D2/4'24", "NStkSplit", "YFund", "Q1000000.000001", "^"});
+    const auto file = qif::parse(bytes);
+    core::Database db(":memory:");
+    core::Ledger ledger(db);
+    core::importQif(ledger, file, "split.qif", core::sha256Hex(bytes));
+    check(validate::everyRecord(db, file).passed, "large valid split ratio");
+    ledger.write([](core::Database& d) { d.exec("UPDATE invest SET ratio_new=ratio_new+1"); });
+    check(!validate::everyRecord(db, file).passed, "one-unit error in large split ratio");
+
+    // Individual lines are legal, but the combined transfer is INT64_MIN.
+    // Its partner cannot be represented, even though the overall total is zero.
+    std::string transfers = crlf({"!Option:AutoSwitch", "!Account", "NA", "TBank", "^", "NB", "TBank", "^",
+                                  "!Clear:AutoSwitch", "!Account", "NA", "TBank", "^", "!Type:Bank", "D1/1'24", "T0"});
+    for (int i = 0; i < 9223; ++i)
+        transfers += "S[B]\r\n$-10000000000000.00\r\n";
+    transfers += "S[B]\r\n$-3720368547758.08\r\n";
+    for (int i = 0; i < 9223; ++i)
+        transfers += "SOther\r\n$10000000000000.00\r\n";
+    transfers += "SOther\r\n$3720368547758.08\r\n^\r\n";
+    core::Database other(":memory:");
+    core::Ledger second(other);
+    try {
+        core::importQif(second, qif::parse(transfers), "extreme.qif", core::sha256Hex(transfers));
+        check(false, "unrepresentable combined transfer accepted");
+    } catch (const std::overflow_error&) {
+        check(other.queryInt("SELECT count(*) FROM account") == 0, "failed combined transfer rolls back");
+    }
+}
+
 int main()
 {
     try {
         testSha256();
         testCsv();
         testImport();
+        testImportBoundaries();
         testInvestmentValues();
         testShareArithmetic();
         testCacheRestored();

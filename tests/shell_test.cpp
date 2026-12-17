@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "dateedit.h"
+#include "importdialog.h"
 #include "mainwindow.h"
 #include "core/ledger.h"
 
@@ -7,9 +8,14 @@
 #include <QAction>
 #include <QApplication>
 #include <QDate>
+#include <QDir>
 #include <QDockWidget>
+#include <QFile>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPlainTextEdit>
+#include <QPointer>
+#include <QPushButton>
 #include <QSettings>
 #include <QStatusBar>
 #include <QTableView>
@@ -22,6 +28,16 @@
 class ShellTest : public QObject {
     Q_OBJECT
 private slots:
+    // Every test's windows save their state to a throwaway folder, never to
+    // the machine's own settings (the registry, on Windows).
+    void initTestCase()
+    {
+        QVERIFY(settings_.isValid());
+        QCoreApplication::setOrganizationName(QStringLiteral("ShellTest"));
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings_.path());
+    }
+
     // Every locale's date format reads back as the date it shows.
     void dateFormatsReadBack()
     {
@@ -38,12 +54,128 @@ private slots:
         qInfo("%lld locales, %d use ISO dates", static_cast<long long>(locales.size()), iso);
     }
 
+    void importFromMenu()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto source = dir.filePath(QStringLiteral("Résumé.qif"));
+        const auto destination = dir.filePath(QStringLiteral("Résumé.hasten"));
+        const auto csv = dir.filePath(QStringLiteral("balances.csv"));
+        const auto portfolio = dir.filePath(QStringLiteral("portfolio.txt"));
+        const auto put = [](const QString& name, const QByteArray& bytes) {
+            QFile file(name);
+            return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size();
+        };
+        QVERIFY(put(source, "!Account\nNWallet\nTBank\n^\n!Type:Bank\nD1/2'24\nT12.34\nPRefund\nL[Missing]\n^\n"
+                            "!Account\nNBroker\nTInvst\n^\n!Type:Invst\nD1/2'24\nNCash\nT5.00\n^\n"));
+        QVERIFY(put(csv, "Account Balances - As of 1/3/2024,,\n,Wallet,12.34\n,Broker,5.00\n"));
+        QVERIFY(put(portfolio, "Portfolio Value - As of 1/3/2024\n\tBroker\n\t-Cash-\t\t\t\t\t\t\t5.00\n"));
+        MainWindow window;
+        window.show();
+        auto* action = window.findChild<QAction*>(QStringLiteral("importQuicken"));
+        QVERIFY(action);
+        action->trigger();
+        QPointer<ImportDialog> dialog = window.findChild<ImportDialog*>();
+        QVERIFY(dialog && dialog->isModal());
+        dialog->findChild<QLineEdit*>(QStringLiteral("qifSource"))->setText(source);
+        dialog->findChild<QLineEdit*>(QStringLiteral("ledgerPath"))->setText(destination);
+        dialog->findChild<QLineEdit*>(QStringLiteral("balanceReport"))->setText(csv);
+        dialog->findChild<QLineEdit*>(QStringLiteral("portfolioReport"))->setText(portfolio);
+        auto* save = dialog->findChild<QPushButton*>(QStringLiteral("saveImport"));
+        auto* run = dialog->findChild<QPushButton*>(QStringLiteral("runImport"));
+        auto* status = dialog->findChild<QLabel*>(QStringLiteral("importStatus"));
+        auto* details = dialog->findChild<QPlainTextEdit*>();
+        run->click();
+        QTRY_VERIFY(save->isVisible() || run->isVisible() || details->isVisible());
+        QVERIFY2(save->isVisible(), qPrintable(status->text() + details->toPlainText()));
+        const auto results = details->toPlainText();
+        QCOMPARE(results.count(QStringLiteral("Passed —")), 5);
+        QVERIFY(results.contains(QStringLiteral("unknown_account")));
+        QVERIFY(results.contains(QStringLiteral("Missing")));
+        QVERIFY(!QFile::exists(destination));
+        save->click();
+        QTRY_VERIFY(dialog.isNull());
+        QVERIFY(window.windowTitle().contains(QStringLiteral("Résumé.hasten")));
+        auto* table = window.findChild<QTableView*>();
+        QCOMPARE(table->model()->rowCount(), 1);
+        QCOMPARE(table->model()->index(0, 4).data().toString(), QStringLiteral("12.34"));
+        core::Database db(destination.toStdString(), core::Database::Mode::Inspect);
+        QCOMPARE(db.queryInt("SELECT count(*) FROM review WHERE kind='unknown_account'"), 1);
+        QCOMPARE(db.queryInt("SELECT count(*) FROM txn"), 2);
+    }
+
+    void importSafeguards()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto source = dir.filePath(QStringLiteral("test.qif"));
+        const auto destination = dir.filePath(QStringLiteral("test.hasten"));
+        QFile input(source);
+        QVERIFY(input.open(QIODevice::WriteOnly));
+        input.write("!Account\nNWallet\nTBank\n^\n!Type:Bank\nD1/2'24\nT12.34\nPRefund\n^\n");
+        input.close();
+        MainWindow window;
+        const auto initial = window.windowTitle();
+        {
+            ImportDialog dialog(&window);
+            dialog.show();
+            auto* run = dialog.findChild<QPushButton*>(QStringLiteral("runImport"));
+            auto* save = dialog.findChild<QPushButton*>(QStringLiteral("saveImport"));
+            auto* status = dialog.findChild<QLabel*>(QStringLiteral("importStatus"));
+            auto* report = dialog.findChild<QLineEdit*>(QStringLiteral("balanceReport"));
+            dialog.findChild<QLineEdit*>(QStringLiteral("qifSource"))->setText(source);
+            dialog.findChild<QLineEdit*>(QStringLiteral("ledgerPath"))->setText(destination);
+            QFile csv(dir.filePath(QStringLiteral("report.csv")));
+            QVERIFY(csv.open(QIODevice::WriteOnly));
+            csv.write("Account Balances - As of 1/3/2024,,\n,Wallet,\n");
+            csv.close();
+            report->setText(csv.fileName());
+            run->click();
+            QTRY_VERIFY(run->isVisible());
+            QVERIFY(status->text().contains(QStringLiteral("unreadable amount")));
+            QVERIFY(!QFile::exists(destination));
+            QVERIFY(csv.open(QIODevice::WriteOnly));
+            csv.write("Account Balances - As of 1/3/2024,,\n,Wallet,12.35\n");
+            csv.close();
+            run->click();
+            QTRY_VERIFY(save->isVisible());
+            QVERIFY(save->text().contains(QStringLiteral("despite differences")));
+            const auto results = dialog.findChild<QPlainTextEdit*>()->toPlainText();
+            QVERIFY(results.contains(QStringLiteral("Failed —")));
+            QVERIFY(results.contains(QStringLiteral("12.35")));
+            QVERIFY(results.contains(QStringLiteral("no report supplied")));
+            // Another writer claims the requested filename during review.
+            QFile winner(destination);
+            QVERIFY(winner.open(QIODevice::WriteOnly));
+            winner.write("existing data");
+            winner.close();
+            save->click();
+            QVERIFY(dialog.isVisible());
+            QVERIFY(winner.open(QIODevice::ReadOnly));
+            QCOMPARE(winner.readAll(), QByteArray("existing data"));
+            winner.close();
+            dialog.reject();
+            QVERIFY(winner.remove());
+        }
+        {
+            ImportDialog dialog(&window);
+            dialog.show();
+            dialog.findChild<QLineEdit*>(QStringLiteral("qifSource"))->setText(source);
+            dialog.findChild<QLineEdit*>(QStringLiteral("ledgerPath"))->setText(destination);
+            dialog.findChild<QPushButton*>(QStringLiteral("runImport"))->click();
+            dialog.reject();
+            QTRY_VERIFY(!dialog.isVisible());
+        }
+        QVERIFY(!QFile::exists(destination));
+        QCOMPARE(window.windowTitle(), initial);
+        QVERIFY(QDir(dir.path()).entryList({QStringLiteral(".hasten-*")}, QDir::Dirs | QDir::Hidden).isEmpty());
+    }
+
     void transfersAndDocking()
     {
+        // Fresh settings: the import tests above saved a window layout.
         QTemporaryDir settings;
         QVERIFY(settings.isValid());
-        QCoreApplication::setOrganizationName(QStringLiteral("ShellTest"));
-        QSettings::setDefaultFormat(QSettings::IniFormat);
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
         MainWindow window;
         window.show();
@@ -242,6 +374,9 @@ private slots:
         MainWindow reopened;
         QCOMPARE(reopened.dockWidgetArea(reopened.findChild<QDockWidget*>()), Qt::RightDockWidgetArea);
     }
+
+private:
+    QTemporaryDir settings_;
 };
 
 QTEST_MAIN(ShellTest)

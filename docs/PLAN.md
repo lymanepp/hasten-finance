@@ -133,11 +133,11 @@ flowchart TD
 
 ### Check 2: One-month feed trial
 
-- [ ] Subscribe for one month ($1.50 plus tax) and connect every institution
-- [ ] Run a small nightly script that saves the raw responses
+- [x] Subscribe for one month ($1.50 plus tax) and connect every institution. **Completed** on 2026-12-17: 5 institutions, 18 accounts
+- [x] Run a small nightly script that saves the raw responses. **Completed:** `tools/feed/fetch`, run daily at 6:00 AM by Windows Task Scheduler (`tools/feed/schedule`), saves each response to `private/feed/`
 - [ ] After 30 days, compare posted transactions with Quicken, account by account
 - [ ] Compare share counts with broker statements
-- [ ] Log every time a connection needs a new sign-in
+- [ ] Log every time a connection needs a new sign-in. *`private/feed/log.txt` records each fetch, its failures and the count of SimpleFIN connection messages; reviewed at the end of the trial*
 
 **Pass:** every posted transaction appears exactly once, and no important connection needs attention more than once in the month.
 
@@ -152,9 +152,10 @@ flowchart TD
 
 - [ ] Set up a Kubuntu virtual machine for testing
 - [x] Build the register in Qt with a 7,600-row generated account: scrolling, inline editing, splits and search. **Completed** in `prototypes/register`, which also has payee autofill, Quicken's date keys and a light and dark theme. Loading every row with running balances takes 10 to 14 ms (budget 100) and saving an edit under 0.1 ms (budget 50), on Linux and Windows, not counting drawing
-- [ ] Run it on Kubuntu, Ubuntu and native Windows 11, at 100%, 125%, 150% and 200% display scaling. *Windows 11 at 175% looks good. Still to do: Kubuntu and Ubuntu, and the four listed levels on each system*
+- [ ] Run it on Kubuntu, Ubuntu and native Windows 11, at 100%, 125%, 150% and 200% display scaling. *Windows 11 at 175% looks good. Kubuntu 26.04 (Plasma 6, Wayland, in a Hyper-V VM via `tools/dev/run-vm`) is sharp at all four levels and follows a scaling change without restarting; at 200% the register's Payee column is cut short. Still to do: Ubuntu, and the four levels on Windows*
 - [x] Confirm that it works on WSLg for development. **Completed.** WSLg draws Linux apps at 100%, so the run script passes the Windows display scaling to Qt
-- [ ] Make the final check of looks and smoothness on real hardware, since a virtual machine can distort both. *Windows 11 on real hardware looks good. Linux remains*
+- [x] Check appearance and smoothness on real Windows 11 hardware. The prototype looked good at 175% scaling.
+- [ ] Check appearance and smoothness on real Linux hardware. A virtual machine can distort both.
 
 **Pass:** it meets the speed budgets, stays sharp at every scaling level, works entirely from the keyboard, and looks good on both Linux and Windows.
 
@@ -199,7 +200,14 @@ The database tests use synthetic records. [Ledger scenarios](../tests/database_t
 
 ### Phase 2: Importer
 
-Turn the one-time analysis into a repeatable import that produces a review list of exceptions. **Done when** it can be rerun from a fresh export with the same result, and the check 3 comparison runs automatically.
+**Goal.** Rerun the import from a fresh export with the same result, list exceptions and automatically compare the supplied Quicken reports as in Check 3.
+
+- [x] Import a QIF export into a new ledger through **File → Import from Quicken…**. Keep the current register open until the user saves.
+- [x] Check source identity, transaction records and ledger rules before enabling save. Run balance and holdings checks when the corresponding reports are supplied. Identify skipped checks.
+- [x] Show review items and report differences before saving. Allow cancellation and refuse to overwrite existing ledgers.
+- [x] Automate repeat imports, report comparisons, cancellation, error recovery and opening the new register in `tests/import_test.cpp` and `tests/shell_test.cpp`.
+
+**Verification on 2026-12-17.** Linux Docker passed 31/31 tests in both `tools/dev/run test debug` and `tools/dev/run test checked`, and 33/33 in `tools/dev/run test release`. The desktop tests use synthetic exports. A fresh command-line import of the reference export reproduced the [documented comparison](DATABASE.md#the-validator), including the missing price. A later export changed two account balances, including a linked cash balance. Use reports from the same snapshot when comparing that export.
 
 ### Phase 3a: Application shell and navigation
 

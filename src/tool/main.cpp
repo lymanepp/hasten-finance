@@ -26,7 +26,6 @@
 #include "core/ledger.h"
 #include "core/qif.h"
 #include "core/qif_import.h"
-#include "core/sha256.h"
 #include "core/validate.h"
 #include "files.h"
 #include "report.h"
@@ -125,19 +124,10 @@ int importCommand(const std::string& qifPath, const std::string& dbPath)
     const auto start = std::chrono::steady_clock::now();
     const std::string bytes = readBytes(qifPath);
     const qif::File file = qif::parse(bytes);
-    if (file.accounts.empty() && file.transactions.empty()) {
-        std::cerr << "Error: " << qifPath << " has no accounts or transactions, so nothing was imported.\n";
-        return 1;
-    }
     StagedFile staged(dbPath);
     core::ImportResult result;
     try {
-        core::Database db(staged.path().string());
-        core::Ledger ledger(db);
-        result = core::importQif(ledger, file, std::filesystem::path(qifPath).filename().string(),
-                                 core::sha256Hex(bytes));
-        if (db.queryInt("PRAGMA wal_checkpoint(TRUNCATE)") != 0)
-            throw core::DatabaseError("Unable to checkpoint the imported database");
+        result = core::writeImport(staged, file, qifPath, bytes);
     } catch (const core::RefusedChange& refused) {
         std::map<std::string, int> kinds;
         for (const core::Violation& violation : refused.violations())

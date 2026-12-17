@@ -189,7 +189,7 @@ What the reference export contains, and how each part maps:
 
 ## The validator
 
-A command-line tool, run after every import:
+The desktop import dialog runs the checks on a closed, staged database reopened for inspection. It requires the first three checks to pass before saving. It runs the last two when the user selects the corresponding reports and shows any differences before publication. The command-line validator uses the same checks.
 
 1. **It's the same file:** the QIF's SHA-256 equals the one recorded at import. A different export is reported as such, and the other checks still run, so two exports can be compared on purpose.
 2. **Every record is accounted for:** each QIF transaction, price and security was imported or is on the review list. Each transaction appears exactly once, with the same account, date, payee, memo, number, cleared status and void flag, and for investments the same action, security, shares, price, commission and split ratio. Its lines (amounts, categories, transfer accounts and partners, memos and tags, in order) must equal those of a fresh import of the same file in memory. The fresh import catches a line moved between categories that keeps every total, but not a mistake the importer makes every time; the checks against Quicken's reports below do.
