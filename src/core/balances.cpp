@@ -110,17 +110,19 @@ std::int64_t holdingsValue(const std::map<std::int64_t, std::int64_t>& shares,
     return static_cast<std::int64_t>(std::llround(value / 1e10L));
 }
 
+// Each security's latest price on a date, looked up once. The query is
+// prepared once; reset() clears every parameter, so each lookup binds both.
 class Prices {
 public:
     Prices(Database& db, Date asOf)
-        : query_(latestPrice(db, 0, asOf))
+        : query_(latestPrice(db, 0, asOf)), date_(isoDate(asOf))
     {
     }
     std::int64_t operator()(std::int64_t security)
     {
         const auto [found, added] = cache_.try_emplace(security, 0);
         if (added) {
-            query_.bind(1, security);
+            query_.bind(1, security).bind(2, date_);
             if (query_.step())
                 found->second = query_.integer(0);
             query_.reset();
@@ -130,6 +132,7 @@ public:
 
 private:
     Statement query_;
+    std::string date_;
     std::map<std::int64_t, std::int64_t> cache_;
 };
 

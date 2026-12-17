@@ -287,12 +287,39 @@ void testImport()
 
 } // namespace
 
+// Market value with several securities, in two accounts sharing one:
+// a security with no price at all comes first, one is priced from the
+// price table, one from an older price (a newer one comes after the date),
+// and one only from the price on its own transaction.
+void testInvestmentValues()
+{
+    core::Database db(":memory:");
+    core::Ledger ledger(db);
+    ledger.write([](core::Database& file) {
+        file.exec("INSERT INTO account(id,name,kind) VALUES (1,'A','investment'),(2,'B','investment');"
+                  "INSERT INTO security(id,name) VALUES (1,'Unpriced'),(2,'Ten'),(3,'Twenty'),(4,'Five');"
+                  "INSERT INTO price VALUES (2,'2024-01-01',10000000,'manual'),(3,'2023-06-01',20000000,'manual'),"
+                  "                         (3,'2024-06-01',99000000,'manual');"
+                  "INSERT INTO txn(id,account_id,date) VALUES (1,1,'2023-01-01'),(2,1,'2023-01-01'),(3,1,'2023-01-01'),"
+                  "                                          (4,2,'2023-01-01'),(5,2,'2023-01-01');"
+                  "INSERT INTO invest(txn_id,action,security_id,quantity,price) VALUES"
+                  " (1,'ShrsIn',1,1000000,NULL),(2,'ShrsIn',2,1000000,NULL),(3,'ShrsIn',3,2000000,NULL),"
+                  " (4,'ShrsIn',2,3000000,NULL),(5,'ShrsIn',4,1000000,5000000);");
+    });
+    const core::Date asOf = 2024y / January / 1;
+    check(core::accountBalance(db, 1, asOf) == 5000, "A: $0 + $10 + 2 x $20");
+    check(core::accountBalance(db, 2, asOf) == 3500, "B: 3 x $10 + $5");
+    const auto all = core::accountBalances(db, asOf);
+    check(all.at(1) == 5000 && all.at(2) == 3500, "every account's balance in one pass");
+}
+
 int main()
 {
     try {
         testSha256();
         testCsv();
         testImport();
+        testInvestmentValues();
     } catch (const std::exception& error) {
         std::cerr << "FAILED with exception: " << error.what() << '\n';
         return 1;
