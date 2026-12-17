@@ -1,21 +1,31 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include <cstddef>
 #include <filesystem>
-#include <random>
 #include <fstream>
-#include <sstream>
+#include <random>
 #include <stdexcept>
 #include <string>
 
+// A whole input file. Throws, naming the file and the reason, if it isn't
+// an ordinary file, can't be opened, or a read fails partway, so a failed
+// read is never taken for an empty input.
 inline std::string readBytes(const std::string& path)
 {
+    std::error_code error;
+    if (!std::filesystem::is_regular_file(path, error))
+        throw std::runtime_error("Can't read " + path + ": " + (error ? error.message() : "not an ordinary file"));
     std::ifstream in(path, std::ios::binary);
     if (!in)
-        throw std::runtime_error("Can't read " + path);
-    std::stringstream buffer;
-    buffer << in.rdbuf();
-    return buffer.str();
+        throw std::runtime_error("Can't read " + path + ": it couldn't be opened");
+    std::string bytes;
+    char chunk[1 << 16];
+    while (in.read(chunk, sizeof chunk) || in.gcount() > 0)
+        bytes.append(chunk, static_cast<std::size_t>(in.gcount()));
+    if (in.bad())
+        throw std::runtime_error("Can't read " + path + ": the read failed partway");
+    return bytes;
 }
 
 // Reserve a private staging name on the destination filesystem. Only a

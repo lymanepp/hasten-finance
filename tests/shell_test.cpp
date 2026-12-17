@@ -22,6 +22,22 @@
 class ShellTest : public QObject {
     Q_OBJECT
 private slots:
+    // Every locale's date format reads back as the date it shows.
+    void dateFormatsReadBack()
+    {
+        int iso = 0;
+        const auto locales = QLocale::matchingLocales(QLocale::AnyLanguage, QLocale::AnyScript, QLocale::AnyTerritory);
+        for (const QLocale& locale : locales) {
+            const QString format = DateEdit::formatFor(locale);
+            iso += format == QStringLiteral("yyyy-MM-dd");
+            for (const QDate date : {QDate(2026, 3, 9), QDate(2001, 11, 30)}) {
+                QVERIFY2(DateEdit::read(date.toString(format), format) == date,
+                         qPrintable(locale.name() + QStringLiteral(": ") + format));
+            }
+        }
+        qInfo("%lld locales, %d use ISO dates", static_cast<long long>(locales.size()), iso);
+    }
+
     void transfersAndDocking()
     {
         QTemporaryDir settings;

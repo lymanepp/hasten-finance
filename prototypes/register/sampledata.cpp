@@ -217,7 +217,8 @@ bool generate(QSqlDatabase& db, int count)
     Rng rng;
     int checkNumber = 1001;
 
-    db.transaction();
+    if (!db.transaction())
+        return false;
     QSqlQuery insertTxn(db);
     insertTxn.prepare(u"INSERT INTO txn (date, num, payee, memo, cleared) VALUES (?, ?, ?, ?, ?)"_s);
     QSqlQuery insertSplit(db);

@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "core/balances.h"
 
-#include <functional>
-#include <string>
-#include <vector>
-
 #include <cmath>
 #include <cstdio>
+#include <functional>
+#include <limits>
+#include <stdexcept>
+#include <string>
+#include <vector>
 
 namespace core {
 
@@ -29,18 +30,50 @@ std::int64_t cashBalance(Database& db, std::int64_t accountId, Date asOf)
 
 namespace {
 
+// Share arithmetic that throws std::overflow_error rather than wrapping,
+// in plain C++ so it behaves the same with every compiler.
+std::int64_t checkedAdd(std::int64_t a, std::int64_t b)
+{
+    constexpr auto kMax = std::numeric_limits<std::int64_t>::max(), kMin = std::numeric_limits<std::int64_t>::min();
+    if ((b > 0 && a > kMax - b) || (b < 0 && a < kMin - b))
+        throw std::overflow_error("Amount out of range");
+    return a + b;
+}
+
+std::int64_t checkedMultiply(std::int64_t a, std::int64_t b)
+{
+    constexpr auto kMax = std::numeric_limits<std::int64_t>::max(), kMin = std::numeric_limits<std::int64_t>::min();
+    if (a != 0 && b != 0) {
+        const bool overflow = a > 0 ? (b > 0 ? a > kMax / b : b < kMin / a) : (b > 0 ? a < kMin / b : a < kMax / b);
+        if (overflow)
+            throw std::overflow_error("Share count out of range");
+    }
+    return a * b;
+}
+
+// held * ratioNew / ratioOld, rounded to the nearest millionth with halves
+// away from zero, so a negative holding rounds as its positive would.
+std::int64_t scaleShares(std::int64_t held, std::int64_t ratioNew, std::int64_t ratioOld)
+{
+    const std::int64_t whole = held / ratioOld, rest = held % ratioOld; // rest has held's sign
+    const std::int64_t part = checkedMultiply(rest, ratioNew);
+    std::int64_t scaled = part / ratioOld;
+    const std::int64_t left = part % ratioOld;
+    const std::int64_t size = left < 0 ? -left : left; // |left| < ratioOld, so this can't overflow
+    if (size >= ratioOld - size)
+        scaled += part < 0 ? -1 : 1;
+    return checkedAdd(checkedMultiply(whole, ratioNew), scaled);
+}
+
 // Columns 1 to 5 of a holdings query, in date order, applied to `held`.
 void applyShares(std::int64_t& held, const Statement& row)
 {
     if (row.integer(5) != 0) {
         if (row.isNull(3) || row.isNull(4))
             return; // An incomplete split is on the review list; it changes nothing.
-        // held * new / old, without overflowing.
-        const std::int64_t ratioNew = row.integer(3), ratioOld = row.integer(4);
-        const std::int64_t whole = held / ratioOld, rest = held % ratioOld;
-        held = whole * ratioNew + (rest * ratioNew + ratioOld / 2) / ratioOld;
+        held = scaleShares(held, row.integer(3), row.integer(4));
     } else {
-        held += row.integer(1) * row.optionalInteger(2).value_or(0);
+        held = checkedAdd(held, checkedMultiply(row.integer(1), row.optionalInteger(2).value_or(0)));
     }
 }
 
@@ -107,20 +140,26 @@ std::int64_t holdingsValue(const std::map<std::int64_t, std::int64_t>& shares,
         if (held > 0)
             value += static_cast<long double>(held) * static_cast<long double>(price(security));
     }
-    return static_cast<std::int64_t>(std::llround(value / 1e10L));
+    const long double cents = std::round(value / 1e10L);
+    // Beyond about $92 quadrillion a value can't be held in cents.
+    if (!(cents < 9.2e18L && cents > -9.2e18L))
+        throw std::overflow_error("Market value out of range");
+    return static_cast<std::int64_t>(cents);
 }
 
+// Each security's latest price on a date, looked up once. The query is
+// prepared once; reset() clears every parameter, so each lookup binds both.
 class Prices {
 public:
     Prices(Database& db, Date asOf)
-        : query_(latestPrice(db, 0, asOf))
+        : query_(latestPrice(db, 0, asOf)), date_(isoDate(asOf))
     {
     }
     std::int64_t operator()(std::int64_t security)
     {
         const auto [found, added] = cache_.try_emplace(security, 0);
         if (added) {
-            query_.bind(1, security);
+            query_.bind(1, security).bind(2, date_);
             if (query_.step())
                 found->second = query_.integer(0);
             query_.reset();
@@ -130,6 +169,7 @@ public:
 
 private:
     Statement query_;
+    std::string date_;
     std::map<std::int64_t, std::int64_t> cache_;
 };
 
@@ -138,7 +178,7 @@ private:
 std::int64_t accountBalance(Database& db, std::int64_t accountId, Date asOf)
 {
     Prices prices(db, asOf);
-    return cashBalance(db, accountId, asOf) + holdingsValue(holdings(db, accountId, asOf), std::ref(prices));
+    return checkedAdd(cashBalance(db, accountId, asOf), holdingsValue(holdings(db, accountId, asOf), std::ref(prices)));
 }
 
 std::map<std::int64_t, std::int64_t> accountBalances(Database& db, Date asOf)
@@ -165,7 +205,7 @@ std::map<std::int64_t, std::int64_t> accountBalances(Database& db, Date asOf)
         applyShares(shares[rows.integer(6)][rows.integer(0)], rows);
     Prices prices(db, asOf);
     for (const std::int64_t id : investment)
-        result[id] += holdingsValue(shares[id], std::ref(prices));
+        result[id] = checkedAdd(result[id], holdingsValue(shares[id], std::ref(prices)));
     return result;
 }
 

@@ -125,6 +125,10 @@ int importCommand(const std::string& qifPath, const std::string& dbPath)
     const auto start = std::chrono::steady_clock::now();
     const std::string bytes = readBytes(qifPath);
     const qif::File file = qif::parse(bytes);
+    if (file.accounts.empty() && file.transactions.empty()) {
+        std::cerr << "Error: " << qifPath << " has no accounts or transactions, so nothing was imported.\n";
+        return 1;
+    }
     StagedFile staged(dbPath);
     core::ImportResult result;
     try {

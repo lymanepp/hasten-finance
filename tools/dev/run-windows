@@ -35,7 +35,10 @@ fi
 work_win="$("$ps" -NoProfile -Command '[Environment]::GetFolderPath("LocalApplicationData")' | tr -d '\r')\\hasten-dev"
 work="$(wslpath -u "$work_win")"
 mkdir -p "$work/src"
-rsync -a --delete --exclude /.git/ --exclude '/[Bb]uild/' --exclude '/[Bb]uild-*/' "$repo/" "$work/src/"
+# Real financial data stays in private/ and is never copied, so it is also
+# left out of --delete: a copy made before this rule is removed separately.
+rsync -a --delete --exclude /.git/ --exclude '/[Bb]uild/' --exclude '/[Bb]uild-*/' --exclude /private/ \
+    "$repo/" "$work/src/"
 
 exec "$ps" -NoProfile -ExecutionPolicy Bypass -File "$work_win\\src\\tools\\dev\\windows.ps1" \
     -Command "$command" -Kind "$kind" -Work "$work_win" "$@"
