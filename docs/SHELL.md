@@ -4,7 +4,7 @@ The next milestone is a keyboard-usable shell with an account list and a read-on
 
 ## First read-only preview
 
-The Accounts dock can be dragged, floated, hidden or placed on either side from View. Its layout persists between launches. Start with sample data or use File → Open ledger for a local read-only snapshot. All accounts use a register for now. The account bar shows current total value including holdings. The register shows one row per transaction with a running cash balance, as in Quicken; a split transaction shows "--Split--" and its total. A dedicated investments view is planned later.
+The Accounts dock can be dragged, floated, hidden or placed on either side from View. Its layout persists between launches. Start with sample data, or use the File menu: **New** (Ctrl+N) makes an empty ledger, refusing an existing file; **Open** (Ctrl+O) shows a ledger read-only; **Import** brings in a Quicken export; **Exit** (Ctrl+Q on Linux, Alt+F4 on Windows). All accounts use a register for now. The account bar shows current total value including holdings. The register shows one row per transaction with a running cash balance, as in Quicken; a split transaction shows "--Split--" and its total. A dedicated investments view is planned later.
 
 The following sections describe the target behavior. Filtering, editing and full shortcut coverage remain future work.
 

@@ -4,11 +4,11 @@
 
 Hasten is a fast, private, open-source alternative to Quicken for Linux and Windows. It is being built to hold decades of history, work offline, and never make you wait.
 
-> **Read-only preview.** The app opens with sample accounts. Use File → Open ledger to inspect a Hasten database. Drag Accounts to either side or choose a docking position under View. Select a transfer and press Ctrl+X to follow it, then Alt+Left to return.
+> **Read-only preview.** The app opens with sample accounts. Use File → New to make an empty ledger, or File → Open to inspect one. Drag Accounts to either side or choose a docking position under View. Select a transfer and press Ctrl+X to follow it, then Alt+Left to return.
 
 ## Import from Quicken
 
-Choose **File → Import from Quicken…**, select your QIF export and choose a new `.hasten` filename. To compare balances and holdings, also select Quicken’s Account Balances CSV and Portfolio Value tab-separated text report for the same date.
+Choose **File → Import…**, select your QIF export and choose a new `.hasten` filename. To compare balances and holdings, also select Quicken’s Account Balances CSV and Portfolio Value tab-separated text report for the same date.
 
 Choose **Import**. Hasten checks the source, transactions and ledger rules, then shows any differences and items for review. Missing reports are listed as skipped. **Back** lets you change files and try again. **Cancel** discards the temporary ledger after the current step.
 

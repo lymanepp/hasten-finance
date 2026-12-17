@@ -22,6 +22,8 @@ public:
     explicit MainWindow(QWidget* parent = nullptr);
     ~MainWindow() override;
     bool openLedger(const QString& path);
+    // Creates an empty ledger, refusing an existing file, and opens it.
+    bool newLedger(const QString& path);
 
 private:
     struct AccountRow {

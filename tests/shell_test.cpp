@@ -3,6 +3,7 @@
 #include "importdialog.h"
 #include "mainwindow.h"
 #include "core/ledger.h"
+#include "core/schema.h"
 
 #include <functional>
 #include <QAction>
@@ -13,6 +14,9 @@
 #include <QFile>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMenu>
+#include <QMenuBar>
+#include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPointer>
 #include <QPushButton>
@@ -52,6 +56,60 @@ private slots:
             }
         }
         qInfo("%lld locales, %d use ISO dates", static_cast<long long>(locales.size()), iso);
+    }
+
+    // File: New, Open, Import and Exit, in that order. New makes an empty
+    // ledger and opens it, and refuses a file that is already there.
+    void fileMenu()
+    {
+        MainWindow window;
+        window.show();
+        QMenu* file = nullptr;
+        for (auto* menu : window.menuBar()->findChildren<QMenu*>(Qt::FindDirectChildrenOnly))
+            if (menu->title() == QStringLiteral("&File"))
+                file = menu;
+        QVERIFY(file);
+        QStringList items;
+        for (auto* action : file->actions())
+            items << (action->isSeparator() ? QStringLiteral("|") : action->text());
+        QCOMPARE(items, (QStringList{"&New…", "&Open…", "|", "&Import…", "|", "E&xit"}));
+        QCOMPARE(window.findChild<QAction*>(QStringLiteral("newLedger"))->shortcut(), QKeySequence(QKeySequence::New));
+        QCOMPARE(window.findChild<QAction*>(QStringLiteral("openLedger"))->shortcut(), QKeySequence(QKeySequence::Open));
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto path = dir.filePath(QStringLiteral("Fresh start.hasten"));
+        QVERIFY(window.newLedger(path));
+        QVERIFY(QFile::exists(path));
+        QVERIFY(window.windowTitle().contains(QStringLiteral("Fresh start.hasten")));
+        QCOMPARE(window.findChild<QTableView*>()->model()->rowCount(), 0);
+        QCOMPARE(window.findChild<QTreeWidget*>()->topLevelItemCount(), 0);
+        QCOMPARE(window.findChild<QLabel*>(QStringLiteral("registerTitle"))->text(), QStringLiteral("No accounts yet"));
+        {
+            core::Database db(path.toStdString(), core::Database::Mode::Inspect);
+            QCOMPARE(db.queryInt("PRAGMA user_version"), static_cast<std::int64_t>(core::kSchemaVersion));
+            QCOMPARE(db.queryInt("SELECT count(*) FROM account"), 0);
+        }
+
+        // A second New at the same name is refused with a warning, and the
+        // file is left as it was.
+        QFile mine(dir.filePath(QStringLiteral("mine.hasten")));
+        QVERIFY(mine.open(QIODevice::WriteOnly));
+        mine.write("not a ledger");
+        mine.close();
+        QString warning;
+        QTimer::singleShot(0, [&warning] {
+            if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+                warning = box->text();
+                box->accept();
+            }
+        });
+        QVERIFY(!window.newLedger(mine.fileName()));
+        QVERIFY2(warning.contains(QStringLiteral("already exists")), qPrintable(warning));
+        QVERIFY(mine.open(QIODevice::ReadOnly));
+        QCOMPARE(mine.readAll(), QByteArray("not a ledger"));
+        QVERIFY(window.windowTitle().contains(QStringLiteral("Fresh start.hasten")));
+        QVERIFY(QDir(dir.path()).entryList({QStringLiteral(".hasten-*")}, QDir::Dirs | QDir::Hidden).isEmpty());
     }
 
     void importFromMenu()

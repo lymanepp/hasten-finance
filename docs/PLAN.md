@@ -202,7 +202,7 @@ The database tests use synthetic records. [Ledger scenarios](../tests/database_t
 
 **Goal.** Rerun the import from a fresh export with the same result, list exceptions and automatically compare the supplied Quicken reports as in Check 3.
 
-- [x] Import a QIF export into a new ledger through **File → Import from Quicken…**. Keep the current register open until the user saves.
+- [x] Import a QIF export into a new ledger through **File → Import…**. Keep the current register open until the user saves.
 - [x] Check source identity, transaction records and ledger rules before enabling save. Run balance and holdings checks when the corresponding reports are supplied. Identify skipped checks.
 - [x] Show review items and report differences before saving. Allow cancellation and refuse to overwrite existing ledgers.
 - [x] Automate repeat imports, report comparisons, cancellation, error recovery and opening the new register in `tests/import_test.cpp` and `tests/shell_test.cpp`. A repeat import must give the same ledger row for row in every table, apart from the import's own time and file name. The dialog tests also cover an existing destination, an export with nothing in it, Back and importing again, and the current register staying open until Save. Not automated: a failed internal check blocking Save, which correct imports can't produce.

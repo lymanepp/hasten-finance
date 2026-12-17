@@ -4,6 +4,20 @@
 
 namespace core {
 
+void createLedger(const std::filesystem::path& destination)
+{
+    if (std::filesystem::exists(destination))
+        throw std::runtime_error("That file already exists. Choose a new ledger name.");
+    StagedFile staged(destination);
+    {
+        Database db(utf8Path(staged.path()));
+        Ledger ledger(db);
+        if (db.queryInt("PRAGMA wal_checkpoint(TRUNCATE)") != 0)
+            throw DatabaseError("Unable to checkpoint the new ledger");
+    }
+    staged.publishNewDatabase();
+}
+
 ImportResult writeImport(const StagedFile& staged, const qif::File& file,
                          const std::filesystem::path& source, std::string_view bytes)
 {

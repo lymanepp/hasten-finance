@@ -75,6 +75,10 @@ private:
     std::filesystem::path destination_, directory_;
 };
 
+// Creates an empty ledger at `destination`, built beside it and moved into
+// place only when complete. Throws if a file is already there.
+void createLedger(const std::filesystem::path& destination);
+
 // The caller owns the staged file and decides whether to publish it.
 ImportResult writeImport(const StagedFile& staged, const qif::File& file,
                          const std::filesystem::path& source, std::string_view bytes);

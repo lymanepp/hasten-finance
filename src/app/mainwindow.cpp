@@ -6,6 +6,7 @@
 #include "registermodel.h"
 #include "splitdialog.h"
 #include "core/balances.h"
+#include "core/import_file.h"
 #include "core/ledger.h"
 #include "core/money.h"
 
@@ -74,19 +75,37 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
 {
     resize(1160, 720);
     auto* file = menuBar()->addMenu(tr("&File"));
-    file->addAction(tr("&Open ledger…"), this, [this] {
-        const auto path = QFileDialog::getOpenFileName(this, tr("Open Hasten ledger"));
+    const QString ledgers = tr("Hasten ledgers (*.hasten);;All files (*)");
+    auto* create = file->addAction(tr("&New…"), this, [this, ledgers] {
+        QFileDialog picker(this, tr("New Hasten ledger"), {}, ledgers);
+        picker.setAcceptMode(QFileDialog::AcceptSave);
+        picker.setOption(QFileDialog::DontConfirmOverwrite); // An existing file is refused, never replaced.
+        picker.setDefaultSuffix(QStringLiteral("hasten"));
+        if (picker.exec() == QDialog::Accepted)
+            newLedger(picker.selectedFiles().first());
+    });
+    create->setShortcut(QKeySequence::New);
+    create->setObjectName(QStringLiteral("newLedger"));
+    auto* open = file->addAction(tr("&Open…"), this, [this, ledgers] {
+        const auto path = QFileDialog::getOpenFileName(this, tr("Open Hasten ledger"), {}, ledgers);
         if (!path.isEmpty())
             openLedger(path);
-    })->setShortcut(QKeySequence::Open);
-    auto* importAction = file->addAction(tr("&Import from Quicken…"), this, [this] {
+    });
+    open->setShortcut(QKeySequence::Open);
+    open->setObjectName(QStringLiteral("openLedger"));
+    file->addSeparator();
+    auto* importAction = file->addAction(tr("&Import…"), this, [this] {
         auto* dialog = new ImportDialog(this);
         dialog->setAttribute(Qt::WA_DeleteOnClose);
         connect(dialog, &QDialog::accepted, this, [this, dialog] { openLedger(dialog->destination()); });
         dialog->open();
     });
+    importAction->setStatusTip(tr("Import a Quicken QIF export into a new ledger"));
     importAction->setObjectName(QStringLiteral("importQuicken"));
-    file->addAction(tr("&Quit"), this, &QWidget::close)->setShortcut(QKeySequence::Quit);
+    file->addSeparator();
+    auto* exit = file->addAction(tr("E&xit"), this, &QWidget::close);
+    exit->setShortcut(QKeySequence::Quit); // Ctrl+Q on Linux; Windows uses Alt+F4.
+    exit->setObjectName(QStringLiteral("exitApp"));
 
     auto* view = menuBar()->addMenu(tr("&View"));
     dock_ = new QDockWidget(tr("Accounts"), this);
@@ -268,6 +287,17 @@ void MainWindow::closeEvent(QCloseEvent* event)
     QMainWindow::closeEvent(event);
 }
 
+bool MainWindow::newLedger(const QString& path)
+{
+    try {
+        core::createLedger(QFileInfo(path).filesystemAbsoluteFilePath());
+    } catch (const std::exception& error) {
+        QMessageBox::warning(this, tr("Cannot create ledger"), QString::fromUtf8(error.what()));
+        return false;
+    }
+    return openLedger(path);
+}
+
 bool MainWindow::openLedger(const QString& path)
 {
     try {
@@ -292,11 +322,10 @@ bool MainWindow::openLedger(const QString& path)
             const auto id = query.integer(0);
             rows.push_back({id, QString::fromStdString(query.text(1)), static_cast<int>(query.integer(2)), balances.at(id)});
         }
-        if (rows.empty())
-            throw std::runtime_error("This ledger has no accounts.");
-        // Open the first open account, or the first of all if every one is closed.
+        // Open the first open account, or the first of all if every one is
+        // closed. A new ledger has none: account 0 shows an empty register.
         const auto first = std::find_if(rows.begin(), rows.end(), [](const AccountRow& row) { return row.group != 4; });
-        const qint64 start = first != rows.end() ? first->id : rows.front().id;
+        const qint64 start = rows.empty() ? 0 : first != rows.end() ? first->id : rows.front().id;
         model_->load(*db, start);
         db_ = std::move(db);
         accountRows_ = std::move(rows);
@@ -307,6 +336,12 @@ bool MainWindow::openLedger(const QString& path)
         fillAccounts();
         setWindowTitle(tr("%1 — %2 (read-only)").arg(product::name(),
             demo ? tr("Sample accounts") : QFileInfo(path).fileName()));
+        if (accountRows_.empty()) {
+            title_->setText(tr("No accounts yet"));
+            statusBar()->showMessage(tr("This ledger has no accounts. Use File → Import to bring in a Quicken export."));
+            updateActions();
+            return true;
+        }
         showVisit({active_});
         return true;
     } catch (const std::exception& error) {
