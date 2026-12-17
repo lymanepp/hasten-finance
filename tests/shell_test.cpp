@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "dateedit.h"
 #include "mainwindow.h"
 #include "core/ledger.h"
 
 #include <functional>
 #include <QAction>
 #include <QApplication>
+#include <QDate>
 #include <QDockWidget>
 #include <QLabel>
 #include <QLineEdit>
@@ -104,7 +106,7 @@ private slots:
         QTest::keyClick(findText, Qt::Key_Escape);
         QVERIFY(!findText->isVisible() && table->hasFocus());
 
-        // Go to Date: the date field starts at the selected line's date, and the
+        // Go to Date (dates shown in the system's format): the date field starts at the selected line's date, and the
         // one-key shortcuts change the date shown, as in a transaction. It goes to
         // the first line on or after the date, and Back returns.
         const auto goToDate = [&](const std::function<void(QLineEdit*)>& type) {
@@ -127,7 +129,7 @@ private slots:
             shown = edit->text();
             edit->setText(QStringLiteral("2026-01-07"));
         });
-        QCOMPARE(shown, QStringLiteral("2026-01-04"));
+        QCOMPARE(shown, QDate(2026, 1, 4).toString(DateEdit::format()));
         QCOMPARE(table->currentIndex().row(), 3);
         goToDate([&](QLineEdit* edit) {
             QTest::keyClick(edit, Qt::Key_Plus);
@@ -135,13 +137,13 @@ private slots:
             shown = edit->text();
             QTest::keyClick(edit, Qt::Key_T);
         });
-        QCOMPARE(shown, QStringLiteral("2026-01-12"));
+        QCOMPARE(shown, QDate(2026, 1, 12).toString(DateEdit::format()));
         QCOMPARE(table->currentIndex().row(), 5);
         goToDate([&](QLineEdit* edit) {
             QTest::keyClick(edit, Qt::Key_M);
             shown = edit->text();
         });
-        QCOMPARE(shown, QStringLiteral("2026-01-01")); // From the selected line's date, Jan 20.
+        QCOMPARE(shown, QDate(2026, 1, 1).toString(DateEdit::format())); // From the selected line's date, Jan 20.
         QCOMPARE(table->currentIndex().row(), 0);
         window.activateWindow();
         QVERIFY(QTest::qWaitForWindowActive(&window));
