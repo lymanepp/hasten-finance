@@ -213,6 +213,8 @@ The database tests use synthetic records. [Ledger scenarios](../tests/database_t
 
 Build the account list and read-only register first. Follow linked transfers in either direction and restore the original selection with Back. The [shell design](SHELL.md) covers split transfers, keyboard profiles and acceptance checks. **Done when** those checks pass on Linux and Windows.
 
+**Complete on 2026-12-17.** The shell design's three acceptance checks are automated (`acceptanceChecks` in the shell tests) on a generated ledger, by keyboard: scroll positions, lines and focus survive a transfer, Back and Forward; both legs of a split, a cancelled choice, an unpaired transfer and an ordinary expense; both keyboard profiles across a restart, with Ctrl+X cutting text in the Find bar; and the ledger file is byte-for-byte unchanged. They pass on Linux (Docker, offscreen), Windows 11, and the Kubuntu 26.04 desktop on Wayland (`tools/dev/run-vm test`, with the VM unlocked). Closing it fixed two gaps: following an unpaired transfer now explains that it's on the review list instead of being unavailable, and Back restores focus to the account list when that's where it was.
+
 ### Phase 3b: Register editing
 
 Build entry, editing, splits, transfers, search, payee autofill and undo, all usable without a mouse. Quicken-style date entry (the one-key shortcuts and short typed dates such as "5" or "12/5") is **completed** in the core library, with tests, ready for the real register. **Done when** every speed budget is met on Linux and Windows with the full data, and entering transactions is faster than in Quicken.

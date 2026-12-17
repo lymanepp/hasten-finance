@@ -18,7 +18,8 @@ void RegisterModel::load(core::Database& db, qint64 account)
         SELECT t.id, coalesce(s.id, -t.id), p.id, dest.account_id, t.date,
                coalesce(nullif(t.payee,''), sec.name, i.action, ''),
                coalesce('[' || a.name || ']', c.name, i.action, ''),
-               ifnull(s.memo, ''), t.memo, s.amount
+               ifnull(s.memo, ''), t.memo, s.amount,
+               s.transfer_account_id IS NOT NULL AND dest.account_id IS NULL
         FROM txn t LEFT JOIN split s ON s.txn_id=t.id
         LEFT JOIN invest i ON i.txn_id=t.id
         LEFT JOIN security sec ON sec.id=i.security_id
@@ -64,7 +65,7 @@ void RegisterModel::load(core::Database& db, qint64 account)
         }
         rows.back().parts.push_back({query.integer(1), query.integer(2), query.integer(3),
                                      QString::fromStdString(query.text(6)), QString::fromStdString(query.text(7)),
-                                     query.isNull(9) ? QString{} : text(amount)});
+                                     query.isNull(9) ? QString{} : text(amount), query.integer(10) != 0});
     }
     finish();
     beginResetModel();
@@ -75,6 +76,11 @@ void RegisterModel::load(core::Database& db, qint64 account)
 int RegisterModel::Row::transfers() const
 {
     return static_cast<int>(std::count_if(parts.begin(), parts.end(), [](const Part& part) { return part.destination != 0; }));
+}
+
+bool RegisterModel::Row::unpaired() const
+{
+    return std::any_of(parts.begin(), parts.end(), [](const Part& part) { return part.unpaired; });
 }
 
 int RegisterModel::find(qint64 split) const

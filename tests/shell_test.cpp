@@ -9,6 +9,7 @@
 #include <functional>
 #include <QAction>
 #include <QApplication>
+#include <QClipboard>
 #include <QDate>
 #include <QDir>
 #include <QDockWidget>
@@ -24,6 +25,7 @@
 #include <QPushButton>
 #include <QRadioButton>
 #include <QRegularExpression>
+#include <QScrollBar>
 #include <QSettings>
 #include <QStatusBar>
 #include <QTableView>
@@ -210,6 +212,200 @@ private slots:
         emit tree->customContextMenuRequested(tree->visualItemRect(heading).center());
         QCoreApplication::processEvents();
         QVERIFY(!shown);
+    }
+
+    // The shell design's acceptance checks, on a generated ledger, by keyboard.
+    void acceptanceChecks()
+    {
+        QTemporaryDir settings, dir;
+        QVERIFY(settings.isValid() && dir.isValid());
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+        const auto path = dir.filePath(QStringLiteral("generated.hasten"));
+        {
+            core::Database db(path.toStdString());
+            core::Ledger ledger(db);
+            ledger.write([](core::Database& file) {
+                file.exec(R"(
+                    INSERT INTO account(id,name,kind) VALUES (1,'Checking','bank'),(2,'Card','credit_card'),
+                      (3,'Savings','bank'),(4,'Brokerage','investment');
+                    INSERT INTO category(id,name,kind) VALUES (1,'Groceries','expense');
+                    WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<400)
+                    INSERT INTO txn(id,account_id,date,payee)
+                      SELECT i, CASE WHEN i<=300 THEN 1 ELSE 2 END,
+                             date('2025-01-01', '+' || (CASE WHEN i<=300 THEN i ELSE (i-300)*3 END) || ' days'),
+                             'Store ' || i FROM n;
+                    WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<400)
+                    INSERT INTO split(id,txn_id,seq,category_id,amount) SELECT i, i, 0, 1, -1000 FROM n;
+                    INSERT INTO txn(id,account_id,date,payee) VALUES
+                      (1000,1,'2025-06-01','Card payment'),(1001,2,'2025-06-01','Card payment'),
+                      (1002,1,'2025-07-01','Allocation'),(1003,3,'2025-07-01','Allocation'),
+                      (1004,4,'2025-07-01','Allocation'),(1005,1,'2025-08-01','Unpaired');
+                    INSERT INTO split(id,txn_id,seq,transfer_account_id,partner_id,amount) VALUES
+                      (1001,1000,0,2,1002,-50000),(1002,1001,0,1,1001,50000),
+                      (1003,1002,0,3,1005,-20000),(1004,1002,1,4,1006,-20000),
+                      (1005,1003,0,1,1003,20000),(1006,1004,0,1,1004,20000),
+                      (1007,1005,0,3,NULL,-1234);
+                    -- As the importer leaves it: listed for review, which excuses only this line.
+                    INSERT INTO review(kind,txn_id,split_id,state,detail)
+                      VALUES ('unpaired_transfer',1005,1007,'3 -1234','line 0');
+                )");
+            });
+        }
+        const auto bytes = [&path] {
+            QFile file(path);
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray{};
+        };
+        const auto before = bytes();
+        QVERIFY(!before.isEmpty());
+
+        MainWindow window;
+        window.show();
+        QVERIFY(QTest::qWaitForWindowActive(&window));
+        QVERIFY(window.openLedger(path));
+        auto* table = window.findChild<QTableView*>();
+        auto* accounts = window.findChild<QTreeWidget*>();
+        auto* title = window.findChild<QLabel*>(QStringLiteral("registerTitle"));
+        auto* goTo = window.findChild<QAction*>(QStringLiteral("goToTransfer"));
+        QCOMPARE(title->text(), QStringLiteral("Checking"));
+        QCOMPARE(table->model()->rowCount(), 303); // 300 generated, plus three.
+        const auto rowOf = [table](const QString& payee) {
+            for (int row = 0; row < table->model()->rowCount(); ++row)
+                if (table->model()->index(row, 1).data().toString() == payee)
+                    return row;
+            return -1;
+        };
+        const auto payee = [table] { return table->currentIndex().siblingAtColumn(1).data().toString(); };
+        const auto scroll = [table] { return table->verticalScrollBar()->value(); };
+        const auto follow = [table] { QTest::keyClick(table, Qt::Key_X, Qt::ControlModifier | Qt::ShiftModifier); };
+        const auto back = [] { QTest::keyClick(QApplication::focusWidget(), Qt::Key_Left, Qt::AltModifier); };
+        const auto forward = [] { QTest::keyClick(QApplication::focusWidget(), Qt::Key_Right, Qt::AltModifier); };
+
+        // 1. Scroll checking, follow a transfer to the card, then Back and Forward:
+        //    the exact lines, focus and scroll positions come back.
+        const int payment = rowOf(QStringLiteral("Card payment"));
+        QVERIFY(payment > 50);
+        table->setCurrentIndex(table->model()->index(payment, 0));
+        table->verticalScrollBar()->setValue(scroll() - 7); // Not where a jump would put it.
+        const int checkingScroll = scroll();
+        follow();
+        QCOMPARE(title->text(), QStringLiteral("Card"));
+        QCOMPARE(payee(), QStringLiteral("Card payment"));
+        QCOMPARE(table->currentIndex().siblingAtColumn(2).data().toString(), QStringLiteral("[Checking]"));
+        QVERIFY(table->hasFocus());
+        table->verticalScrollBar()->setValue(scroll() + 3);
+        const int cardScroll = scroll();
+        back();
+        QCOMPARE(title->text(), QStringLiteral("Checking"));
+        QCOMPARE(table->currentIndex().row(), payment);
+        QCOMPARE(scroll(), checkingScroll);
+        QVERIFY(table->hasFocus());
+        forward();
+        QCOMPARE(title->text(), QStringLiteral("Card"));
+        QCOMPARE(payee(), QStringLiteral("Card payment"));
+        QCOMPARE(scroll(), cardScroll);
+        back();
+        QCOMPARE(scroll(), checkingScroll);
+
+        // 2. Each leg of a split with two equal payments; cancelling keeps the
+        //    selection and history; an unpaired transfer and an ordinary
+        //    expense stay put.
+        const int allocation = rowOf(QStringLiteral("Allocation"));
+        table->setCurrentIndex(table->model()->index(allocation, 0));
+        const auto chooser = [&](const std::function<void(QTableWidget*)>& act) {
+            QTimer::singleShot(0, [act] {
+                auto* dialog = QApplication::activeModalWidget();
+                QVERIFY(dialog);
+                act(dialog->findChild<QTableWidget*>());
+            });
+            follow();
+            window.activateWindow(); // The offscreen platform doesn't reactivate the window.
+            QVERIFY(QTest::qWaitForWindowActive(&window));
+        };
+        chooser([](QTableWidget* lines) { QTest::keyClick(lines, Qt::Key_Escape); });
+        QCOMPARE(title->text(), QStringLiteral("Checking"));
+        QCOMPARE(table->currentIndex().row(), allocation);
+        // Cancelling left Forward intact; it still goes to the card.
+        forward();
+        QCOMPARE(title->text(), QStringLiteral("Card"));
+        back();
+        table->setCurrentIndex(table->model()->index(allocation, 0));
+        for (const auto& [line, account] : {std::pair{0, "Savings"}, std::pair{1, "Brokerage"}}) {
+            chooser([line](QTableWidget* lines) {
+                if (line == 1)
+                    QTest::keyClick(lines, Qt::Key_Down);
+                QTest::keyClick(lines, Qt::Key_Return);
+            });
+            QCOMPARE(title->text(), QString::fromLatin1(account));
+            QCOMPARE(payee(), QStringLiteral("Allocation"));
+            QCOMPARE(table->currentIndex().siblingAtColumn(4).data().toString(), QStringLiteral("200.00"));
+            back();
+            QCOMPARE(table->currentIndex().row(), allocation);
+        }
+        const int unpaired = rowOf(QStringLiteral("Unpaired"));
+        table->setCurrentIndex(table->model()->index(unpaired, 0));
+        QVERIFY(goTo->isEnabled());
+        follow();
+        QCOMPARE(title->text(), QStringLiteral("Checking"));
+        QCOMPARE(table->currentIndex().row(), unpaired);
+        QVERIFY(window.statusBar()->currentMessage().contains(QStringLiteral("isn't linked")));
+        table->setCurrentIndex(table->model()->index(0, 0));
+        QVERIFY(!goTo->isEnabled());
+        follow();
+        QCOMPARE(title->text(), QStringLiteral("Checking"));
+        QCOMPARE(table->currentIndex().row(), 0);
+
+        // The account list: Escape returns without changing accounts; typing
+        // finds one and Enter opens it; Back restores the list's focus.
+        QTest::keyClick(table, Qt::Key_A, Qt::ControlModifier);
+        QVERIFY(accounts->hasFocus());
+        QTest::keyClick(accounts, Qt::Key_Escape);
+        QVERIFY(table->hasFocus());
+        QCOMPARE(title->text(), QStringLiteral("Checking"));
+        QTest::keyClick(table, Qt::Key_A, Qt::ControlModifier);
+        QTest::keyClicks(accounts, QStringLiteral("Sav"));
+        QCOMPARE(accounts->currentItem()->text(0), QStringLiteral("Savings"));
+        QTest::keyClick(accounts, Qt::Key_Return);
+        QCOMPARE(title->text(), QStringLiteral("Savings"));
+        QVERIFY(table->hasFocus());
+        back();
+        QCOMPARE(title->text(), QStringLiteral("Checking"));
+        QVERIFY(accounts->hasFocus());
+
+        // No navigation changed the ledger.
+        QCOMPARE(bytes(), before);
+
+        // 3. Quicken Standard: Ctrl+X follows a transfer, but in an editor it
+        //    cuts text and never navigates. The choice survives a restart.
+        window.findChild<QAction*>(QStringLiteral("quickenKeys"))->trigger();
+        table->setFocus();
+        table->setCurrentIndex(table->model()->index(payment, 0));
+        QTest::keyClick(table, Qt::Key_X, Qt::ControlModifier);
+        QCOMPARE(title->text(), QStringLiteral("Card"));
+        back();
+        QTest::keyClick(table, Qt::Key_F, Qt::ControlModifier);
+        auto* find = window.findChild<QLineEdit*>(QStringLiteral("findText"));
+        QVERIFY(find && find->hasFocus());
+        QTest::keyClicks(find, QStringLiteral("Card"));
+        QCOMPARE(payee(), QStringLiteral("Card payment"));
+        find->selectAll();
+        QTest::keyClick(find, Qt::Key_X, Qt::ControlModifier);
+        QVERIFY(find->text().isEmpty());
+        QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("Card"));
+        QCOMPARE(title->text(), QStringLiteral("Checking"));
+        QTest::keyClick(find, Qt::Key_Escape);
+        {
+            MainWindow restarted;
+            auto* action = restarted.findChild<QAction*>(QStringLiteral("goToTransfer"));
+            QCOMPARE(action->shortcuts(), (QList<QKeySequence>{QKeySequence(Qt::CTRL | Qt::Key_X),
+                                                                QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_X)}));
+            QVERIFY(restarted.findChild<QAction*>(QStringLiteral("quickenKeys"))->isChecked());
+            // The menu shows the shortcut.
+            QVERIFY(action->shortcut().toString(QKeySequence::NativeText).contains(QLatin1Char('X')));
+        }
+        window.findChild<QAction*>(QStringLiteral("windowsKeys"))->trigger();
+        MainWindow modern;
+        QCOMPARE(modern.findChild<QAction*>(QStringLiteral("goToTransfer"))->shortcuts(),
+                 (QList<QKeySequence>{QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_X)}));
     }
 
     void importFromMenu()

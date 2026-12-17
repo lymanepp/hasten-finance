@@ -28,7 +28,7 @@ Right-click an account in the account bar, or press the Menu key on it, and choo
 
 - Show a persistent account list beside the active register. Show the account name and balance using the shared balance calculation. Keep the active account highlighted even when focus moves into the register.
 - Focus the list with Ctrl+A from the register. Arrow keys move through names, typing finds an account, Enter opens it and focuses its register, and Escape returns without changing accounts. Clicking an account opens it directly.
-- Remember the selected transaction, split, scroll position and filters per account. Back and Forward (Alt+Left and Alt+Right) restore specific visits, including the focused pane. Record completed jumps only. A new jump after Back clears Forward.
+- Remember the selected transaction, split and scroll position per account. Back and Forward (Alt+Left and Alt+Right) restore specific visits, including the focused pane. Record completed jumps only. A new jump after Back clears Forward.
 - Use stable ledger IDs for navigation. Sorting and renaming must preserve the target. If a saved target has disappeared, open the account and explain that the original selection is unavailable.
 
 ## Go to Matching Transfer
@@ -37,7 +37,7 @@ Expose the same command in the transaction menu, row context menu and keyboard m
 
 If a row has one transfer, jump directly. With several, let the user choose a transfer line by keyboard, showing destination, amount and memo. Cancel leaves the original selection and history intact. On a specific split, follow only that line. Disable the command for ordinary entries. For an unresolved transfer, explain that the partner needs review and stay put.
 
-If a filter hides the target, temporarily reveal it with a visible indication and preserve the saved filter. Back must restore the original view even after several jumps. When editing arrives, resolve unsaved changes before leaving and allow cancellation.
+Back must restore the original view even after several jumps. (If register filters are ever added, a filter that hides the target is lifted for the jump, visibly.) When editing arrives, resolve unsaved changes before leaving and allow cancellation.
 
 ## Split transactions
 
@@ -94,8 +94,8 @@ Pending transactions are never shown: SimpleFIN doesn't promise a pending item k
 
 ## Acceptance checks
 
-Use generated accounts on Linux and Windows. Complete each path without a mouse.
+Use generated accounts on Linux and Windows. Complete each path without a mouse. All three are automated in `acceptanceChecks` in [the shell tests](../tests/shell_test.cpp), on a generated ledger of about 400 transactions. They run on Linux and Windows with every test run, and on the Kubuntu desktop with `tools/dev/run-vm test`.
 
-1. Open checking, scroll, follow a transfer to a filtered credit card register, then go Back and Forward. Verify the exact lines, focus, scroll position and saved filters.
+1. Open checking, scroll, follow a transfer to a credit card register, then go Back and Forward. Verify the exact lines, focus and scroll position.
 2. Follow each leg of a split with two equal payments to different accounts. Check cancellation, an unpaired import and an ordinary expense. No navigation action changes the ledger.
 3. Switch profiles, restart and check the menu hints and both transfer shortcuts. Confirm Ctrl+X cuts selected text in an editor and never navigates while editing.
