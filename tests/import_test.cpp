@@ -1,0 +1,268 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The QIF importer and the import validator, on a small made-up file that
+// has each case found in a real 30-year Quicken export.
+#include "core/balances.h"
+#include "core/database.h"
+#include "core/ledger.h"
+#include "core/qif.h"
+#include "core/qif_import.h"
+#include "core/sha256.h"
+#include "core/validate.h"
+
+#include <iostream>
+#include <string>
+
+using namespace std::chrono;
+namespace qif = core::qif;
+namespace validate = core::validate;
+
+namespace {
+
+int failures = 0;
+
+void check(bool ok, const std::string& what)
+{
+    if (!ok) {
+        ++failures;
+        std::cerr << "FAILED: " << what << '\n';
+    }
+}
+
+std::string crlf(std::initializer_list<const char*> lines)
+{
+    std::string out;
+    for (const char* line : lines)
+        out += std::string(line) + "\r\n";
+    return out;
+}
+
+const std::string kFile = crlf({
+    "!Type:Tag", "NVacation", "^",
+    "!Type:Cat", "NGroceries", "E", "^", "NSalary", "I", "^", "NShopping", "E", "^",
+    "!Option:AutoSwitch",
+    "!Account", "NChecking", "TBank", "^", "NCard", "TCCard", "^", "NBrokerage", "TPort", "^",
+    "N401k", "T401(k)/403(b)", "^",
+    "!Clear:AutoSwitch",
+    "!Type:Security", "NIndex Fund", "SIDX", "TMutual Fund", "^", "NIndex Fund Twin", "SIDX", "^",
+    "NSweep", "SSWP", "^", "NOptions", "^",
+    "!Option:AutoSwitch",
+    "!Account", "NChecking", "TBank", "^",
+    "!Type:Bank",
+    "D1/ 1'24", "T1,000.00", "CX", "POpening Balance", "L[Checking]", "^",
+    // A paycheck with two lines to the 401(k); the 401(k) has one combined line.
+    "D1/ 5'24", "T2,000.00", "PEmployer", "L--Split--", "SSalary", "$2,500.00",
+    "S[401k]", "EEmployee", "$-300.00", "S[401k]", "EMatch", "$-200.00", "^",
+    "D1/10'24", "T-500.00", "PCard payment", "L[Card]", "^",
+    "D1/12'24", "T-50.00", "PCorner Grocery", "LGroceries/Vacation", "^",
+    "D1/12'24", "T-50.00", "PCorner Grocery", "LGroceries/Vacation", "^",
+    // The other side of this one is missing.
+    "D3/ 1'24", "T-25.00", "POld transfer", "L[Card]", "^",
+    "!Account", "NCard", "TCCard", "^",
+    "!Type:CCard",
+    "D1/ 3'24", "T-80.00", "PStore", "LShopping", "^",
+    "D1/10'24", "T500.00", "PPayment", "L[Checking]", "^",
+    // Same day, payee and amount, but genuine: both reconciled, or different memos.
+    "D1/20'24", "T-20.00", "CR", "PAirline", "LTravel", "^", "D1/20'24", "T-20.00", "CR", "PAirline", "LTravel", "^",
+    "D1/21'24", "T-15.00", "PCafe", "MAlex", "LDining", "^", "D1/21'24", "T-15.00", "PCafe", "MSam", "LDining", "^",
+    // A reconciliation that didn't balance.
+    "D1/31'24", "T-0.50", "CR", "PBalance Adjustment", "^",
+    "!Account", "NBrokerage", "TInvst", "^",
+    "!Type:Invst",
+    "D2/ 1'24", "NCash", "T1,000.00", "L[Brokerage]", "^",
+    "D2/ 2'24", "NBuy", "YIndex Fund", "I20 1/4", "Q40", "T815.00", "O5.00", "^",
+    "D2/ 3'24", "NReinvDiv", "YIndex Fund", "I20", "Q.5", "T10.00", "^",
+    "D2/ 4'24", "NStkSplit", "YIndex Fund", "Q20", "^",
+    "D2/ 5'24", "NDiv", "YSweep", "T3.00", "^",
+    "D2/ 6'24", "NShrsOut", "YSweep", "Q10", "^",
+    "D2/ 7'24", "NExercise", "YOptions", "Q1", "T100.00", "^",
+    "!Account", "N401k", "TInvst", "^",
+    "!Type:Invst",
+    "D1/ 5'24", "NXIn", "PEmployer", "L[Checking]", "T500.00", "$500.00", "^",
+    "D1/ 6'24", "NShrsIn", "YIndex Fund", "^",
+    "D1/ 7'24", "NShrsOut", "YIndex Fund", "Q-2", "^",
+    "!Type:Prices", "\"IDX\",10.5,\" 2/ 4'24\"", "^", "\"IDX\",,\" 2/ 5'24\"", "^",
+    "!Type:Memorized", "KP", "PCorner Grocery", "T-50.00", "LGroceries/Vacation", "^",
+    // A split memorized payee, and one naming a category and tag deleted from Quicken.
+    "KP", "PPaycheck", "T2,000.00", "SSalary", "EGross", "$2,500.00", "S[401k]", "$-500.00", "^",
+    "KP", "POld Store", "T-10.00", "LRetired/Gone", "^",
+});
+
+// Checking 1,000 + 2,000 - 500 - 50 - 50 - 25. Card -80 + 500 - 40 - 30 - 0.50. Brokerage
+// cash 1,000 - 815 + 3 + 100 plus 81 shares at 10.50 (40 bought, 0.5
+// reinvested, split 2 for 1); the sweep fund is below zero, so worth
+// nothing. The 401(k): 500 cash and 2 shares, since a ShrsOut of -2 adds.
+const char* kReport = "Account Balances - As of 12/16/2026,,\n,,\n,Account,\"12/16/2026\nBalance\"\n,,\n"
+                      ",Bank Accounts,\n,Checking,\"2,375.00\"\n,TOTAL Bank Accounts,\"2,375.00\"\n"
+                      ",Credit Card Accounts,\n,Card,349.50\n"
+                      ",Investment Accounts,\n,Brokerage,\"1,138.50\"\n,401k,521.00\n,OVERALL TOTAL,\"4,454.50\"\n";
+
+// Tab-separated, as Quicken saves it. The sweep fund (below zero) and the
+// option (no shares) aren't shown; cash is 1,000 - 815 + 3 + 100.
+const char* kPortfolio =
+    "Portfolio Value - As of 12/16/2026\r\n\r\n"
+    "\tSecurity\tSymbol\tShares\tQuote/Price\test\tCost\xA0" "Basis\tGain/Loss\tBalance\t\r\n"
+    "\tBrokerage\t\t\t\t\t\t\t\t\r\n"
+    "\tIndex Fund\tIDX\t81.0000\t10.5000\t*\t815.00\t35.50\t850.50\t\r\n"
+    "\t-Cash-\t\t\t\t\t288.00\t0.00\t288.00\t\r\n"
+    "\tTOTAL Brokerage\t\t\t\t\t1,103.00*\t*\t1,138.50\t\r\n"
+    "\t401k\t\t\t\t\t\t\t\t\r\n"
+    "\tIndex Fund\tIDX\t2.0000\t10.5000\t*\t0.00\t21.00\t21.00\t\r\n"
+    "\t-Cash-\t\t\t\t\t500.00\t0.00\t500.00\t\r\n"
+    "\tTOTAL 401k\t\t\t\t\t500.00\t21.00\t521.00\t\r\n"
+    "\t*Placeholder Entries for missing data are used in these calculations. Show me.\t\t\t\t\t\t\t\t\r\n";
+
+void testSha256()
+{
+    check(core::sha256Hex("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "sha256 empty");
+    check(core::sha256Hex("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "sha256 abc");
+    check(core::sha256Hex("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")
+              == "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
+          "sha256 two blocks");
+    check(core::sha256Hex(std::string(1000, 'a')).starts_with("41edece42d63e8d9bf515a9ba6932e1c"), "sha256 1000 bytes");
+}
+
+void testCsv()
+{
+    const auto rows = validate::readCsv("a,\"b,\"\"c\"\"\nd\"\r\ne,f\n");
+    check(rows.size() == 2 && rows[0].size() == 2 && rows[0][1] == "b,\"c\"\nd" && rows[1][1] == "f",
+          "CSV with quotes, commas and a line break in a cell");
+    const auto report = validate::readBalanceReport(kReport);
+    check(report.asOf == 2026y / December / 16, "report date");
+    check(report.accounts.size() == 4 && report.accounts[0].first == "Checking" && report.accounts[0].second == 237500,
+          "report accounts, without headings or totals");
+}
+
+void testImport()
+{
+    const qif::File file = qif::parse(kFile);
+    check(file.problems.empty(), "the made-up file reads cleanly");
+
+    core::Database db(":memory:");
+    core::Ledger ledger(db);
+    const core::ImportResult result = core::importQif(ledger, file, "test.qif", core::sha256Hex(kFile));
+    check(db.queryInt("SELECT logging FROM session_state") == 1, "edit history is on after an import");
+    check(db.queryInt("SELECT count(*) FROM change_log") == 0, "the import itself isn't in the edit history");
+
+    check(result.accounts == 4 && result.securities == 4 && result.transactions == 23, "records imported");
+    check(result.transferPairs == 3 && result.combinedTransfers == 1, "transfers paired, one combined line split");
+    check(result.selfTransfers == 2, "opening balance and investment cash are transfers within one account");
+    const auto review = [&](const char* kind) {
+        const auto found = result.review.find(kind);
+        return found == result.review.end() ? 0 : found->second;
+    };
+    check(review("unpaired_transfer") == 1, "the transfer without a partner is listed");
+    check(review("possible_duplicate") == 1,
+          "only the repeated grocery purchase is listed, not reconciled repeats or ones with different memos");
+    check(review("blank_price") == 1, "the blank price is listed");
+    check(review("balance_adjustment") == 1,
+          "the balance adjustment is listed, but not opening balances or the brokerage's first cash");
+    check(review("duplicate_symbol") == 1, "the shared symbol is listed");
+    check(review("missing_quantity") == 1, "the ShrsIn without shares is listed");
+    check(review("negative_holding") == 1, "the sweep fund below zero is listed");
+    check(review("negative_quantity") == 1, "the negative share quantity is listed");
+
+    // Memorized payees link to categories, accounts and tags by id, without amounts.
+    check(db.queryInt("SELECT count(*) FROM memorized_payee") == 3, "the memorized payees are imported");
+    check(db.queryInt("SELECT count(*) FROM memorized_line l JOIN memorized_payee p ON p.id = l.memorized_id "
+                      "JOIN category c ON c.id = l.category_id JOIN memorized_line_tag t ON t.line_id = l.id "
+                      "JOIN tag g ON g.id = t.tag_id WHERE p.payee = 'Corner Grocery' AND c.name = 'Groceries' "
+                      "AND g.name = 'Vacation'") == 1,
+          "a memorized payee's category and tag are linked by id");
+    check(db.queryInt("SELECT count(*) FROM memorized_line l JOIN memorized_payee p ON p.id = l.memorized_id "
+                      "WHERE p.payee = 'Paycheck' AND ((l.seq = 1 AND l.memo = 'Gross' AND l.category_id IS NOT NULL) "
+                      "OR (l.seq = 2 AND l.transfer_account_id = (SELECT id FROM account WHERE name = '401k')))") == 2,
+          "a split memorized payee keeps each line, with transfers linked to the account");
+    check(review("memorized_link_missing") == 2, "a memorized category and tag that no longer exist are listed");
+    check(db.queryInt("SELECT count(*) FROM category WHERE name IN ('Retired', 'Gone')")
+              + db.queryInt("SELECT count(*) FROM tag WHERE name = 'Gone'") == 0,
+          "they aren't recreated");
+    check(db.queryInt("SELECT count(*) FROM memorized_line l JOIN memorized_payee p ON p.id = l.memorized_id "
+                      "WHERE p.payee = 'Old Store' AND l.category_id IS NULL") == 1,
+          "the payee is kept with that part empty");
+    check(db.queryInt("SELECT count(*) FROM price p JOIN security s ON s.id = p.security_id "
+                      "WHERE s.name = 'Index Fund Twin'") == 1,
+          "a security whose symbol is shared still gets its prices");
+    check(db.queryInt("SELECT count(*) FROM split_tag") == 2, "tags on lines");
+    check(db.queryInt("SELECT count(*) FROM txn WHERE void = 0 AND cleared = 2") == 4, "cleared status");
+    check(db.queryInt("SELECT ratio_new * 10 / ratio_old FROM invest WHERE action = 'StkSplit'") == 20,
+          "stock split ratio 2 for 1");
+    check(db.queryInt("SELECT count(*) FROM split WHERE txn_id = (SELECT txn_id FROM invest i JOIN txn t "
+                      "ON t.id = i.txn_id WHERE action = 'XIn')") == 2,
+          "the combined 401(k) line became two");
+    check(db.queryInt("SELECT count(*) FROM change_log") == 0, "no edit history for the import");
+    check(db.queryInt("SELECT logging FROM session_state") == 1, "edit history back on afterwards");
+
+    const core::Date asOf = 2026y / December / 16;
+    check(core::accountBalance(db, 1, asOf) == 237500, "checking balance");
+    check(core::accountBalance(db, 3, asOf) == 113850, "brokerage balance: cash plus market value");
+
+    // The validator's three checks pass...
+    check(validate::everyRecord(db, file).passed, "every record accounted for");
+    check(validate::rulesHold(ledger).passed, "rules hold");
+    const auto balances = validate::balancesMatch(db, validate::readBalanceReport(kReport));
+    check(balances.passed, "balances match the report");
+    for (const std::string& detail : balances.details)
+        std::cerr << "  " << detail << '\n';
+
+    // ...and fail when something is off.
+    std::string wrong = kReport;
+    wrong.replace(wrong.find("349.50"), 6, "351.00");
+    const auto off = validate::balancesMatch(db, validate::readBalanceReport(wrong));
+    check(!off.passed && off.details.size() == 1 && off.details[0].starts_with("Card:"), "a wrong balance is caught");
+    // The Portfolio Value report: shares and cash per account.
+    const auto portfolio = validate::readPortfolioReport(kPortfolio);
+    check(portfolio.asOf == 2026y / December / 16 && portfolio.accounts.size() == 2
+              && portfolio.accounts[0].holdings.size() == 1 && portfolio.accounts[0].holdings[0].shares == 81000000
+              && portfolio.accounts[0].cashCents == 28800,
+          "Portfolio Value report read");
+    const auto holdings = validate::holdingsMatch(db, portfolio);
+    check(holdings.passed, "shares and cash match the Portfolio Value report");
+    for (const std::string& detail : holdings.details)
+        std::cerr << "  " << detail << '\n';
+    std::string fewer = kPortfolio;
+    fewer.replace(fewer.find("81.0000"), 7, "80.0000");
+    check(!validate::holdingsMatch(db, validate::readPortfolioReport(fewer)).passed, "a wrong share count is caught");
+
+    db.exec("DELETE FROM price WHERE security_id = 1");
+    check(!validate::everyRecord(db, file).passed, "a missing price is caught");
+
+    // Importing again into a database with accounts is refused.
+    bool refused = false;
+    try {
+        core::importQif(ledger, file, "test.qif", "x");
+    } catch (const std::runtime_error&) {
+        refused = true;
+    }
+    check(refused, "a second import into the same database is refused");
+
+    // Renaming and deleting, after the checks that need the import untouched.
+    const auto groceries = db.queryInt("SELECT id FROM category WHERE name = 'Groceries'");
+    ledger.write([&](core::Database& d) { d.prepare("UPDATE category SET name = 'Food' WHERE id = ?1").bind(1, groceries).run(); });
+    check(db.queryInt("SELECT count(*) FROM memorized_line l JOIN category c ON c.id = l.category_id WHERE c.name = 'Food'") == 1,
+          "renaming a category carries to the memorized payee that uses it");
+    try {
+        ledger.write([&](core::Database& d) {
+            d.exec("DELETE FROM split_tag WHERE tag_id = (SELECT id FROM tag WHERE name = 'Vacation');"
+                   "DELETE FROM tag WHERE name = 'Vacation'");
+        });
+        check(false, "deleting a tag a memorized payee uses is refused");
+    } catch (const core::DatabaseError&) {
+    }
+}
+
+} // namespace
+
+int main()
+{
+    try {
+        testSha256();
+        testCsv();
+        testImport();
+    } catch (const std::exception& error) {
+        std::cerr << "FAILED with exception: " << error.what() << '\n';
+        return 1;
+    }
+    if (failures == 0)
+        std::cout << "All import tests passed\n";
+    return failures == 0 ? 0 : 1;
+}

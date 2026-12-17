@@ -30,19 +30,19 @@ The reference case is a QIF export covering more than 30 years, with about 62,00
 
 ## Speed
 
-This much data is small for a modern database. Loaded into SQLite, the reference file takes 15 MB, and every everyday operation tested finished in under 30 milliseconds. A copy with ten times the transactions stayed under 160.
+This much data is small for a modern database. `tests/speed_test` measures each everyday operation on the real schema, through the core library, on a generated file the size of the reference file (122 accounts, about 60,000 transactions, a 7,800-row largest register, 131,000 prices), on the real export, and on a copy with ten times the transactions.
 
-| Operation | Reference file | 10× transactions | Budget on screen |
-| --- | --: | --: | --: |
-| Newest 200 rows of the largest register | 0.3 ms | 0.2 ms | 100 ms |
-| Entire largest register (about 7,600 rows) with running balance | 21 ms | 150 ms | 100 ms |
-| Balances for every account | 7 ms | 101 ms | 100 ms |
-| Search payees and memos across all years | 0.2 ms | 0.5 ms | 100 ms |
-| Save an edit and update the account balance | 0.6 ms | 11 ms | 50 ms |
-| Category totals by year, all history | 27 ms | 156 ms | 300 ms |
-| Import everything from scratch | 1.2 s | 4.4 s | 10 s |
+| Operation | Generated file | Real export | 10× transactions | Budget on screen |
+| --- | --: | --: | --: | --: |
+| Import everything from scratch | 4.4 s | 7 s | 38 s | 10 s |
+| Newest 200 rows of the largest register | 6 ms | 5 ms | 48 ms | 100 ms |
+| Entire largest register with running balance | 20 ms | 20 ms | 239 ms | 100 ms |
+| Balances for every account, at market value | 86 ms | 54 ms | 691 ms | 100 ms |
+| Search payees and memos across all years | 7 ms | 3 ms | 73 ms | 100 ms |
+| Save an edit and update the account balance | 6 ms | 5 ms | 50 ms | 50 ms |
+| Category totals by year, all history | 126 ms | 90 ms | 1.9 s | 300 ms |
 
-The measured columns are median database times from Python on a two-core cloud machine. They leave out screen drawing, and the import time leaves out about a third of a second of file reading. The budget column is the target on ordinary desktop hardware, drawing included.
+These are median database times in a release build on Linux, leaving out screen drawing, measured on 2026-12-16 while another job used 14 of the machine's 16 threads, so they overstate an idle machine. The import of the real export includes reading the QIF file. The 10× column is over twice the budget on four operations and is to be measured again on an idle machine. If it is still over, the options are storing each line's account and date with it (kept in step by triggers), or totals kept per account and month.
 
 ### Design rules that keep it fast
 
@@ -51,7 +51,7 @@ The measured columns are median database times from Python on a two-core cloud m
 3. **Compute balances; don't store them.** At these speeds cached totals aren't needed, and they are a common source of wrong balances.
 4. **Index for the real screens:** account and date, category and date, plus full-text search.
 5. **Store money as whole cents.** Shares and prices are stored as scaled whole numbers. This is both exact and fast.
-6. **Test speed on every change.** The build fails if an operation exceeds its budget on a generated dataset the size of the reference file, or twice its budget on a 10× copy.
+6. **Test speed on every change.** The release build's tests fail if an operation exceeds its budget on a generated dataset the size of the reference file, or twice its budget on a 10× copy (`tests/speed_test`).
 
 ## Architecture
 
@@ -139,7 +139,7 @@ flowchart TD
 ### Check 3: Old data
 
 - [x] Parse a full QIF export and test splits, transfers and share history
-- [ ] Compare account balances and share counts with Quicken's own reports for the same date
+- [x] Compare account balances and share counts with Quicken's own reports for the same date. **Completed** with `hasten-tool validate`: every active account matched to the cent except one whose fund has no ticker, so the QIF carries no current price; with the report's own price it matches too. All share counts matched the Portfolio Value report
 
 **Pass:** all active accounts match to the cent, all share counts match, and every difference in a closed account is explained.
 
@@ -154,6 +154,8 @@ flowchart TD
 **Pass:** it meets the speed budgets, stays sharp at every scaling level, works entirely from the keyboard, and looks good on both Linux and Windows.
 
 ### Phase 1: Database design and review
+
+**Status: design approved on 2026-12-17** ([DATABASE.md](DATABASE.md)). One step remains: measuring the 10× copy on an idle machine.
 
 Settle the database before any permanent code depends on it, because it is the hardest part to change later. This phase can start during the feed trial. The register prototype uses a throwaway version of the database, and what it teaches feeds into the review.
 
@@ -170,13 +172,13 @@ Settle the database before any permanent code depends on it, because it is the h
 
 **Review steps**
 
-- [ ] Write the design as a short document with a table diagram, the rules each table enforces, and the reason for each decision
-- [ ] Walk through hard cases on paper: a 19-line split, a transfer inside a split, a credit card payment, a reinvested dividend, a stock split, an unmatched 1990s transfer, and a duplicate download
-- [ ] Load the full Quicken export into the draft database on a private machine and check the totals
-- [ ] Rerun the speed tests on the draft, including the 10× copy
-- [ ] Try to break it: save unbalanced splits, orphaned transfers and half-finished edits, and confirm that the database refuses them
-- [ ] Get an independent review from someone, or a second AI model, that didn't write the design
-- [ ] Fix the findings and record the approval
+- [x] Write the design as a short document with a table diagram, the rules each table enforces, and the reason for each decision. **Completed** in [DATABASE.md](DATABASE.md)
+- [x] Walk through hard cases on paper: a 19-line split, a transfer inside a split, a credit card payment, a reinvested dividend, a stock split, an unmatched 1990s transfer, and a duplicate download. **Completed** in DATABASE.md, "Hard cases", and in the tests
+- [x] Load the full Quicken export into the draft database on a private machine and check the totals. **Completed** with the importer and validator
+- [ ] Rerun the speed tests on the draft, including the 10× copy. *`tests/speed_test` measures every budget on the real schema and runs in release builds. The reference-sized file and the real export pass every budget. The 10× copy is over on four operations, measured while another job used most of the machine; to be rerun on an idle machine*
+- [x] Try to break it: save unbalanced splits, orphaned transfers and half-finished edits, and confirm that the database refuses them. **Completed** in `tests/ledger_test.cpp`
+- [x] Get an independent review from someone, or a second AI model, that didn't write the design. **Completed:** [DESIGN_REVIEW.md](DESIGN_REVIEW.md)
+- [x] Fix the findings and record the approval. **Completed:** all eight findings fixed and tested (responses in [DESIGN_REVIEW.md](DESIGN_REVIEW.md)); the design was approved on 2026-12-17
 
 **Done when** every decision is written down, every hard case has a correct result, the bad data is refused, the speed budgets are met, and the design is approved. After that, changes are made only through numbered, tested upgrades.
 
@@ -192,6 +194,16 @@ Build entry, editing, splits, transfers, search, payee autofill and undo, all us
 
 Add the background sync, matching to your entries, OFX/QFX/CSV import, and statement reconciliation. Import only posted transactions, since SimpleFIN doesn't promise that a pending item keeps its ID. **Done when** one full statement cycle reconciles for every bank and card account.
 
+**Matching downloads to your entries** can't rely on the amount and a fixed date window. In a test against 20 months of a real checking account's bank history, more than half of the bank's rows shared their amount with another row, because recurring bills repeat. Matching on the amount and nearest date paired many bills with the wrong month. Each payee also has its own delay: direct debits post the same day, mailed bill payments clear 6 to 24 days after the date entered, and some payers take longer still. The matcher works like this:
+
+1. **Learn payee names.** Pairs with only one possible match teach which bank description goes with which payee. Keep that link and use it from then on.
+2. **Learn each payee's delay.** Record the usual gap between your date and the bank's date for each payee, and its direction. The match window for a payee follows its history, not a fixed limit. A payee with no history gets a wide window and low confidence.
+3. **Assign as a whole.** Among entries with the same amount, choose the set of pairs with the lowest total cost, rather than taking the nearest match one row at a time. The cost combines the date gap measured against the payee's usual delay, whether the payee names agree, and whether the gap runs in the expected direction.
+4. **Check against the balance.** After matching, the account's running balance must equal the bank's on each day the bank reports one, apart from items still in transit. Any difference left over shows up as an unmatched item, never as an adjustment.
+5. **Ask when unsure.** A match below the confidence threshold goes on a review list with its candidates, and is never accepted silently.
+
+In that test, these rules raised payee agreement to 590 of 596 matches. The only rows left over were genuine errors.
+
 ### Phase 5: Reports
 
 Build spending by category, payee and tag, income and expense, net worth over time, and a tax-category report. **Done when** two full years of totals match Quicken's.
@@ -199,6 +211,17 @@ Build spending by category, payee and tag, income and expense, net worth over ti
 ### Phase 6: Investments
 
 Add holdings, lots, gains, dividends and prices. Start with taxable accounts, because cost basis for tax purposes matters there and not inside retirement accounts. **Done when** shares match every broker statement and taxable gains match a full year's Form 1099-B.
+
+**Prices** come from three places, in this order:
+
+1. **History from Quicken.** Quicken's QIF export includes price history only for securities that have a ticker symbol, so 43 securities in the reference export came across with none. Before the final export, give each of them a placeholder symbol starting with `_` and turn off online quotes for them; the importer drops those placeholders.
+2. **Daily closing prices online,** for securities currently held, as a background update after the market closes. Real-time quotes aren't needed. The price source is a swappable module:
+   - **Tiingo** is the default: a documented end-of-day API covering stocks, ETFs and mutual funds, used with each user's own free key, kept in the system credential store. Its free plan allows 50 requests an hour and 1,000 a day.
+   - **Yahoo Finance** is an option each user turns on at their own risk. Its chart endpoint returns a security's full daily history with dividends and splits, without a key, but it is unofficial, against Yahoo's terms, and can break without notice. Its current-quote endpoint already refuses programs.
+   - Fidelity has no API for individual investors.
+3. **Bank sync,** for funds with no public ticker, such as many 401(k) plan funds, if the feed passes holdings through. Otherwise the user enters the price from a statement.
+
+An online service learns which tickers are held, but never share counts or account details.
 
 ### Phase 7: Parallel run and cutover
 
@@ -224,6 +247,9 @@ Keep both systems current through three month-ends. **Done when** all three matc
 ## Sources
 
 - [SimpleFIN Bridge](https://beta-bridge.simplefin.org/): price and limits
+- [Tiingo end-of-day API](https://api.tiingo.com/documentation) and [its free plan limits](https://api.tiingo.com/products/fundamental-data-api)
+- [Quicken Community: prices for securities with no ticker](https://community.quicken.com/discussion/comment/20404103)
+- [Fidelity: real-time quotes](https://fidelity.com/customer-service/how-to-get-real-time-quotes)
 - [SimpleFIN developer notes](https://beta-bridge.simplefin.org/info/developers): request limits and access URL
 - [SimpleFIN protocol](https://www.simplefin.org/protocol.html): transaction IDs and pending items
 - [Avalonia 12.1 release notes](https://avaloniaui.net/blog/release-12-1): Wayland status
