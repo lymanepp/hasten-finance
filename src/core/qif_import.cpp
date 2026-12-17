@@ -308,7 +308,7 @@ void Importer::securitiesAndPrices()
     }
 
     Statement insertPrice = db_.prepare(
-        "INSERT INTO price (security_id, date, price) VALUES (?1, ?2, ?3) "
+        "INSERT INTO price (security_id, date, price, source) VALUES (?1, ?2, ?3, 'import') "
         "ON CONFLICT (security_id, date) DO UPDATE SET price = excluded.price");
     std::set<std::pair<int64_t, int>> seen;
     for (const qif::Price& price : file_.prices) {

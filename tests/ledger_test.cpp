@@ -255,7 +255,7 @@ int main()
                     return "INSERT INTO txn (id, account_id, date) VALUES (" + std::to_string(100 + fixture) + ", 1, '" + date
                            + "'); INSERT INTO split (txn_id, seq, amount) VALUES (" + std::to_string(100 + fixture) + ", 1, -1);";
                 if (table == "price")
-                    return "INSERT INTO price (security_id, date, price) VALUES (1, '" + date + "', 1000000);";
+                    return "INSERT INTO price (security_id, date, price, source) VALUES (1, '" + date + "', 1000000, 'manual');";
                 if (table == "reconciliation")
                     return "INSERT INTO reconciliation (account_id, statement_date, ending_balance) VALUES (1, '" + date + "', 0);";
                 return "INSERT INTO feed_item (account_id, provider, provider_txn_id, posted, amount, raw) VALUES (1, 'test', '"
@@ -335,6 +335,26 @@ int main()
         }
         check(db.queryInt("SELECT logging FROM session_state") == 1, "history is still on after a failed write that skipped it");
         check(db.queryInt("SELECT indexing FROM session_state") == 1, "search indexing is still on after a failed bulk write");
+
+        // Prices you enter are in the history; imported and downloaded ones aren't.
+        const auto priceGroup = db.queryInt("SELECT group_id FROM session_state") + 1;
+        ledger.write([](Database& d) {
+            d.exec("INSERT INTO price (security_id, date, price, source) VALUES (1, '2025-06-02', 41000000, 'manual'),"
+                   "(1, '2025-06-03', 41500000, 'download'), (1, '2025-06-04', 42000000, 'import');"
+                   "UPDATE price SET price = 41100000 WHERE date = '2025-06-02';"
+                   "UPDATE price SET price = 41600000 WHERE date = '2025-06-03';");
+        });
+        check(db.queryInt("SELECT count(*) FROM change_log WHERE group_id = " + std::to_string(priceGroup)
+                          + " AND table_name = 'price'") == 2
+                  && db.queryInt("SELECT count(*) FROM change_log WHERE group_id = " + std::to_string(priceGroup)
+                                 + " AND table_name = 'price' AND json_extract(coalesce(after, before), '$.source') <> 'manual'") == 0,
+              "a price entered by hand and its correction are recorded; downloaded and imported ones aren't");
+        ledger.write([](Database& d) {
+            d.exec("UPDATE price SET price = 41700000, source = 'manual' WHERE date = '2025-06-03'");
+        });
+        check(db.queryInt("SELECT count(*) FROM change_log WHERE group_id = " + std::to_string(priceGroup + 1)
+                          + " AND table_name = 'price'") == 1,
+              "correcting a downloaded price by hand is recorded");
 
         // Tag assignments are in the history, so undo can restore them.
         db.exec("INSERT INTO tag (id, name) VALUES (1, 'Vacation'), (2, 'Gift')");

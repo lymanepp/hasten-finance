@@ -1,6 +1,6 @@
 # Database design
 
-**Status: principles and the enforcement, reconciliation and precision choices approved on 2026-12-16; decisions 2, 3, 4, 6, 7 and 8 and permanent import records approved on 2026-12-17.** The rest is a draft until phase 1's review steps in the [plan](PLAN.md) are done. Nothing permanent is built on it until it is approved. After approval, it changes only through numbered, tested upgrades.
+**Status: approved on 2026-12-17** (the principles and the enforcement, reconciliation and precision choices on 2026-12-16). From here the schema changes only through numbered, tested migrations; migration 1 is frozen.
 
 ## Principles
 
@@ -39,13 +39,13 @@ erDiagram
 | `split_tag` | Split line, tag | Each pair once |
 | `invest` | For investment transactions: action, security, quantity, price, commission, split ratio | Action from the list; quantity and security present when the action needs them (see below); a ratio only on a stock split. The list of actions can't be changed except by a migration, because every transaction's rules depend on it |
 | `security` | Name, symbol, kind, goal, cash-equivalent flag | Symbol unique when present |
-| `price` | Security, date, price | One price per security per day |
+| `price` | Security, date, price, source (entered by hand, imported or downloaded) | One price per security per day. Only prices entered by hand are in the edit history |
 | `reconciliation` | Account, statement date, statement ending balance | Checking that the ending balance still adds up is decided in phase 4, with the rule for transactions dated after the statement |
 | `memorized_payee`, `memorized_line`, `memorized_line_tag` | For autofill: a payee and its memo; its usual lines, each with a category *or* transfer account and a memo; each line's tags. No amounts, since a payee's amount differs from one time to the next | Payee unique. Lines link to categories, accounts and tags by id, like a transaction's, so a rename carries through and deleting one in use is refused |
 | `import_file`, `source_line` | Each import: file name, SHA-256 and time; each record's original text and line number. Permanent (see below) | Same file can't be imported twice by accident |
 | `review` | The importer's exception list: kind, transaction, line and the line's state when listed, detail, resolved flag | An open item excuses the matching violation. For a rule about one line (a transfer), it names the line and excuses it only while the line's account and amount are unchanged, so a new problem in the same transaction is still refused |
 | `feed_item`, `feed_match` | Phase 4: raw bank-feed data, untouched, and its link to your transaction | One row per bank transaction ID per account; each item matches at most one transaction |
-| `change_log` | Every insert, update and delete of what you enter (accounts, categories, tags, transactions, lines, tag assignments, investment details, securities, memorized payees with their lines and tags, reconciliations), as before-and-after JSON, grouped by user action | Written by triggers, so no edit is missed. Not logged: prices, bank-feed items, import records and the review list, which are machine-made and can be fetched or rebuilt |
+| `change_log` | Every insert, update and delete of what you enter (accounts, categories, tags, transactions, lines, tag assignments, investment details, securities, memorized payees with their lines and tags, reconciliations), as before-and-after JSON, grouped by user action | Written by triggers, so no edit is missed. Prices are logged only when entered or corrected by hand. Not logged: imported and downloaded prices, bank-feed items, import records and the review list, which are machine-made and can be fetched or rebuilt |
 | `txn_search` | Full-text index of payees and memos (SQLite FTS5) | Kept in step by triggers; rebuilt once after a bulk write |
 
 **Import records are permanent** (approved 2026-12-17, to revisit if the size ever matters). `import_file` and `source_line` stay after the import, so a question about any old transaction can be answered from its original text years later, even if the QIF file is gone. The bank-file imports of phase 4 (OFX, QFX, CSV) use the same two tables. The cost is at most the size of the imported files, about 13 MB for the reference export. A later "forget import sources" command can remove the text if that ever matters.
@@ -93,7 +93,7 @@ The schema lives in plain SQL files, not in C++:
 
 The build turns the SQL files into data inside the program (`cmake/embed_sql.cmake`), and checks that migrations are numbered from 0001 with none missing.
 
-**Until the design is approved,** migration 1 is changed in place: no file outside testing uses it, and test files are re-imported from QIF. After approval it never changes.
+Migration 1 was changed in place until the design was approved on 2026-12-17, while no file outside testing used it. It is now frozen.
 
 **To change the schema:** add the next numbered migration file, run `tools/dev/run build/debug/tests/schema_test src/core/sql/schema.sql --update`, and commit both. The diff of `schema.sql` shows exactly what changed.
 

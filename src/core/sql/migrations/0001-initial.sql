@@ -128,10 +128,14 @@ CREATE TABLE security (
 ) STRICT;
 CREATE UNIQUE INDEX security_symbol ON security (symbol COLLATE NOCASE) WHERE symbol <> '';
 
+-- Where a price came from. Only prices you enter are in the edit history:
+-- imported and downloaded ones can be fetched again, and a daily download
+-- would fill the history with entries nobody wants to undo.
 CREATE TABLE price (
     security_id INTEGER NOT NULL REFERENCES security (id) ON DELETE CASCADE,
     date TEXT NOT NULL CHECK (date(date) IS date),
     price INTEGER NOT NULL CHECK (price >= 0), -- millionths
+    source TEXT NOT NULL CHECK (source IN ('manual', 'import', 'download')),
     PRIMARY KEY (security_id, date)
 ) STRICT, WITHOUT ROWID;
 
@@ -714,6 +718,38 @@ BEGIN
     INSERT INTO change_log (group_id, table_name, row_id, action, before, after)
     SELECT group_id, 'memorized_line_tag', OLD.line_id, 'delete',
            json_object('line_id', OLD.line_id, 'tag_id', OLD.tag_id),
+           NULL
+    FROM session_state;
+END;
+
+-- Prices: only those you enter (source 'manual'). The key is the security
+-- and date; row_id is the security, and the JSON has the date.
+CREATE TRIGGER price_log_insert AFTER INSERT ON price
+WHEN (SELECT logging FROM session_state) = 1 AND NEW.source = 'manual'
+BEGIN
+    INSERT INTO change_log (group_id, table_name, row_id, action, before, after)
+    SELECT group_id, 'price', NEW.security_id, 'insert',
+           NULL,
+           json_object('security_id', NEW.security_id, 'date', NEW.date, 'price', NEW.price, 'source', NEW.source)
+    FROM session_state;
+END;
+
+CREATE TRIGGER price_log_update AFTER UPDATE ON price
+WHEN (SELECT logging FROM session_state) = 1 AND 'manual' IN (OLD.source, NEW.source)
+BEGIN
+    INSERT INTO change_log (group_id, table_name, row_id, action, before, after)
+    SELECT group_id, 'price', NEW.security_id, 'update',
+           json_object('security_id', OLD.security_id, 'date', OLD.date, 'price', OLD.price, 'source', OLD.source),
+           json_object('security_id', NEW.security_id, 'date', NEW.date, 'price', NEW.price, 'source', NEW.source)
+    FROM session_state;
+END;
+
+CREATE TRIGGER price_log_delete AFTER DELETE ON price
+WHEN (SELECT logging FROM session_state) = 1 AND OLD.source = 'manual'
+BEGIN
+    INSERT INTO change_log (group_id, table_name, row_id, action, before, after)
+    SELECT group_id, 'price', OLD.security_id, 'delete',
+           json_object('security_id', OLD.security_id, 'date', OLD.date, 'price', OLD.price, 'source', OLD.source),
            NULL
     FROM session_state;
 END;

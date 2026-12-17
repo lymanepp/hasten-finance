@@ -155,6 +155,8 @@ flowchart TD
 
 ### Phase 1: Database design and review
 
+**Status: design approved on 2026-12-17** ([DATABASE.md](DATABASE.md)). One step remains: measuring the 10× copy on an idle machine.
+
 Settle the database before any permanent code depends on it, because it is the hardest part to change later. This phase can start during the feed trial. The register prototype uses a throwaway version of the database, and what it teaches feeds into the review.
 
 **Decisions to make**
@@ -176,7 +178,7 @@ Settle the database before any permanent code depends on it, because it is the h
 - [ ] Rerun the speed tests on the draft, including the 10× copy. *`tests/speed_test` measures every budget on the real schema and runs in release builds. The reference-sized file and the real export pass every budget. The 10× copy is over on four operations, measured while another job used most of the machine; to be rerun on an idle machine*
 - [x] Try to break it: save unbalanced splits, orphaned transfers and half-finished edits, and confirm that the database refuses them. **Completed** in `tests/ledger_test.cpp`
 - [x] Get an independent review from someone, or a second AI model, that didn't write the design. **Completed:** [DESIGN_REVIEW.md](DESIGN_REVIEW.md)
-- [ ] Fix the findings and record the approval. *All eight findings are fixed and tested (see the responses in DESIGN_REVIEW.md). Approval remains*
+- [x] Fix the findings and record the approval. **Completed:** all eight findings fixed and tested (responses in [DESIGN_REVIEW.md](DESIGN_REVIEW.md)); the design was approved on 2026-12-17
 
 **Done when** every decision is written down, every hard case has a correct result, the bad data is refused, the speed budgets are met, and the design is approved. After that, changes are made only through numbered, tested upgrades.
 
