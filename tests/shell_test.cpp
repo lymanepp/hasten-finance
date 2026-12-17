@@ -405,6 +405,28 @@ private slots:
         QCOMPARE(table->model()->rowCount(), 6);
         QCOMPARE(table->model()->index(4, 2).data().toString(), QStringLiteral("--Split--"));
         QCOMPARE(table->model()->index(4, 4).data().toString(), QStringLiteral("-400.00"));
+        // Windows Standard keys by default: Ctrl+X is left for cutting, and
+        // Ctrl+Shift+X follows a transfer.
+        const auto profile = [&window](const QString& name) {
+            for (auto* action : window.findChildren<QAction*>())
+                if (action->text() == name)
+                    return action;
+            return static_cast<QAction*>(nullptr);
+        };
+        QVERIFY(profile(QStringLiteral("Windows Standard"))->isChecked());
+        {
+            auto* title = window.findChild<QLabel*>(QStringLiteral("registerTitle"));
+            table->setCurrentIndex(table->model()->index(5, 0));
+            QTest::keyClick(table, Qt::Key_X, Qt::ControlModifier);
+            QCOMPARE(title->text(), QStringLiteral("Checking"));
+            QTest::keyClick(table, Qt::Key_X, Qt::ControlModifier | Qt::ShiftModifier);
+            QCOMPARE(title->text(), QStringLiteral("Old savings (closed)"));
+            QTest::keyClick(table, Qt::Key_Left, Qt::AltModifier);
+            QCOMPARE(title->text(), QStringLiteral("Checking"));
+        }
+        // Quicken Standard adds Ctrl+X, and the choice is kept.
+        profile(QStringLiteral("Quicken Standard"))->trigger();
+        QCOMPARE(QSettings().value(QStringLiteral("windowsKeys")).toBool(), false);
         // Grouped with totals; the closed account is hidden until asked for.
         const auto headings = [accounts] {
             QStringList names;

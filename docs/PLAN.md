@@ -222,6 +222,14 @@ Deferred to this phase, found while testing Check 4:
 - [ ] **Register column widths.** At 200% scaling (Kubuntu, 1920×1080) the Payee column is cut short while Memo stays empty. Share the spare width between Payee and Memo, remember widths the user sets, and check every scaling level on Linux and Windows.
 - [ ] **Date format in preferences.** The register shows ISO dates (2026-01-02) while Go to Date uses the system's short format. Add a date-format preference (system short format or ISO) used everywhere dates are shown or typed. Until then the current formats stay.
 
+From the review of Quicken's preferences (the [shell design](SHELL.md#preferences-and-fixed-behavior) has the full list), fixed behavior with no setting:
+
+- [ ] Reconciled transactions shown grey.
+- [ ] Enter records the transaction, Tab moves between fields; typing 12 means 12.00.
+- [ ] Capital first letter on payees and categories as typed.
+- [ ] Payee autofill from previous entries and memorized payees, memorizing new payees automatically and suggesting only payees used in the last 12 months.
+- [ ] Warnings: a date more than a year back or a few months ahead, a reused check number, moving a transaction to another account, changing a reconciled transaction, and leaving an edited row unsaved.
+
 ### Phase 4: Feeds and reconciliation
 
 Automatic aggregation is a first-release requirement. Users can work offline without connecting an account. File imports remain a fallback. Avoid maintaining separate integrations for individual banks.
@@ -233,6 +241,12 @@ Use one aggregation provider for all institutions. Start with SimpleFIN behind t
 Add the background sync, matching to your entries, OFX/QFX/CSV import, and statement reconciliation. Keep credentials in the OS credential store and out of logs and raw inbox records. Disconnecting must stop sync and remove local credentials while preserving local history. Explain that provider-side deletion is separate. Under the [SimpleFIN privacy policy](https://beta-bridge.simplefin.org/info/privacy), MX retains banking data indefinitely while connected and removes associated data within two weeks of account or connection deletion.
 
 Linking feed accounts to your accounts, and the Downloaded panel for accepting, matching and ignoring downloads, are designed in the [database design](DATABASE.md#phase-4-linking-feed-accounts-and-handling-downloads) (decisions 9 and 10, approved). Candidate matches are narrowed to the same amount, or none entered, within the payee's or account's usual delay; everything else is hidden.
+
+From the review of Quicken's preferences, fixed behavior with no setting:
+
+- [ ] ALL-CAPS bank descriptions get a capital first letter only, before renaming rules apply.
+- [ ] Renaming a downloaded payee creates its rule at once; rules are listed and can be edited or removed (decision 6).
+- [ ] Transfer detection: opposite downloads in two of your accounts, a few days apart with no other candidate, are entered as one transfer; less certain pairs wait for you.
 
 Import only posted transactions, since SimpleFIN doesn't promise that a pending item keeps its ID. **Done when** one full statement cycle reconciles for every bank and card account.
 
@@ -308,6 +322,8 @@ Keep both systems current through three month-ends. **Done when** all three matc
 1. Is use on two computers at once needed? This plan assumes one user on one computer at a time. More would need a small sync service.
 2. Is investment performance (rate of return) needed, or only holdings, income and gains?
 3. Which Linux package format: AppImage or Flatpak? Either can bundle Qt 6.12.
+4. Show pending transactions? They could appear greyed out in the Downloaded panel, display-only and refreshed on each download, never entered or matched.
+5. When a payee's category changes, offer to recategorize that payee's past uncategorized transactions (as Quicken's "Offer to update past transactions" does)? Only if it's actually used.
 
 ## Sources
 
