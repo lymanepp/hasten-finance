@@ -617,7 +617,7 @@ void Importer::splitCombinedTransfers()
         if (group.lines.size() < 2)
             continue;
         const Transfer& first = transfers_[group.lines.front()];
-        const auto found = singles.find({first.other, first.account, first.day, -group.total});
+        const auto found = singles.find({first.other, first.account, first.day, minus(0, group.total)});
         if (found == singles.end() || found->second.size() != 1 || transfers_[found->second.front()].paired)
             continue;
         Transfer& combined = transfers_[found->second.front()];

@@ -7,6 +7,7 @@
 #include "core/sha256.h"
 
 #include <map>
+#include <numeric>
 #include <regex>
 #include <set>
 #include <stdexcept>
@@ -43,8 +44,11 @@ Date reportDate(const std::string& title, const char* report)
     std::smatch match;
     if (!std::regex_search(title, match, asOf))
         throw std::runtime_error(std::string("Not a ") + report + " report: no \"As of\" date in the first row");
-    return std::chrono::year{std::stoi(match[3])} / std::chrono::month{static_cast<unsigned>(std::stoi(match[1]))}
+    const Date date = std::chrono::year{std::stoi(match[3])} / std::chrono::month{static_cast<unsigned>(std::stoi(match[1]))}
            / std::chrono::day{static_cast<unsigned>(std::stoi(match[2]))};
+    if (!date.ok())
+        throw std::runtime_error(std::string(report) + " report has an invalid date");
+    return date;
 }
 
 std::string_view stripMark(std::string_view text)
@@ -127,16 +131,20 @@ BalanceReport readBalanceReport(std::string_view csv)
     report.asOf = reportDate(rows[0][0], "Account Balances");
     for (std::size_t i = 1; i < rows.size(); ++i) {
         const auto& row = rows[i];
-        if (row.size() < 3 || row[1].empty() || row[2].empty())
+        if (row.size() < 2 || row[1].empty())
             continue;
         if (row[1].starts_with("TOTAL") || row[1].starts_with("OVERALL TOTAL"))
             continue;
-        const auto amount = Money::parse(row[2]);
+        const auto value = row.size() < 3 ? std::string_view{} : std::string_view(row[2]);
+        if (value.empty() && (row[1].ends_with(" Accounts") || row[1] == "Assets" || row[1] == "Liabilities"))
+            continue;
+        const auto amount = Money::parse(value);
         if (!amount) {
             // The column heading starts with the report's date, then "Balance"
             // on a second line. Anything else unreadable would leave an account
             // out of the check, so it stops the check.
-            if (qif::parseDate(std::string_view(row[2]).substr(0, row[2].find('\n'))))
+            if (row[1] == "Account" && value.ends_with("\nBalance")
+                && qif::parseDate(value.substr(0, value.find_first_of("\r\n"))))
                 continue;
             throw std::runtime_error("Account Balances report: unreadable amount on row " + std::to_string(i + 1));
         }
@@ -202,6 +210,8 @@ PortfolioReport readPortfolioReport(std::string_view text)
             report.accounts.push_back({name, std::nullopt, {}});
         }
     }
+    if (report.accounts.empty())
+        throw std::runtime_error("No accounts found in the Portfolio Value report");
     return report;
 }
 
@@ -422,8 +432,13 @@ Check everyRecord(Database& db, const qif::File& file)
                 ok = ok && price.value_or(-1) == (expectedPrice >= 0 ? expectedPrice : -1)
                      && commission == txn.commissionCents.value_or(0);
                 // QIF writes a split's ratio times ten: 2 for 1 is 20.
-                if (txn.action == "StkSplit" && txn.quantity && *txn.quantity > 0)
-                    ok = ok && ratioNew && ratioOld && *ratioNew * 10'000'000 == *txn.quantity * *ratioOld;
+                if (txn.action == "StkSplit" && txn.quantity && *txn.quantity > 0) {
+                    // Compare reduced ratios without overflowing either cross product.
+                    const auto divisor = std::gcd(*txn.quantity, int64_t{10'000'000});
+                    const auto storedDivisor = std::gcd(ratioNew.value_or(0), ratioOld.value_or(0));
+                    ok = ok && ratioNew && ratioOld && *ratioNew / storedDivisor == *txn.quantity / divisor
+                         && *ratioOld / storedDivisor == 10'000'000 / divisor;
+                }
             }
         } else {
             ok = ok && total == txn.cents.value_or(0);
@@ -587,7 +602,7 @@ Check balancesMatch(Database& db, const BalanceReport& report)
                 }
             }
             check.details.push_back(name + ": Quicken " + money(expected) + ", here " + money(actual) + ", difference "
-                                    + money(actual - expected) + why);
+                                    + (Money::fromCents(actual) - Money::fromCents(expected)).toString() + why);
         }
     }
     int zero = 0, notZero = 0;

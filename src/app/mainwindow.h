@@ -9,6 +9,7 @@
 class QDockWidget;
 class QLabel;
 class QLineEdit;
+class QMenu;
 class QTableView;
 class QTreeWidget;
 class QTreeWidgetItem;
@@ -22,6 +23,9 @@ public:
     explicit MainWindow(QWidget* parent = nullptr);
     ~MainWindow() override;
     bool openLedger(const QString& path);
+    // At launch: reopens the most recent ledger, if it's still there.
+    void openLast();
+    static constexpr int kRecent = 9;
 
 private:
     struct AccountRow {
@@ -54,6 +58,17 @@ private:
     void updateActions();
     void showAbout();
     void closeEvent(QCloseEvent* event) override;
+
+    // Recently opened ledgers, newest first, kept in the settings.
+    static QString canonical(const QString& path);
+    static QStringList recentFiles();
+    static void addRecent(const QString& path);
+    void fillRecent();
+    void openRecent(const QString& path);
+    QMenu* file_;
+    QAction *recentStart_, *recentEnd_;
+    std::vector<QAction*> recent_;
+    QString path_; // The open ledger; empty for the sample accounts.
 
     std::unique_ptr<core::Database> db_;
     QDockWidget* dock_;

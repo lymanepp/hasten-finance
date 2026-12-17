@@ -21,6 +21,7 @@ add_library(core STATIC
     feed.cpp feed.h
     balances.cpp balances.h
     dates.cpp dates.h
+    import_file.cpp import_file.h
     ledger.cpp ledger.h
     qif.cpp qif.h
     qif_import.cpp qif_import.h
