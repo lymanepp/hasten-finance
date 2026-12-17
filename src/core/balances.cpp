@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "core/balances.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <functional>
@@ -192,11 +193,28 @@ std::map<std::int64_t, std::int64_t> accountBalances(Database& db, Date asOf)
         if (accounts.integer(1) != 0)
             investment.push_back(accounts.integer(0));
     }
-    Statement cash = db.prepare("SELECT t.account_id, sum(s.amount) FROM txn t JOIN split s ON s.txn_id = t.id "
-                                "WHERE t.date <= ?1 GROUP BY t.account_id");
-    cash.bind(1, isoDate(asOf));
-    while (cash.step())
-        result[cash.integer(0)] = cash.integer(1);
+    // Cash: each table read straight through once. Joining every line to its
+    // transaction meant a random lookup per line. The unary plus keeps SQLite
+    // from reading transactions through the date index, out of order.
+    std::vector<std::int64_t> accountOf; // By transaction ID; 0 if after asOf.
+    Statement txns = db.prepare("SELECT id, account_id FROM txn WHERE +date <= ?1");
+    txns.bind(1, isoDate(asOf));
+    while (txns.step()) {
+        const auto id = static_cast<std::size_t>(txns.integer(0));
+        if (id >= accountOf.size())
+            accountOf.resize(std::max(id + 1, accountOf.size() * 2));
+        accountOf[id] = txns.integer(1);
+    }
+    std::vector<std::int64_t> cash(result.empty() ? 0 : static_cast<std::size_t>(result.rbegin()->first) + 1);
+    for (Statement lines = db.prepare("SELECT txn_id, amount FROM split"); lines.step();) {
+        const auto txn = static_cast<std::size_t>(lines.integer(0));
+        if (txn < accountOf.size() && accountOf[txn] != 0) {
+            auto& total = cash[static_cast<std::size_t>(accountOf[txn])];
+            total = checkedAdd(total, lines.integer(1));
+        }
+    }
+    for (auto& [account, cents] : result)
+        cents = cash[static_cast<std::size_t>(account)];
     // Every investment account's holdings in one pass, in each account's date order.
     std::map<std::int64_t, std::map<std::int64_t, std::int64_t>> shares; // Account, security, shares.
     Statement rows = db.prepare(std::string(kHoldingRows)
