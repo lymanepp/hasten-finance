@@ -1,6 +1,6 @@
 # Database design
 
-**Status: principles and the enforcement, reconciliation and precision choices approved on 2026-12-16.** The rest is a draft until phase 1's review steps in the [plan](PLAN.md) are done. Nothing permanent is built on it until it is approved. After approval, it changes only through numbered, tested upgrades.
+**Status: principles and the enforcement, reconciliation and precision choices approved on 2026-12-16; decisions 3, 6, 7 and 8 approved on 2026-12-17.** The rest is a draft until phase 1's review steps in the [plan](PLAN.md) are done. Nothing permanent is built on it until it is approved. After approval, it changes only through numbered, tested upgrades.
 
 ## Principles
 
@@ -102,13 +102,13 @@ The build turns the SQL files into data inside the program (`cmake/embed_sql.cma
 | # | Decision | Proposal |
 | --- | --- | --- |
 | 1 | Bookkeeping model | **Decided:** like Quicken, single entry with linked transfers |
-| 2 | Where totals live | Computed from split lines, never stored. Nothing can disagree |
-| 3 | Transfers inside splits | A split line can be a transfer. Its partner is a one-line transaction in the other account (a paycheck sending money to a 401(k) creates one), as in Quicken |
+| 2 | Where totals live | Computed from split lines, never stored. Nothing can disagree. On the reference file, every account's balance takes about 50 ms and the largest register with running balances about 20 ms (see the plan's speed table). If ten times the data needs it, a summary per account and month kept by triggers, which the daily check compares with a fresh calculation |
+| 3 | Transfers inside splits | **Approved:** a split line can be a transfer, and every transfer line has its own partner line on the other side, paired one to one. Unlike Quicken, lines are never combined: a paycheck sending an employee contribution and an employer match to a 401(k) gives the 401(k) one transaction with two lines. The importer splits Quicken's combined lines to match |
 | 4 | Investments | Ordinary transactions plus an `invest` row (above). Lots derived. **Approved:** shares and prices in millionths |
 | 5 | Editing reconciled transactions | **Approved:** allowed after a warning. The edit is logged, and the reconciliation check shows which statement no longer adds up |
-| 6 | Bank-feed matching | Raw items kept untouched in `feed_item`, unique by bank ID. A match links an item to a transaction and never changes what you typed |
-| 7 | History and undo | Triggers write every change to what you enter to `change_log`, grouped by user action; undo replays a group backwards, newest change first, so a line is restored before its tag assignments. A tag assignment's log row names the line in `row_id` and both keys in its JSON. Kept forever (it stays small) |
-| 8 | Upgrades | `PRAGMA user_version` holds the schema number. Numbered upgrade scripts run in order, after an automatic backup with `VACUUM INTO` |
+| 6 | Bank-feed matching | **Approved:** raw items kept untouched in `feed_item`, unique by bank ID. A match links an item to a transaction and never changes what you typed. Renaming rules (phase 4) turn a bank description into the payee shown in the register, and can set the category; the raw description stays in `feed_item`. Payee names learned while matching, as in the plan's matching rules, become suggested rules |
+| 7 | History and undo | **Approved:** triggers write every change to what you enter to `change_log`, grouped by user action; undo replays a group backwards, newest change first, so a line is restored before its tag assignments. A tag assignment's log row names the line in `row_id` and both keys in its JSON. Kept forever, so undo and redo go back without limit, in order, and survive closing the app. Undoing one old change while keeping later ones is left for later: it is safe only when nothing later touched the same rows |
+| 8 | Upgrades | **Approved:** `PRAGMA user_version` holds the schema number. Numbered upgrade scripts run in order, after an automatic backup with `VACUUM INTO` |
 
 ## Importing QIF
 
