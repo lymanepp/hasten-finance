@@ -2,12 +2,16 @@
 #include "mainwindow.h"
 #include "core/ledger.h"
 #include <QAction>
+#include <QApplication>
 #include <QDockWidget>
+#include <QInputDialog>
 #include <QLabel>
+#include <QLineEdit>
 #include <QSettings>
 #include <QTableView>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTimer>
 #include <QTreeWidget>
 
 class ShellTest : public QObject {
@@ -50,7 +54,7 @@ private slots:
         showClosed->setChecked(false);
         QCOMPARE(accounts->currentItem()->text(0), QStringLiteral("Checking"));
         // A transfer to a closed account opens it, though the list doesn't show it.
-        auto* title = window.findChild<QLabel*>();
+        auto* title = window.findChild<QLabel*>(QStringLiteral("registerTitle"));
         table->setCurrentIndex(table->model()->index(6, 0));
         QTest::keyClick(table, Qt::Key_X, Qt::ControlModifier);
         QCOMPARE(title->text(), QStringLiteral("Old savings (closed)"));
@@ -63,6 +67,57 @@ private slots:
         QCOMPARE(title->text(), QStringLiteral("Old savings (closed)"));
         QTest::keyClick(table, Qt::Key_Left, Qt::AltModifier);
         QCOMPARE(accounts->currentItem()->text(0), QStringLiteral("Checking"));
+
+        // Find: as you type, then next and previous with wrapping; amounts ignore commas.
+        auto* findText = window.findChild<QLineEdit*>();
+        auto* findStatus = window.findChild<QLabel*>(QStringLiteral("findStatus"));
+        QVERIFY(findText && findStatus);
+        table->setCurrentIndex(table->model()->index(0, 0));
+        QTest::keyClick(table, Qt::Key_F, Qt::ControlModifier);
+        QVERIFY(findText->isVisible() && findText->hasFocus());
+        QTest::keyClicks(findText, QStringLiteral("ALLOCATION"));
+        QCOMPARE(table->currentIndex().row(), 4);
+        QCOMPARE(findStatus->text(), QStringLiteral("1 of 2"));
+        QTest::keyClick(findText, Qt::Key_Return);
+        QCOMPARE(table->currentIndex().row(), 5);
+        QTest::keyClick(findText, Qt::Key_Return);
+        QCOMPARE(table->currentIndex().row(), 4);
+        QTest::keyClick(findText, Qt::Key_Return, Qt::ShiftModifier);
+        QCOMPARE(table->currentIndex().row(), 5);
+        QTest::keyClick(findText, Qt::Key_F3);
+        QCOMPARE(table->currentIndex().row(), 4);
+        findText->clear();
+        QTest::keyClicks(findText, QStringLiteral("3,200"));
+        QCOMPARE(table->currentIndex().row(), 0);
+        findText->clear();
+        QTest::keyClicks(findText, QStringLiteral("no such thing"));
+        QCOMPARE(findStatus->text(), QStringLiteral("No matches"));
+        QTest::keyClick(findText, Qt::Key_Escape);
+        QVERIFY(!findText->isVisible() && table->hasFocus());
+
+        // Go to Date: the first line on or after the date, and Back returns.
+        const auto goToDate = [&](const QString& text) {
+            // The offscreen platform doesn't reactivate a window when a dialog closes.
+            window.activateWindow();
+            QVERIFY(QTest::qWaitForWindowActive(&window));
+            QTimer::singleShot(0, [text] {
+                auto* dialog = qobject_cast<QInputDialog*>(QApplication::activeModalWidget());
+                QVERIFY(dialog);
+                dialog->setTextValue(text);
+                dialog->accept();
+            });
+            QTest::keyClick(table, Qt::Key_G, Qt::ControlModifier);
+        };
+        table->setCurrentIndex(table->model()->index(1, 0));
+        goToDate(QStringLiteral("2026-01-07"));
+        QCOMPARE(table->currentIndex().row(), 3);
+        goToDate(QStringLiteral("t"));
+        QCOMPARE(table->currentIndex().row(), 6);
+        window.activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(&window));
+        QTest::keyClick(table, Qt::Key_Left, Qt::AltModifier);
+        QTest::keyClick(table, Qt::Key_Left, Qt::AltModifier);
+        QCOMPARE(table->currentIndex().row(), 1);
         for (int row : {4, 5}) {
             table->setCurrentIndex(table->model()->index(row, 0));
             QTest::keyClick(table, Qt::Key_X, Qt::ControlModifier);

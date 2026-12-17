@@ -21,6 +21,11 @@ public:
     QVariant headerData(int section, Qt::Orientation orientation, int role) const override;
     const Line& line(int row) const { return lines_.at(static_cast<size_t>(row)); }
     int find(qint64 id) const;
+    // The first line dated on or after `isoDate`, or the last line if none is.
+    int firstOnOrAfter(const QString& isoDate) const;
+    // Whether the line's date, payee, category, memo or amount contains the
+    // text, ignoring case and thousands separators.
+    bool matches(int row, const QString& text) const;
 private:
     std::vector<Line> lines_;
 };

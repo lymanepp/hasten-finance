@@ -3,26 +3,34 @@
 #include "product.h"
 #include "registermodel.h"
 #include "core/balances.h"
+#include "core/dates.h"
 #include "core/ledger.h"
 #include "core/money.h"
 
 #include <algorithm>
 
 #include <QActionGroup>
+#include <QApplication>
 #include <QDate>
 #include <QDockWidget>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QHBoxLayout>
 #include <QHeaderView>
+#include <QInputDialog>
 #include <QLabel>
+#include <QLineEdit>
+#include <QLocale>
 #include <QMenuBar>
 #include <QMessageBox>
-#include <QSettings>
+#include <QRegularExpression>
 #include <QScrollBar>
+#include <QSettings>
 #include <QShortcut>
 #include <QStatusBar>
 #include <QTableView>
 #include <QToolBar>
+#include <QToolButton>
 #include <QTreeWidget>
 #include <QVBoxLayout>
 
@@ -108,6 +116,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
     auto* page = new QWidget(this);
     auto* layout = new QVBoxLayout(page);
     title_ = new QLabel(page);
+    title_->setObjectName(QStringLiteral("registerTitle"));
     title_->setTextFormat(Qt::PlainText);
     auto font = title_->font();
     font.setBold(true);
@@ -126,9 +135,57 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
     table_->setColumnWidth(2, 170);
     table_->setColumnWidth(5, 130);
     layout->addWidget(table_);
+
+    // The find bar, under the register: searches the open account as you type.
+    findBar_ = new QWidget(page);
+    auto* findLayout = new QHBoxLayout(findBar_);
+    findLayout->setContentsMargins(0, 0, 0, 0);
+    findLayout->addWidget(new QLabel(tr("Find:"), findBar_));
+    findText_ = new QLineEdit(findBar_);
+    findText_->setPlaceholderText(tr("Date, payee, category, memo or amount"));
+    findText_->setClearButtonEnabled(true);
+    findLayout->addWidget(findText_, 1);
+    auto* previous = new QToolButton(findBar_);
+    auto* next = new QToolButton(findBar_);
+    previous->setText(tr("Previous"));
+    next->setText(tr("Next"));
+    findLayout->addWidget(previous);
+    findLayout->addWidget(next);
+    findStatus_ = new QLabel(findBar_);
+    findStatus_->setObjectName(QStringLiteral("findStatus"));
+    findStatus_->setMinimumWidth(120);
+    findLayout->addWidget(findStatus_);
+    findBar_->hide();
+    layout->addWidget(findBar_);
     setCentralWidget(page);
+    connect(findText_, &QLineEdit::textEdited, this, [this] { find(1, true); });
+    connect(findText_, &QLineEdit::returnPressed, this, [this] {
+        find(QApplication::keyboardModifiers() & Qt::ShiftModifier ? -1 : 1, false);
+    });
+    connect(previous, &QToolButton::clicked, this, [this] { find(-1, false); });
+    connect(next, &QToolButton::clicked, this, [this] { find(1, false); });
+    auto* closeFind = new QShortcut(QKeySequence(Qt::Key_Escape), findBar_);
+    closeFind->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(closeFind, &QShortcut::activated, this, [this] {
+        findBar_->hide();
+        table_->setFocus();
+    });
+    auto* shiftEnter = new QShortcut(QKeySequence(Qt::SHIFT | Qt::Key_Return), findText_);
+    shiftEnter->setContext(Qt::WidgetShortcut);
+    connect(shiftEnter, &QShortcut::activated, this, [this] { find(-1, false); });
+
+    auto* edit = menuBar()->addMenu(tr("&Edit"));
+    edit->addAction(tr("&Find…"), this, [this] {
+        findBar_->show();
+        findText_->setFocus();
+        findText_->selectAll();
+    })->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_F));
+    edit->addAction(tr("Find &Next"), this, [this] { find(1, false); })->setShortcut(QKeySequence(Qt::Key_F3));
+    edit->addAction(tr("Find &Previous"), this, [this] { find(-1, false); })
+        ->setShortcut(QKeySequence(Qt::SHIFT | Qt::Key_F3));
 
     auto* go = menuBar()->addMenu(tr("&Go"));
+    go->addAction(tr("Go to &Date…"), this, &MainWindow::goToDate)->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_G));
     auto* bar = addToolBar(tr("Navigation"));
     bar->setObjectName(QStringLiteral("navigation"));
     bar->setMovable(false);
@@ -284,6 +341,80 @@ void MainWindow::fillAccounts()
     accounts_->expandAll();
     if (items_.contains(active_))
         accounts_->setCurrentItem(items_.at(active_));
+}
+
+// Selects the next (direction 1) or previous (-1) line that matches the find
+// text, wrapping around; `fromCurrent` also accepts the selected line, so
+// typing more keeps the current match if it still fits.
+void MainWindow::find(int direction, bool fromCurrent)
+{
+    const QString text = findText_->text().trimmed();
+    if (findBar_->isHidden() || text.isEmpty()) {
+        findStatus_->clear();
+        return;
+    }
+    const int rows = model_->rowCount();
+    int total = 0;
+    for (int row = 0; row < rows; ++row)
+        total += model_->matches(row, text) ? 1 : 0;
+    if (total == 0) {
+        findStatus_->setText(tr("No matches"));
+        return;
+    }
+    const int start = std::max(table_->currentIndex().row(), 0);
+    for (int step = fromCurrent ? 0 : 1; step <= rows; ++step) {
+        const int row = ((start + direction * step) % rows + rows) % rows;
+        if (model_->matches(row, text)) {
+            table_->setCurrentIndex(model_->index(row, 0));
+            table_->scrollTo(table_->currentIndex(), QAbstractItemView::PositionAtCenter);
+            int number = 0;
+            for (int before = 0; before <= row; ++before)
+                number += model_->matches(before, text) ? 1 : 0;
+            findStatus_->setText(tr("%1 of %2").arg(number).arg(total));
+            return;
+        }
+    }
+}
+
+// Asks for a date and jumps to the first line on or after it, as a visit
+// Back can undo. Takes what Quicken does: "5" is the 5th of the selected
+// line's month, "12/5" December 5 of its year, and t, m, h, y and r work
+// as shortcuts from that line's date.
+void MainWindow::goToDate()
+{
+    if (model_->rowCount() == 0)
+        return;
+    const int row = std::max(table_->currentIndex().row(), 0);
+    const QDate shown = QDate::fromString(model_->line(row).date, Qt::ISODate);
+    const QDate now = QDate::currentDate();
+    const core::Date context{std::chrono::year{shown.year()}, std::chrono::month{static_cast<unsigned>(shown.month())},
+                             std::chrono::day{static_cast<unsigned>(shown.day())}};
+    const core::Date today{std::chrono::year{now.year()}, std::chrono::month{static_cast<unsigned>(now.month())},
+                           std::chrono::day{static_cast<unsigned>(now.day())}};
+    bool ok = false;
+    const QString text = QInputDialog::getText(this, tr("Go to Date"), tr("Date:"), QLineEdit::Normal,
+                                               shown.toString(Qt::ISODate), &ok).trimmed();
+    if (!ok || text.isEmpty())
+        return;
+    std::optional<core::Date> date;
+    if (text.size() == 1)
+        date = core::applyDateKey(text.at(0).toLatin1(), context, today);
+    if (!date) {
+        // Year first when it's written that way; otherwise the system's order.
+        const QString format = QLocale().dateFormat(QLocale::ShortFormat).toLower();
+        const auto order = QRegularExpression(QStringLiteral("^\\d{3,4}\\D")).match(text).hasMatch()
+                               ? core::DateOrder::YearMonthDay
+                           : format.indexOf(QLatin1Char('d')) < format.indexOf(QLatin1Char('m'))
+                               ? core::DateOrder::DayMonthYear
+                               : core::DateOrder::MonthDayYear;
+        date = core::parseDate(text.toStdString(), order, context, today);
+    }
+    if (!date) {
+        statusBar()->showMessage(tr("“%1” isn't a date.").arg(text), 5000);
+        return;
+    }
+    const int target = model_->firstOnOrAfter(QString::fromStdString(core::isoDate(*date)));
+    navigate(active_, model_->line(target).id);
 }
 
 MainWindow::Visit MainWindow::current() const

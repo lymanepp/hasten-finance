@@ -8,6 +8,7 @@
 
 class QDockWidget;
 class QLabel;
+class QLineEdit;
 class QTableView;
 class QTreeWidget;
 class QTreeWidgetItem;
@@ -30,6 +31,11 @@ private:
         std::int64_t balance; // Cents, including holdings at market value.
     };
     void fillAccounts();
+    void find(int direction, bool fromCurrent);
+    void goToDate();
+    QWidget* findBar_;
+    QLineEdit* findText_;
+    QLabel* findStatus_;
     std::vector<AccountRow> accountRows_;
     QAction* showClosed_;
 

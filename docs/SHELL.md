@@ -23,6 +23,11 @@ If a row has one transfer, jump directly. With several, let the user choose a tr
 
 If a filter hides the target, temporarily reveal it with a visible indication and preserve the saved filter. Back must restore the original view even after several jumps. When editing arrives, resolve unsaved changes before leaving and allow cancellation.
 
+## Find and Go to Date
+
+- **Find (Ctrl+F)** opens a find bar under the register. It searches the open account's date, payee, category, memo and amount, ignoring case and thousands separators, and jumps to the first match as you type, showing "3 of 17". Enter or F3 finds the next match and Shift+Enter or Shift+F3 the previous one, wrapping at either end. Escape closes the bar and returns to the register. Searching every account at once, with a list of results, comes later; the full-text index of payees and memos is ready for it.
+- **Go to Date (Ctrl+G)** asks for a date and selects the first line on or after it, or the last line if none is. It accepts what Quicken does: "5" is the 5th of the selected line's month, "12/5" December 5 of its year, a full date in the system's order or year first, and the one-key shortcuts t, m, h, y and r from the selected line's date. The jump is a visit, so Back returns.
+
 ## Keyboard preferences
 
 Offer **Quicken Standard** by default for long-time users and **Windows Standard** as an alternative on both Linux and Windows. Save the choice locally. Route shortcuts through shared actions so menus and shortcut hints change with the preference. A focused text editor retains ordinary editing shortcuts, including Select All. Never dispatch a second command after the editor consumes a key.

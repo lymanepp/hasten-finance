@@ -3,6 +3,8 @@
 #include "core/database.h"
 #include "core/money.h"
 
+#include <algorithm>
+
 void RegisterModel::load(core::Database& db, qint64 account)
 {
     // Categories show their full path, such as "Auto:Fuel".
@@ -46,6 +48,28 @@ int RegisterModel::find(qint64 id) const
         if (line(i).id == id)
             return i;
     return -1;
+}
+
+int RegisterModel::firstOnOrAfter(const QString& isoDate) const
+{
+    // Lines are in date order, so a binary search finds the first one.
+    const auto found = std::lower_bound(lines_.begin(), lines_.end(), isoDate,
+                                        [](const Line& line, const QString& date) { return line.date < date; });
+    if (found == lines_.end())
+        return rowCount() - 1;
+    return static_cast<int>(found - lines_.begin());
+}
+
+bool RegisterModel::matches(int row, const QString& text) const
+{
+    const Line& item = line(row);
+    const auto has = [&](const QString& field) { return field.contains(text, Qt::CaseInsensitive); };
+    QString plain = text;
+    plain.remove(QLatin1Char(','));
+    QString amount = item.amount;
+    amount.remove(QLatin1Char(','));
+    return has(item.date) || has(item.payee) || has(item.category) || has(item.memo)
+           || (!plain.isEmpty() && amount.contains(plain));
 }
 
 QVariant RegisterModel::data(const QModelIndex& index, int role) const
