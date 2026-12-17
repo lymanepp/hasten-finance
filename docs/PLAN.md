@@ -217,6 +217,11 @@ Build the account list and read-only register first. Follow linked transfers in 
 
 Build entry, editing, splits, transfers, search, payee autofill and undo, all usable without a mouse. Quicken-style date entry (the one-key shortcuts and short typed dates such as "5" or "12/5") is **completed** in the core library, with tests, ready for the real register. **Done when** every speed budget is met on Linux and Windows with the full data, and entering transactions is faster than in Quicken.
 
+Deferred to this phase, found while testing Check 4:
+
+- [ ] **Register column widths.** At 200% scaling (Kubuntu, 1920×1080) the Payee column is cut short while Memo stays empty. Share the spare width between Payee and Memo, remember widths the user sets, and check every scaling level on Linux and Windows.
+- [ ] **Date format in preferences.** The register shows ISO dates (2026-01-02) while Go to Date uses the system's short format. Add a date-format preference (system short format or ISO) used everywhere dates are shown or typed. Until then the current formats stay.
+
 ### Phase 4: Feeds and reconciliation
 
 Automatic aggregation is a first-release requirement. Users can work offline without connecting an account. File imports remain a fallback. Avoid maintaining separate integrations for individual banks.
