@@ -63,6 +63,35 @@ Use **Windows Standard** by default, so Ctrl+Z, X, C and V work as in other apps
 
 The shell milestone covers account and transfer navigation and switching profiles. Leave unsupported commands inactive. Verify the remaining bindings against the user's Quicken version before implementing them, especially Ctrl+V and Ctrl+Y. Quicken's [setup preferences](https://info.quicken.com/win/setup-preferences) and [shortcut reference](https://info.quicken.com/win/keyboard-shortcuts-in-quicken) disagree on the paste key. Its [transfer instructions](https://info.quicken.com/win/how-do-i-transfer-money-between-accounts) document Ctrl+Shift+X and selecting a split line.
 
+## Preferences and fixed behavior
+
+Hasten replaces the user's own uses of Quicken, not all of Quicken. Reviewing Quicken's preferences against the user's settings, almost everything they rely on becomes how Hasten always behaves, so Preferences stays small:
+
+- **Keyboard shortcuts:** Windows Standard or Quicken Standard (above).
+- **Date format:** the system's short format or ISO, planned for phase 3b. Until then the register shows ISO dates.
+
+Preferences are kept per user on each computer: `~/.config/Hasten/Hasten.conf` on Linux and `HKEY_CURRENT_USER\Software\Hasten\Hasten` on Windows. That store also keeps the window layout, the recent ledgers and each ledger's last account. Everything about the money, such as memorized payees and renaming rules, lives in the ledger.
+
+Fixed behavior, with no setting:
+
+| Area | Behavior | Phase |
+| --- | --- | --- |
+| Starting up | Reopen the last ledger on the account last viewed (built) | 3a |
+| Account bar | Either side, position kept; balances show cents (built) | 3a |
+| Register | Reconciled transactions are grey | 3b |
+| Entry | Enter records the transaction; Tab moves between fields. Typing 12 means 12.00 | 3b |
+| Entry | Payees and categories get a capital first letter as typed | 3b |
+| Payee autofill | Completes from previous entries and recalls the memorized payee's category. New payees are memorized automatically. Only payees used in the last 12 months are suggested; nothing is deleted | 3b |
+| Warnings | Before recording a date more than a year back or more than a few months ahead; a check number already used in the account; moving an existing transaction to another account; changing a reconciled transaction (decision 5); leaving an edited row unsaved (save or discard) | 3b |
+| Downloads | Never added to a register without you (decision 10). Categorized from the memorized payee. Your date is kept when matching | 4 |
+| Downloads | An ALL-CAPS bank description gets a capital first letter only ("Corner cafe") before renaming rules apply | 4 |
+| Renaming rules | Renaming a downloaded payee creates its rule at once, without a confirmation. Rules are listed and can be edited or removed | 4 |
+| Transfers | Downloads in two of your accounts with opposite amounts, a few days apart and no other candidate, are entered as one transfer. Anything less certain waits in the Downloaded panel | 4 |
+
+Not carried over: Quicken's display choices (classic menus, tabs, toolbar, sidebar, sounds, animation, pop-up registers, row height, fonts and colors, which follow the system), startup downloads (feeds sync daily in the background), a startup password, automatic split data, the automatic decimal point, remembered register filters, Quicken's suggested payee names, calendar and address book payee lists, money market funds as cash, and investment download options (lot assignment, split detection and portfolio comparison, to reconsider in phase 6).
+
+Open, in the [plan's open decisions](PLAN.md#open-decisions): whether to show pending transactions, and whether to offer recategorizing past uncategorized transactions when a payee's category changes.
+
 ## Acceptance checks
 
 Use generated accounts on Linux and Windows. Complete each path without a mouse.
