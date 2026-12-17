@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# Run Hasten in a Linux test VM (such as Kubuntu in Hyper-V), started from WSL.
+#
+#   tools/dev/run-vm send                  build a release in Docker and copy it to the VM
+#   tools/dev/run-vm app [options]         open the app in the VM's desktop session
+#   tools/dev/run-vm prototype [options]   open the register prototype there
+#   tools/dev/run-vm shot <file.png>       screenshot the VM's screen to a local file
+#   tools/dev/run-vm ssh [command]         a shell or command in the VM
+#
+# The programs go to ~/hasten-dev in the VM with the Qt libraries and plugins
+# they load from the build image, so the VM needs nothing installed. Only the
+# build is copied: never private/ or any other data.
+#
+# Windows reaches the VM's network and WSL may not, so this uses Windows'
+# ssh.exe. Settings, from the environment:
+#   HASTEN_VM       user@host  (default lyman@lyman-virtualmachine.mshome.net;
+#                   Hyper-V's Default Switch names each VM in mshome.net)
+#   HASTEN_VM_KEY   private key, a Windows path (default %USERPROFILE%\.ssh\hasten_vm)
+set -euo pipefail
+
+repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+vm="${HASTEN_VM:-lyman@lyman-virtualmachine.mshome.net}"
+ssh_exe=/mnt/c/Windows/System32/OpenSSH/ssh.exe
+if [[ ! -x "$ssh_exe" ]]; then
+    echo "Windows OpenSSH wasn't found. This script runs only under WSL." >&2
+    exit 1
+fi
+if [[ -z "${HASTEN_VM_KEY:-}" ]]; then
+    profile="$(/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe -NoProfile -Command '$env:USERPROFILE' | tr -d '\r')"
+    HASTEN_VM_KEY="$profile\\.ssh\\hasten_vm"
+fi
+remote() { "$ssh_exe" -i "$HASTEN_VM_KEY" -o BatchMode=yes -o ConnectTimeout=15 "$vm" "$@"; }
+
+# The desktop session's environment, for programs started over SSH.
+session='export XDG_RUNTIME_DIR=/run/user/$(id -u); export WAYLAND_DISPLAY=wayland-0;
+         export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus; export DISPLAY=:0;'
+
+send() {
+    "$repo/tools/dev/run" build release
+    local bundle="$repo/build/vm-bundle"
+    rm -rf "$bundle"
+    mkdir -p "$bundle/bin" "$bundle/lib" "$bundle/plugins"
+    cp "$repo/build/release/src/app/hasten" "$repo/build/release/prototypes/register/register_prototype" "$bundle/bin/"
+    # The Qt plugins a desktop session loads, then every library from the
+    # build image's Qt that the programs or those plugins need.
+    "$repo/tools/dev/run" bash -c '
+        set -e
+        qt=/opt/qt/current
+        b=build/vm-bundle
+        for dir in platforms wayland-shell-integration wayland-decoration-client wayland-graphics-integration-client \
+                   xcbglintegrations imageformats iconengines platforminputcontexts sqldrivers; do
+            [ -d "$qt/plugins/$dir" ] && cp -r "$qt/plugins/$dir" "$b/plugins/"
+        done
+        rm -f $b/plugins/platforms/libq{eglfs,linuxfb,minimal,minimalegl,vkkhrdisplay,vnc}.so
+        rm -f $b/plugins/sqldrivers/libqsql{mysql,psql,odbc,ibase,oci,mimer}.so
+        find $b/bin $b/plugins -type f -name "*" | while read -r f; do
+            LD_LIBRARY_PATH=$qt/lib ldd "$f" 2>/dev/null | awk -v qt="$qt/lib/" "index(\$3, qt) == 1 {print \$3}"
+        done | sort -u | while read -r lib; do cp -L "$lib" "$b/lib/"; done'
+    cat > "$bundle/run" <<'EOF'
+#!/bin/sh
+# Runs a bundled program with the bundled Qt and the desktop's own platform.
+here="$(cd "$(dirname "$0")" && pwd)"
+export LD_LIBRARY_PATH="$here/lib"
+export QT_PLUGIN_PATH="$here/plugins"
+unset QT_QPA_PLATFORMTHEME # Plasma's theme plugin is built for the system's Qt, not this one.
+program="$1"
+shift
+exec "$here/bin/$program" "$@"
+EOF
+    chmod +x "$bundle/run"
+    echo "Bundle: $(du -sh "$bundle" | cut -f1), copying to $vm:~/hasten-dev"
+    tar -C "$bundle" -czf - . | remote 'rm -rf ~/hasten-dev && mkdir -p ~/hasten-dev && tar -xzf - -C ~/hasten-dev'
+    echo "Sent."
+}
+
+command="${1:-}"
+case "$command" in
+    send) send ;;
+    app|prototype)
+        shift
+        program=hasten
+        [[ "$command" == prototype ]] && program=register_prototype
+        quoted=""
+        for arg in "$@"; do quoted+=" '${arg//\'/\'\\\'\'}'"; done
+        remote "$session nohup ~/hasten-dev/run $program$quoted > ~/hasten-dev/$program.log 2>&1 & echo started" ;;
+    shot)
+        out="${2:?usage: run-vm shot <file.png>}"
+        remote "$session rm -f /tmp/hasten-shot.png; spectacle -b -n -f -o /tmp/hasten-shot.png >/dev/null 2>&1; cat /tmp/hasten-shot.png" > "$out"
+        [[ -s "$out" ]] || { echo "No screenshot was taken." >&2; exit 1; } ;;
+    ssh) shift; remote "$@" ;;
+    *) sed -n '2,19p' "$0"; exit 2 ;;
+esac
