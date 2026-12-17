@@ -8,6 +8,7 @@
 
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <iostream>
 #include <string>
@@ -476,6 +477,29 @@ int main()
     }
     for (const char* suffix : {"", "-wal", "-shm"})
         std::filesystem::remove(path.string() + suffix);
+
+    // A backup left by a failed upgrade doesn't block the next attempt, and is kept.
+    {
+        const auto file = std::filesystem::temp_directory_path() / "hasten-retry-test.db";
+        const std::string first = file.string() + ".before-upgrade-1", second = first + "-2";
+        for (const std::string& name : {file.string(), first, second})
+            std::filesystem::remove(name);
+        {
+            Database db(file.string());
+            db.exec(core::sql::kMigrations[0].text);
+            db.exec("PRAGMA user_version = 1");
+        }
+        std::ofstream(first) << "left by an earlier attempt";
+        {
+            Database db(file.string());
+            Ledger ledger(db);
+            check(db.queryInt("PRAGMA user_version") == core::kSchemaVersion, "upgrade succeeds beside an old backup");
+        }
+        check(std::filesystem::exists(second) && std::filesystem::file_size(first) == 26,
+              "the new backup takes the next name and the old one is kept");
+        for (const std::string& name : {file.string(), first, second, file.string() + "-wal", file.string() + "-shm"})
+            std::filesystem::remove(name);
+    }
 
     if (failures == 0)
         std::cout << "All ledger tests passed\n";

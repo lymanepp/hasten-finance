@@ -3,6 +3,7 @@
 
 #include "core/database.h"
 
+#include <filesystem>
 #include <string>
 
 namespace core {
@@ -41,7 +42,11 @@ void openSchema(Database& db)
             path = main.text(0);
         }
         Statement backup = db.prepare("VACUUM INTO ?1");
-        backup.bind(1, path + ".before-upgrade-" + std::to_string(version));
+        // A backup left by an earlier attempt is kept; this one takes the next free name.
+        std::string name = path + ".before-upgrade-" + std::to_string(version);
+        for (int attempt = 2; std::filesystem::exists(name); ++attempt)
+            name = path + ".before-upgrade-" + std::to_string(version) + "-" + std::to_string(attempt);
+        backup.bind(1, name);
         backup.run();
     }
 

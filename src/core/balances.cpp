@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "core/balances.h"
 
+#include <functional>
+#include <string>
 #include <vector>
 
 #include <cmath>
@@ -25,27 +27,38 @@ std::int64_t cashBalance(Database& db, std::int64_t accountId, Date asOf)
     return query.integer(0);
 }
 
+namespace {
+
+// Columns 1 to 5 of a holdings query, in date order, applied to `held`.
+void applyShares(std::int64_t& held, const Statement& row)
+{
+    if (row.integer(5) != 0) {
+        if (row.isNull(3) || row.isNull(4))
+            return; // An incomplete split is on the review list; it changes nothing.
+        // held * new / old, without overflowing.
+        const std::int64_t ratioNew = row.integer(3), ratioOld = row.integer(4);
+        const std::int64_t whole = held / ratioOld, rest = held % ratioOld;
+        held = whole * ratioNew + (rest * ratioNew + ratioOld / 2) / ratioOld;
+    } else {
+        held += row.integer(1) * row.optionalInteger(2).value_or(0);
+    }
+}
+
+constexpr const char* kHoldingRows =
+    "SELECT i.security_id, a.shares_sign, i.quantity, i.ratio_new, i.ratio_old, i.action = 'StkSplit', t.account_id "
+    "FROM txn t JOIN invest i ON i.txn_id = t.id JOIN invest_action a ON a.name = i.action ";
+
+} // namespace
+
 std::map<std::int64_t, std::int64_t> holdings(Database& db, std::int64_t accountId, Date asOf)
 {
-    Statement query = db.prepare(
-        "SELECT i.security_id, a.shares_sign, i.quantity, i.ratio_new, i.ratio_old, i.action = 'StkSplit' "
-        "FROM invest i JOIN txn t ON t.id = i.txn_id JOIN invest_action a ON a.name = i.action "
-        "WHERE t.account_id = ?1 AND t.date <= ?2 AND i.security_id IS NOT NULL ORDER BY t.date, t.id");
+    Statement query = db.prepare(std::string(kHoldingRows)
+                                 + "WHERE t.account_id = ?1 AND t.date <= ?2 AND i.security_id IS NOT NULL "
+                                   "ORDER BY t.date, t.id");
     query.bind(1, accountId).bind(2, isoDate(asOf));
     std::map<std::int64_t, std::int64_t> shares;
-    while (query.step()) {
-        std::int64_t& held = shares[query.integer(0)];
-        if (query.integer(5) != 0) {
-            if (query.isNull(3) || query.isNull(4))
-                continue; // An incomplete split is on the review list; it changes nothing.
-            // held * new / old, without overflowing.
-            const std::int64_t ratioNew = query.integer(3), ratioOld = query.integer(4);
-            const std::int64_t whole = held / ratioOld, rest = held % ratioOld;
-            held = whole * ratioNew + (rest * ratioNew + ratioOld / 2) / ratioOld;
-        } else {
-            held += query.integer(1) * query.optionalInteger(2).value_or(0);
-        }
-    }
+    while (query.step())
+        applyShares(shares[query.integer(0)], query);
     std::erase_if(shares, [](const auto& entry) { return entry.second == 0; });
     return shares;
 }
@@ -82,24 +95,50 @@ std::optional<std::string> priceDate(Database& db, std::int64_t securityId, Date
 
 namespace {
 
-// The market value of an account's holdings, in cents.
-std::int64_t holdingsValue(Database& db, std::int64_t accountId, Date asOf)
+// The market value of some holdings, in cents. Each security's price is
+// looked up once, with one prepared statement, however many accounts hold it.
+std::int64_t holdingsValue(const std::map<std::int64_t, std::int64_t>& shares,
+                           const std::function<std::int64_t(std::int64_t)>& price)
 {
     // Shares and price are both millionths, so their product is in 1e-12
     // dollars; a cent is 1e10 of those.
     long double value = 0;
-    for (const auto& [security, shares] : holdings(db, accountId, asOf)) {
-        if (shares > 0)
-            value += static_cast<long double>(shares) * static_cast<long double>(priceOn(db, security, asOf).value_or(0));
+    for (const auto& [security, held] : shares) {
+        if (held > 0)
+            value += static_cast<long double>(held) * static_cast<long double>(price(security));
     }
     return static_cast<std::int64_t>(std::llround(value / 1e10L));
 }
+
+class Prices {
+public:
+    Prices(Database& db, Date asOf)
+        : query_(latestPrice(db, 0, asOf))
+    {
+    }
+    std::int64_t operator()(std::int64_t security)
+    {
+        const auto [found, added] = cache_.try_emplace(security, 0);
+        if (added) {
+            query_.bind(1, security);
+            if (query_.step())
+                found->second = query_.integer(0);
+            query_.reset();
+        }
+        return found->second;
+    }
+
+private:
+    Statement query_;
+    std::map<std::int64_t, std::int64_t> cache_;
+};
 
 } // namespace
 
 std::int64_t accountBalance(Database& db, std::int64_t accountId, Date asOf)
 {
-    return cashBalance(db, accountId, asOf) + holdingsValue(db, accountId, asOf);
+    Prices prices(db, asOf);
+    return cashBalance(db, accountId, asOf) + holdingsValue(holdings(db, accountId, asOf), std::ref(prices));
 }
 
 std::map<std::int64_t, std::int64_t> accountBalances(Database& db, Date asOf)
@@ -116,8 +155,17 @@ std::map<std::int64_t, std::int64_t> accountBalances(Database& db, Date asOf)
     cash.bind(1, isoDate(asOf));
     while (cash.step())
         result[cash.integer(0)] = cash.integer(1);
+    // Every investment account's holdings in one pass, in each account's date order.
+    std::map<std::int64_t, std::map<std::int64_t, std::int64_t>> shares; // Account, security, shares.
+    Statement rows = db.prepare(std::string(kHoldingRows)
+                                + "WHERE t.account_id IN (SELECT id FROM account WHERE kind = 'investment') "
+                                  "AND t.date <= ?1 AND i.security_id IS NOT NULL ORDER BY t.account_id, t.date, t.id");
+    rows.bind(1, isoDate(asOf));
+    while (rows.step())
+        applyShares(shares[rows.integer(6)][rows.integer(0)], rows);
+    Prices prices(db, asOf);
     for (const std::int64_t id : investment)
-        result[id] += holdingsValue(db, id, asOf);
+        result[id] += holdingsValue(shares[id], std::ref(prices));
     return result;
 }
 

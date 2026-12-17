@@ -28,12 +28,13 @@ target_link_libraries(import_test PRIVATE core project_options)
 add_test(NAME import COMMAND import_test)
 
 # The speed budgets from the plan, on a generated file and a 10x copy. Only
-# a release build's times mean anything, so only it runs them as tests.
+# a release build's times mean anything, so only it runs them as tests: with
+# a multi-configuration generator (Visual Studio), only `ctest -C Release`.
 add_executable(speed_test speed_test.cpp sample_qif.cpp)
 target_link_libraries(speed_test PRIVATE core project_options)
-if(CMAKE_BUILD_TYPE STREQUAL "Release")
-    add_test(NAME speed COMMAND speed_test)
-    add_test(NAME speed_10x COMMAND speed_test --scale 10)
+if(CMAKE_CONFIGURATION_TYPES OR CMAKE_BUILD_TYPE STREQUAL "Release")
+    add_test(NAME speed COMMAND speed_test CONFIGURATIONS Release)
+    add_test(NAME speed_10x COMMAND speed_test --scale 10 CONFIGURATIONS Release)
     set_tests_properties(speed speed_10x PROPERTIES RUN_SERIAL TRUE TIMEOUT 600)
 endif()
 
