@@ -45,13 +45,17 @@ void sample(core::Database& db)
           (7,3,'2026-01-10','Card payment',''),
           (8,1,'2026-01-12','Monthly allocation',''),
           (9,2,'2026-01-12','Monthly allocation',''),
-          (10,4,'2026-01-12','Monthly allocation','');
+          (10,4,'2026-01-12','Monthly allocation',''),
+          (11,6,'2025-06-01','Interest',''),
+          (12,6,'2026-01-20','Closing transfer',''),
+          (13,1,'2026-01-20','Closing transfer','');
         INSERT INTO split(id,txn_id,seq,category_id,transfer_account_id,partner_id,amount) VALUES
           (1,1,0,1,NULL,NULL,320000),(2,2,0,2,NULL,NULL,-8635),
           (3,3,0,NULL,2,4,-50000),(4,4,0,NULL,1,3,50000),
           (5,5,0,3,NULL,NULL,-1850),(6,6,0,NULL,3,7,-1850),(7,7,0,NULL,1,6,1850),
           (8,8,0,NULL,2,9,-20000),(9,9,0,NULL,1,8,20000),
-          (10,8,1,NULL,4,11,-20000),(11,10,0,NULL,1,10,20000);
+          (10,8,1,NULL,4,11,-20000),(11,10,0,NULL,1,10,20000),
+          (12,11,0,1,NULL,NULL,1000),(13,12,0,NULL,1,14,-1000),(14,13,0,NULL,6,13,1000);
     )");
 }
 }
@@ -290,21 +294,28 @@ MainWindow::Visit MainWindow::current() const
 
 bool MainWindow::showVisit(Visit visit)
 {
-    if (!items_.contains(visit.account))
+    // Any account in the file can be opened, including one hidden from the
+    // list, such as a closed account reached by following a transfer.
+    const auto account = std::find_if(accountRows_.begin(), accountRows_.end(),
+                                      [&](const AccountRow& row) { return row.id == visit.account; });
+    if (account == accountRows_.end())
         return false;
     if (active_ != visit.account) {
         try {
             model_->load(*db_, visit.account);
         } catch (const std::exception& error) {
-            accounts_->setCurrentItem(items_.at(active_));
             QMessageBox::warning(this, tr("Cannot open account"), QString::fromUtf8(error.what()));
             return false;
         }
     }
     active_ = visit.account;
-    auto* item = items_.at(active_);
-    accounts_->setCurrentItem(item);
-    title_->setText(item->text(0));
+    if (items_.contains(active_)) {
+        accounts_->setCurrentItem(items_.at(active_));
+    } else {
+        accounts_->setCurrentItem(nullptr);
+        accounts_->clearSelection();
+    }
+    title_->setText(account->group == 4 ? tr("%1 (closed)").arg(account->name) : account->name);
     const int row = visit.split ? model_->find(visit.split) : model_->rowCount() - 1;
     if (row >= 0) {
         table_->setCurrentIndex(model_->index(row, 0));
