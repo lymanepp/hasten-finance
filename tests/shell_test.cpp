@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "accountdialog.h"
 #include "dateedit.h"
 #include "mainwindow.h"
 #include "newledgerdialog.h"
@@ -141,6 +142,74 @@ private slots:
         QVERIFY(next.windowTitle().contains(QStringLiteral("Sample accounts")));
         next.openLast();
         QVERIFY(next.windowTitle().contains(QStringLiteral("Year 2024.hasten")));
+    }
+
+    // Right-clicking an account offers Details…, a read-only summary.
+    void accountDetails()
+    {
+        MainWindow window;
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto* tree = window.findChild<QTreeWidget*>();
+        const auto details = [&](const QString& name) -> QPointer<AccountDialog> {
+            const auto found = tree->findItems(name, Qt::MatchExactly | Qt::MatchRecursive);
+            if (found.size() != 1)
+                return {};
+            bool offered = false;
+            QTimer::singleShot(0, [&offered] {
+                if (auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget())) {
+                    for (auto* action : menu->actions())
+                        if (action->objectName() == QStringLiteral("accountDetails")) {
+                            offered = action->text() == QStringLiteral("&Details…");
+                            menu->close();
+                            action->trigger();
+                        }
+                }
+            });
+            emit tree->customContextMenuRequested(tree->visualItemRect(found.first()).center());
+            return offered ? window.findChild<AccountDialog*>() : nullptr;
+        };
+        const auto field = [](AccountDialog* dialog, const char* name) {
+            auto* label = dialog->findChild<QLabel*>(QString::fromLatin1(name));
+            return label ? label->text() : QStringLiteral("(missing)");
+        };
+
+        QPointer<AccountDialog> checking = details(QStringLiteral("Checking"));
+        QVERIFY(checking);
+        QCOMPARE(field(checking, "detailName"), QStringLiteral("Checking"));
+        QCOMPARE(field(checking, "detailType"), QStringLiteral("Bank"));
+        QCOMPARE(field(checking, "detailStatus"), QStringLiteral("Open"));
+        QCOMPARE(field(checking, "detailCount"), QStringLiteral("6"));
+        QCOMPARE(field(checking, "detailDates"),
+                 QStringLiteral("%1 to %2").arg(QDate(2026, 1, 2).toString(DateEdit::format()),
+                                                QDate(2026, 1, 20).toString(DateEdit::format())));
+        QCOMPARE(field(checking, "detailReconciled"), QStringLiteral("Never"));
+        // The balance agrees with the account bar's.
+        const auto bar = tree->findItems(QStringLiteral("Checking"), Qt::MatchExactly | Qt::MatchRecursive).first();
+        QCOMPARE(field(checking, "detailBalance"), bar->text(1));
+        // Nothing in it can be edited.
+        QVERIFY(checking->findChildren<QLineEdit*>().isEmpty());
+        checking->close();
+        QTRY_VERIFY(checking.isNull());
+
+        QPointer<AccountDialog> retirement = details(QStringLiteral("401(k)"));
+        QVERIFY(retirement);
+        QCOMPARE(field(retirement, "detailType"), QStringLiteral("Investment, tax-deferred"));
+        retirement->close();
+        QTRY_VERIFY(retirement.isNull());
+
+        // A heading isn't an account: no menu.
+        const auto heading = tree->topLevelItem(0);
+        bool shown = false;
+        QTimer::singleShot(0, [&shown] {
+            if (auto* menu = QApplication::activePopupWidget()) {
+                shown = true;
+                menu->close();
+            }
+        });
+        emit tree->customContextMenuRequested(tree->visualItemRect(heading).center());
+        QCoreApplication::processEvents();
+        QVERIFY(!shown);
     }
 
     void importFromMenu()

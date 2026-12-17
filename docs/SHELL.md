@@ -20,6 +20,10 @@ The File menu holds:
 
 At launch the most recent ledger reopens, on the account last viewed in it. A file named on the command line opens instead. With neither, as on the first run, the sample accounts show.
 
+## Account details
+
+Right-click an account in the account bar, or press the Menu key on it, and choose **Details…**. The window shows the account's name, type, description and status, its balance today, how many transactions it has and their date range, and its last reconciliation. It is read-only for now; the details you'd enter, such as institution and account number, are in the [database design](DATABASE.md#account-details) (decision 11, approved).
+
 ## Moving between accounts
 
 - Show a persistent account list beside the active register. Show the account name and balance using the shared balance calculation. Keep the active account highlighted even when focus moves into the register.

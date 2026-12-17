@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "mainwindow.h"
+#include "accountdialog.h"
 #include "newledgerdialog.h"
 #include "product.h"
 #include "dateedit.h"
@@ -27,6 +28,7 @@
 #include <QLineEdit>
 #include <QMenuBar>
 #include <QMap>
+#include <QMenu>
 #include <QMessageBox>
 #include <QScrollBar>
 #include <QSettings>
@@ -119,6 +121,20 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
     accounts_->header()->setStretchLastSection(false);
     accounts_->header()->setSectionResizeMode(0, QHeaderView::Stretch);
     accounts_->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    // Right-click, or the Menu key, on an account.
+    accounts_->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(accounts_, &QWidget::customContextMenuRequested, this, [this](const QPoint& point) {
+        auto* item = accounts_->itemAt(point);
+        if (!item)
+            item = accounts_->currentItem();
+        const auto id = item ? item->data(0, Qt::UserRole).toLongLong() : 0;
+        if (!id)
+            return;
+        QMenu menu(accounts_);
+        menu.addAction(tr("&Details…"), this, [this, id] { showAccountDetails(id); })
+            ->setObjectName(QStringLiteral("accountDetails"));
+        menu.exec(accounts_->viewport()->mapToGlobal(accounts_->visualItemRect(item).center()));
+    });
     dock_->setWidget(accounts_);
     addDockWidget(Qt::LeftDockWidgetArea, dock_);
     view->addAction(dock_->toggleViewAction());
@@ -360,6 +376,21 @@ void MainWindow::openRecent(const QString& path)
         QSettings().setValue(QStringLiteral("recentFiles"), list);
     }
     fillRecent();
+}
+
+void MainWindow::showAccountDetails(qint64 account)
+{
+    const auto row = std::find_if(accountRows_.begin(), accountRows_.end(),
+                                  [account](const AccountRow& r) { return r.id == account; });
+    if (row == accountRows_.end() || !db_)
+        return;
+    try {
+        auto* dialog = new AccountDialog(*db_, account, row->balance, this);
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        dialog->open();
+    } catch (const std::exception& error) {
+        QMessageBox::warning(this, tr("Cannot show details"), QString::fromUtf8(error.what()));
+    }
 }
 
 void MainWindow::openLast()

@@ -217,6 +217,11 @@ Build the account list and read-only register first. Follow linked transfers in 
 
 Build entry, editing, splits, transfers, search, payee autofill and undo, all usable without a mouse. Quicken-style date entry (the one-key shortcuts and short typed dates such as "5" or "12/5") is **completed** in the core library, with tests, ready for the real register. **Done when** every speed budget is met on Linux and Windows with the full data, and entering transactions is faster than in Quicken.
 
+Deferred to this phase, found while testing Check 4:
+
+- [ ] **Register column widths.** At 200% scaling (Kubuntu, 1920×1080) the Payee column is cut short while Memo stays empty. Share the spare width between Payee and Memo, remember widths the user sets, and check every scaling level on Linux and Windows.
+- [ ] **Date format in preferences.** The register shows ISO dates (2026-01-02) while Go to Date uses the system's short format. Add a date-format preference (system short format or ISO) used everywhere dates are shown or typed. Until then the current formats stay.
+
 ### Phase 4: Feeds and reconciliation
 
 Automatic aggregation is a first-release requirement. Users can work offline without connecting an account. File imports remain a fallback. Avoid maintaining separate integrations for individual banks.
@@ -227,7 +232,7 @@ Use one aggregation provider for all institutions. Start with SimpleFIN behind t
 
 Add the background sync, matching to your entries, OFX/QFX/CSV import, and statement reconciliation. Keep credentials in the OS credential store and out of logs and raw inbox records. Disconnecting must stop sync and remove local credentials while preserving local history. Explain that provider-side deletion is separate. Under the [SimpleFIN privacy policy](https://beta-bridge.simplefin.org/info/privacy), MX retains banking data indefinitely while connected and removes associated data within two weeks of account or connection deletion.
 
-Linking feed accounts to your accounts, and the Downloaded panel for accepting, matching and ignoring downloads, are proposed in the [database design](DATABASE.md#proposed-for-phase-4-linking-feed-accounts-and-handling-downloads) (decisions 9 and 10, awaiting approval).
+Linking feed accounts to your accounts, and the Downloaded panel for accepting, matching and ignoring downloads, are designed in the [database design](DATABASE.md#phase-4-linking-feed-accounts-and-handling-downloads) (decisions 9 and 10, approved). Candidate matches are narrowed to the same amount, or none entered, within the payee's or account's usual delay; everything else is hidden.
 
 Import only posted transactions, since SimpleFIN doesn't promise that a pending item keeps its ID. **Done when** one full statement cycle reconciles for every bank and card account.
 

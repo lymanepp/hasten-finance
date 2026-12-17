@@ -121,9 +121,9 @@ Migration 1 was changed in place until the design was approved on 2026-12-17, wh
 | 7 | History and undo | **Approved:** triggers write every change to what you enter to `change_log`, grouped by user action; undo replays a group backwards, newest change first, so a line is restored before its tag assignments. A tag assignment's log row names the line in `row_id` and both keys in its JSON. Kept forever, so undo and redo go back without limit, in order, and survive closing the app. Undoing one old change while keeping later ones is left for later: it is safe only when nothing later touched the same rows |
 | 8 | Upgrades | **Approved:** `PRAGMA user_version` holds the schema number. Numbered upgrade scripts run in order, after an automatic backup with `VACUUM INTO` |
 
-## Proposed for phase 4: linking feed accounts and handling downloads
+## Phase 4: linking feed accounts and handling downloads
 
-**Awaiting approval.** Both arrive in one new migration, before feeds are built. Decision 6 is unchanged: downloaded items stay as received.
+**Approved** (decisions 9 and 10), with the candidate rules in decision 10 added. Both arrive in one new migration, before feeds are built. Decision 6 is unchanged: downloaded items stay as received.
 
 **9. Linking a feed account to a Hasten account.** A `feed_link` row says which Hasten account a provider's account feeds:
 
@@ -145,12 +145,38 @@ Migration 1 was changed in place until the design was approved on 2026-12-17, wh
 **10. Entering, matching and ignoring downloads.** A Downloaded panel under each register lists the account's items that are neither matched nor ignored, with the date, the bank's description, the amount, and a suggestion from the matcher:
 
 - **Accept** creates a transaction from the item: the posted date and the amount, the payee from the renaming rules, and the category from the memorized payee. It is linked through `feed_match`.
-- **Match** links the item to a transaction you entered, through `feed_match`. The amounts must agree; a match never changes what you typed. Candidates come from the matcher, which learns each payee's usual delay; you can choose a different one.
+- **Match** links the item to a transaction you entered, through `feed_match`. A match never changes what you typed, with one exception: a transaction entered without an amount takes the item's. Candidates come from the matcher; you can choose a different one, but only among them (below).
 - **Ignore** hides the item. A `feed_ignore` row (the item's ID) records it, and the item itself stays, so the next download doesn't bring it back as new. Show Ignored lists them to restore.
 - **Accept all** takes every suggestion above the matcher's confidence threshold. Anything below it waits for you, never accepted silently.
 - **Unmatch**, from a register transaction, returns its item to the panel.
 - Accepting or matching marks the transaction cleared, as in Quicken. The register marks transactions linked to a download.
 - Every action is one undoable step in `change_log`.
+
+**Candidates.** Matching hides every transaction that can't be the item, or obviously isn't, rather than ranking it low. A transaction is offered only when all of these hold:
+
+- It is in the item's account, not void, not reconciled, and not already matched to another item.
+- Its amount equals the item's, or it has none yet (entered with a zero amount).
+- Its date is within the window for that payee and account. The window comes from the [plan's matching rules](PLAN.md#phase-4-feeds-and-reconciliation): the payee's usual delay between your date and the bank's, and its direction, once there is history. Without payee history, the widest delay seen in the account, plus a margin. Without any history, from 7 days after the item's posted date back to 30 days before it.
+
+What remains is ranked by the matcher: the date gap against the expected delay, then the payee. With nothing left, the item offers Accept only. A transaction with a mistyped amount is corrected first, then matched. Renaming rules (decision 6) will make the payee comparison stronger and, later, narrow candidates by payee as well.
+
+## Account details
+
+**11. Account details. Approved.** The account Details window (right-click an account, Details…) shows what the ledger already holds: name, type, description, status, balance, transactions and the last reconciliation. It is read-only until account editing (phase 3b). Only fields in actual use are added: these columns, added to `account` by one migration, all optional:
+
+| Column | Meaning |
+| --- | --- |
+| `institution` | The bank or brokerage's name. Once the account is linked to a feed (decision 9), it comes from the feed and is shown read-only; typed only for unlinked accounts |
+| `account_number` | Shown masked except the last four digits, with a button to reveal. Its last four help link feed accounts (decision 9) |
+| `website` | The institution's site for this account, opened by a Go button beside it |
+| `notes` | Free text |
+| `separate` | 0 or 1. The account is kept out of net worth, reports and other totals: a parent's account or a small business in the same file |
+| `hide_in_lists` | 0 or 1. Left out of the account lists offered while entering transactions, such as transfer targets. Existing transfers to it still show |
+| `hide_in_bar` | 0 or 1. Left out of the account bar, for accounts never opened directly, such as escrow. Still reachable by following a transfer |
+
+The account's type stays the existing `kind` and tax treatment, which already decide the account bar groups. Changes are logged and undoable like any other edit.
+
+Hasten replaces the uses of Quicken that matter here, not all of Quicken. Its other account details (finer account types, routing number, interest rate, credit limit, opening date, customer ID, contacts, extra web pages, account intent and balance alerts) are left out until a real use calls for one.
 
 ## Importing QIF
 

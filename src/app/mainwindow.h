@@ -25,6 +25,8 @@ public:
     bool openLedger(const QString& path);
     // At launch: reopens the most recent ledger, if it's still there.
     void openLast();
+    // The account's Details window, read-only for now.
+    void showAccountDetails(qint64 account);
     static constexpr int kRecent = 9;
 
 private:
