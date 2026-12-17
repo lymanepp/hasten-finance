@@ -133,7 +133,7 @@ flowchart TD
 
 ### Check 2: One-month feed trial
 
-- [x] Subscribe for one month ($1.50 plus tax) and connect every institution. **Completed** on 2026-12-17: 5 institutions, 18 accounts
+- [x] Subscribe for one month ($1.50 plus tax) and connect every institution. **Completed** on 2026-12-17: 6 institutions, 19 accounts (the last added the same day)
 - [x] Run a small nightly script that saves the raw responses. **Completed:** `tools/feed/fetch`, run daily at 6:00 AM by Windows Task Scheduler (`tools/feed/schedule`), saves each response to `private/feed/`
 - [ ] After 30 days, compare posted transactions with Quicken, account by account
 - [ ] Compare share counts with broker statements
@@ -268,7 +268,7 @@ Build spending by category, payee and tag, income and expense, net worth over ti
 
 Add holdings, lots, gains, dividends and prices. Start with taxable accounts, because cost basis for tax purposes matters there and not inside retirement accounts. **Done when** shares match every broker statement and taxable gains match a full year's Form 1099-B.
 
-**Status: design finalized on 2026-12-17 from the decisions already made. Review it again before starting.**
+**Status: design finalized on 2026-12-17 and revised the same day for the price provider and benchmarks ([provider review](QUOTE_PROVIDER_REVIEW.md)). Review it again before starting.**
 
 **Lots** are stored the way Quicken keeps them ([decision 4](DATABASE.md#the-eight-decisions-from-the-plan)):
 
@@ -283,24 +283,28 @@ Add holdings, lots, gains, dividends and prices. Start with taxable accounts, be
 - Each holding shows the date and source of the price used, and a price older than a stock split is flagged until a newer one arrives.
 - Prices are unadjusted closes. Transactions already record splits and dividends, so adjusted prices would count them twice.
 
+**Prices may only come from a provider whose terms let them be kept forever** for private use, including in backups, after the subscription ends. A ledger lasts decades and outlives providers; cancelling must never mean deleting price history. That rules out Tiingo (its free plan allows no storage at all, and a paid plan's data must be deleted when it ends) and Massive (deletion within 30 days of the license ending). EODHD's published policy allows keeping data after cancelling; read its full terms before building.
+
 **Prices** come from four places, in this order:
 
 1. **History from Quicken.** Quicken's QIF export includes price history only for securities that have a ticker symbol, so 43 securities in the reference export came across with none. Before the final export, give each of them a placeholder symbol starting with `_` and turn off online quotes for them; the importer drops those placeholders.
-2. **A daily download of the whole US market** for stocks and ETFs: one request per trading day, after 8:15 PM Eastern, filtered on your computer to what you hold. The request names no securities, so the provider learns nothing about your holdings. Massive offers this. It is a pilot: it becomes the default only if it covers your holdings, agrees with statements, is permitted for this use and the daily download is an acceptable size.
-3. **Tiingo, for mutual fund prices,** which are published around midnight, and for filling in history and gaps. Its requests name securities, so it is used only after you agree to that separately. A failed market download never switches to it on its own.
+2. **EODHD, one request per security,** for stocks, ETFs, mutual funds and benchmark indices. The request names the ticker symbol, which is acceptable; share counts, balances and accounts are never sent. The free plan (20 requests a day, one year of history) covers the daily update: one request per held or followed symbol. A catch-up after time offline asks for a date range, so it also costs one request per symbol, not one per day.
+3. **One paid month of EODHD, only if needed,** to fill gaps in history older than a year, such as a benchmark's past. The data stays after cancelling. Decide after the Quicken import shows what's missing.
 4. **Statements and bank-feed files** for funds with no public ticker, such as many 401(k) plan funds, or the price entered by hand.
 
-Online prices are optional, and Hasten works fully offline. Yahoo Finance is left out: its usable endpoints are unofficial and against its terms. Fidelity has no API for individual investors. Keys are kept in the system credential store, and no share counts or account details are ever sent. Downloaded data isn't redistributed.
+Online prices are optional, and Hasten works fully offline. Yahoo Finance is left out: its usable endpoints are unofficial and against its terms. Fidelity has no API for individual investors. The EODHD key is kept in the system credential store and out of logs. Downloaded data isn't redistributed.
+
+**Benchmarks** are indices you choose to follow, such as the S&P 500, for comparing with your investments. Add the ones that matter to you, and remove them, from a list in Hasten; each is a security marked as followed, with its own prices, held in no account, so it never changes net worth. Choose the price index or a total-return version where the provider offers one: a price index leaves out dividends, so it understates what a fund that reinvests them earned. A benchmark's history comes from Quicken where it was tracked there, otherwise from EODHD.
 
 **Updating prices:**
 
-- After the evening download, and on startup, Hasten fetches any trading days it missed while a security was held, skipping weekends and market holidays. It respects each provider's limits, waits and retries after a temporary failure, and tells a price not yet published apart from a bad key or an unavailable plan. Until then it shows the previous price with its date.
+- One morning download, after EODHD's overnight update (finished around 6 AM Eastern), brings both the previous day's stock closes and mutual fund prices, which are published later. On startup Hasten fetches any trading days missed while a security was held or followed, skipping weekends and market holidays. It respects each provider's limits, waits and retries after a temporary failure, and tells a price not yet published apart from a bad key or an unavailable plan. Until then it shows the previous price with its date.
 - It rechecks the last few trading days for corrections. Prices are saved in one short write after the download finishes. Downloading the same data again changes nothing, and a partial download leaves the missing securities to retry.
 - Prices entered by hand or imported from Quicken are protected by default. A download can correct an earlier download from the same provider, and the preferred provider can replace a fallback one, never the reverse. Automatic corrections are recorded with the old value, separately from undo.
 
-**Database changes,** in one numbered migration: the `lot` and `lot_use` tables; the cost-basis method on each account, with an override per security; on each price, the provider, the time it was fetched and a lock (keeping the existing `source`: entered by hand, imported or downloaded); each provider's symbol for a security, since providers spell some differently; a switch per security to turn online prices off; and the record of automatic price corrections.
+**Database changes,** in one numbered migration: the `lot` and `lot_use` tables; the cost-basis method on each account, with an override per security; on each price, the provider, the time it was fetched and a lock (keeping the existing `source`: entered by hand, imported or downloaded); each provider's symbol for a security, since providers spell some differently; a switch per security to turn online prices off; a mark for benchmarks you follow; and the record of automatic price corrections.
 
-**Tests before the default provider is chosen:** a `hasten-tool quotes-test` command reports coverage, differences from Quicken's and statement prices, request counts, download size, memory and time, without saving any prices. Cases: a normal month end, a holiday week, a stock split, a late fund price, a price of zero, a missing price, a month offline, an interrupted download, rate limiting, a corrected close and locked prices. Checking the outgoing requests proves the market download sends no symbols, even when a holding has no price. The [price proposal](QUOTE_DESIGN_REVIEW.md) has the evidence for each provider.
+**Tests before the default provider is chosen:** a `hasten-tool quotes-test` command reports coverage, differences from Quicken's and statement prices, request counts, download size, memory and time, without saving any prices. Cases: a normal month end, a holiday week, a stock split, a late fund price, a price of zero, a missing price, a month offline, an interrupted download, rate limiting, a corrected close and locked prices. Further cases: a benchmark's prices never change net worth, and checking the outgoing requests proves nothing but symbols and dates is sent. The pilot also checks that EODHD's closes and fund prices match Quicken and statements for every current holding and chosen benchmark, on the free plan. The [provider review](QUOTE_PROVIDER_REVIEW.md) has the evidence; the earlier [price proposal](QUOTE_DESIGN_REVIEW.md) is superseded where they differ.
 
 ### Phase 7: Parallel run and cutover
 
@@ -320,15 +324,15 @@ Keep both systems current through three month-ends. **Done when** all three matc
 ## Open decisions
 
 1. Is use on two computers at once needed? This plan assumes one user on one computer at a time. More would need a small sync service.
-2. Is investment performance (rate of return) needed, or only holdings, income and gains?
+2. Is investment performance (rate of return) needed, or only holdings, income and gains? Following benchmarks is decided (phase 6). Comparing them with your own investments needs your rate of return, which suggests yes.
 3. Which Linux package format: AppImage or Flatpak? Either can bundle Qt 6.12.
 4. When a payee's category changes, offer to recategorize that payee's past uncategorized transactions (as Quicken's "Offer to update past transactions" does)? Only if it's actually used.
 
 ## Sources
 
 - [SimpleFIN Bridge](https://beta-bridge.simplefin.org/): price and limits
-- [Tiingo end-of-day API](https://api.tiingo.com/documentation) and [its free plan limits](https://api.tiingo.com/products/fundamental-data-api)
-- [Massive daily market summary](https://massive.com/docs/rest/stocks/aggregates/daily-market-summary) and [when the free plan's data is available](https://massive.com/knowledge-base/article/on-the-free-basic-plan-when-can-i-pull-the-previous-trading-days-data)
+- [EODHD pricing](https://eodhd.com/pricing), [keeping data after cancelling](https://eodhd.com/help/storage) and [terms](https://eodhd.com/financial-apis/terms-conditions)
+- Terms that rule out keeping prices: [Tiingo, section 1.6](https://www.tiingo.com/tos/) and [Massive, section 8](https://massive.com/legal/market-data-terms-of-service)
 - [Quicken Community: prices for securities with no ticker](https://community.quicken.com/discussion/comment/20404103)
 - [Fidelity: real-time quotes](https://fidelity.com/customer-service/how-to-get-real-time-quotes)
 - [SimpleFIN developer notes](https://beta-bridge.simplefin.org/info/developers): request limits and access URL
