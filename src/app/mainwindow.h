@@ -9,6 +9,7 @@
 class QDockWidget;
 class QLabel;
 class QLineEdit;
+class QLockFile;
 class QMenu;
 class QTableView;
 class QTreeWidget;
@@ -72,6 +73,7 @@ private:
     QAction *recentStart_, *recentEnd_;
     std::vector<QAction*> recent_;
     QString path_; // The open ledger; empty for the sample accounts.
+    std::unique_ptr<QLockFile> lock_; // Held while the ledger is open.
 
     std::unique_ptr<core::Database> db_;
     QDockWidget* dock_;

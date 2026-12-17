@@ -219,6 +219,16 @@ Build the account list and read-only register first. Follow linked transfers in 
 
 Build entry, editing, splits, transfers, search, payee autofill and undo, all usable without a mouse. Quicken-style date entry (the one-key shortcuts and short typed dates such as "5" or "12/5") is **completed** in the core library, with tests, ready for the real register. **Done when** every speed budget is met on Linux and Windows with the full data, and entering transactions is faster than in Quicken.
 
+Built in this order, each step usable and committed before the next (the [shell design](SHELL.md#register-editing-phase-3b) has the details):
+
+- [x] 1. Writable ledgers: saved as each transaction is recorded, one copy of Hasten per ledger, a daily backup keeping the newest 10. **Completed:** ledgers open for editing (the register stays read-only until step 2), a `.lock` file beside the ledger keeps a second copy out, and a missing file is refused rather than created. The backup of a 30 MB ledger takes about 150 ms.
+- [ ] 2. Entering, editing and deleting a transaction inline, with Payment and Deposit or one Amount column, and the column chooser.
+- [ ] 3. Categories and transfers, with the other side kept in step.
+- [ ] 4. An editable Split window.
+- [ ] 5. Payee autofill: category and memo, never the amount.
+- [ ] 6. Undo and redo.
+- [ ] 7. The items below, then a speed check with the full data.
+
 Deferred to this phase, found while testing Check 4:
 
 - [ ] **Register column widths.** At 200% scaling (Kubuntu, 1920×1080) the Payee column is cut short while Memo stays empty. Share the spare width between Payee and Memo, remember widths the user sets, and check every scaling level on Linux and Windows.
@@ -229,7 +239,7 @@ From the review of Quicken's preferences (the [shell design](SHELL.md#preference
 - [ ] Reconciled transactions shown grey.
 - [ ] Enter records the transaction, Tab moves between fields; typing 12 means 12.00.
 - [ ] Capital first letter on payees and categories as typed.
-- [ ] Payee autofill from previous entries and memorized payees, memorizing new payees automatically and suggesting only payees used in the last 12 months.
+- [ ] Payee autofill from previous entries and memorized payees, memorizing new payees automatically and suggesting only payees used in the last 12 months. It fills the category and memo, never the amount.
 - [ ] Warnings: a date more than a year back or a few months ahead, a reused check number, moving a transaction to another account, changing a reconciled transaction, and leaving an edited row unsaved.
 
 ### Phase 4: Feeds and reconciliation

@@ -3,6 +3,7 @@
 #include "dateedit.h"
 #include "mainwindow.h"
 #include "newledgerdialog.h"
+#include "core/import_file.h"
 #include "core/ledger.h"
 #include "core/schema.h"
 
@@ -74,7 +75,7 @@ private slots:
         window.show();
         QCOMPARE(menuItems(window), (QStringList{"&New…", "&Open…", "|", "&Import…", "|", "E&xit"}));
         QVERIFY(!window.findChild<QAction*>(QStringLiteral("importTransactions"))->isEnabled());
-        QCOMPARE(window.findChild<QAction*>(QStringLiteral("newLedger"))->shortcut(), QKeySequence(QKeySequence::New));
+        QVERIFY(window.findChild<QAction*>(QStringLiteral("newLedger"))->shortcut().isEmpty());
         QCOMPARE(window.findChild<QAction*>(QStringLiteral("openLedger"))->shortcut(), QKeySequence(QKeySequence::Open));
 
         // New, empty, in a folder that doesn't exist yet.
@@ -139,7 +140,9 @@ private slots:
         QVERIFY(!menuItems(window).join(u'\n').contains(QStringLiteral("Year 2020")));
         QCOMPARE(menuItems(window)[5], QStringLiteral("&1 Year 2024 ✓"));
 
-        // The next launch reopens the most recent ledger.
+        // The next launch reopens the most recent ledger. This window lets it
+        // go first, as quitting would.
+        QVERIFY(window.openLedger({}));
         MainWindow next;
         QVERIFY(next.windowTitle().contains(QStringLiteral("Sample accounts")));
         next.openLast();
@@ -251,12 +254,18 @@ private slots:
                 )");
             });
         }
+        // The ledger's contents and edit history, read through a separate connection.
         const auto bytes = [&path] {
-            QFile file(path);
-            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray{};
+            core::Database db(path.toStdString(), core::Database::Mode::Inspect);
+            auto query = db.prepare(
+                "SELECT (SELECT count(*) FROM change_log) || '|' || "
+                "(SELECT group_concat(id || date || payee || cleared, ',') FROM (SELECT * FROM txn ORDER BY id)) || '|' || "
+                "(SELECT group_concat(id || ':' || amount || ':' || ifnull(partner_id, '-'), ',') FROM (SELECT * FROM split ORDER BY id))");
+            query.step();
+            return QByteArray::fromStdString(query.text(0));
         };
         const auto before = bytes();
-        QVERIFY(!before.isEmpty());
+        QVERIFY(before.size() > 1000);
 
         MainWindow window;
         window.show();
@@ -371,7 +380,7 @@ private slots:
         QCOMPARE(title->text(), QStringLiteral("Checking"));
         QVERIFY(accounts->hasFocus());
 
-        // No navigation changed the ledger.
+        // No navigation changed the ledger, or added to its edit history.
         QCOMPARE(bytes(), before);
 
         // 3. Quicken Standard: Ctrl+X follows a transfer, but in an editor it
@@ -406,6 +415,63 @@ private slots:
         MainWindow modern;
         QCOMPARE(modern.findChild<QAction*>(QStringLiteral("goToTransfer"))->shortcuts(),
                  (QList<QKeySequence>{QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_X)}));
+    }
+
+    // Ledgers open for editing: one copy of Hasten at a time, a daily backup,
+    // and a missing file is refused rather than created.
+    void writableLedgers()
+    {
+        QTemporaryDir settings, dir;
+        QVERIFY(settings.isValid() && dir.isValid());
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+        const auto path = dir.filePath(QStringLiteral("Family.hasten"));
+        core::createLedger(QFileInfo(path).filesystemAbsoluteFilePath());
+        const auto warned = [](const std::function<void()>& act) {
+            QString text;
+            QTimer::singleShot(0, [&text] {
+                if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+                    text = box->text();
+                    box->accept();
+                }
+            });
+            act();
+            return text;
+        };
+
+        MainWindow first;
+        QVERIFY(first.openLedger(path));
+        QVERIFY(QFile::exists(path + QStringLiteral(".lock")));
+        const auto today = QDate::currentDate().toString(Qt::ISODate);
+        const QDir backups(dir.filePath(QStringLiteral("Backups")));
+        QCOMPARE(backups.entryList(QDir::Files), (QStringList{QStringLiteral("Family %1.hasten").arg(today)}));
+        // Reopening it in the same window keeps the lock and makes no second copy.
+        QVERIFY(first.openLedger(path));
+        QCOMPARE(backups.entryList(QDir::Files).size(), 1);
+
+        // A second window can't open it while the first has it.
+        {
+            MainWindow second;
+            bool opened = true;
+            const auto text = warned([&] { opened = second.openLedger(path); });
+            QVERIFY(!opened);
+            QVERIFY2(text.contains(QStringLiteral("open in another copy")), qPrintable(text));
+            QVERIFY(second.windowTitle().contains(QStringLiteral("Sample accounts")));
+        }
+        // Switching the first window to the sample accounts lets it go.
+        QVERIFY(first.openLedger({}));
+        QVERIFY(!QFile::exists(path + QStringLiteral(".lock")));
+        {
+            MainWindow second;
+            QVERIFY(second.openLedger(path));
+        }
+
+        // A missing file is refused, never created.
+        const auto missing = dir.filePath(QStringLiteral("Nowhere.hasten"));
+        bool opened = true;
+        const auto text = warned([&] { opened = first.openLedger(missing); });
+        QVERIFY(!opened);
+        QVERIFY2(text.contains(QStringLiteral("isn't there")), qPrintable(text));
+        QVERIFY(!QFile::exists(missing));
     }
 
     void importFromMenu()
@@ -462,6 +528,7 @@ private slots:
         auto* title = window.findChild<QLabel*>(QStringLiteral("registerTitle"));
         QCOMPARE(title->text(), QStringLiteral("Broker"));
         {
+            QVERIFY(window.openLedger({})); // Let it go, as quitting would.
             MainWindow next;
             next.openLast();
             QCOMPARE(next.findChild<QLabel*>(QStringLiteral("registerTitle"))->text(), QStringLiteral("Broker"));
