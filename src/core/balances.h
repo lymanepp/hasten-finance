@@ -34,4 +34,8 @@ std::optional<std::string> priceDate(Database& db, std::int64_t securityId, Date
 // holding below zero is worth nothing.
 std::int64_t accountBalance(Database& db, std::int64_t accountId, Date asOf);
 
+// accountBalance() for every account at once, as the account list needs:
+// one pass over the file for cash, then holdings for investment accounts.
+std::map<std::int64_t, std::int64_t> accountBalances(Database& db, Date asOf);
+
 } // namespace core

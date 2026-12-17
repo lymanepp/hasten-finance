@@ -30,19 +30,19 @@ The reference case is a QIF export covering more than 30 years, with about 62,00
 
 ## Speed
 
-This much data is small for a modern database. Loaded into SQLite, the reference file takes 15 MB, and every everyday operation tested finished in under 30 milliseconds. A copy with ten times the transactions stayed under 160.
+This much data is small for a modern database. `tests/speed_test` measures each everyday operation on the real schema, through the core library, on a generated file the size of the reference file (122 accounts, about 60,000 transactions, a 7,800-row largest register, 131,000 prices), on the real export, and on a copy with ten times the transactions.
 
-| Operation | Reference file | 10× transactions | Budget on screen |
-| --- | --: | --: | --: |
-| Newest 200 rows of the largest register | 0.3 ms | 0.2 ms | 100 ms |
-| Entire largest register (about 7,600 rows) with running balance | 21 ms | 150 ms | 100 ms |
-| Balances for every account | 7 ms | 101 ms | 100 ms |
-| Search payees and memos across all years | 0.2 ms | 0.5 ms | 100 ms |
-| Save an edit and update the account balance | 0.6 ms | 11 ms | 50 ms |
-| Category totals by year, all history | 27 ms | 156 ms | 300 ms |
-| Import everything from scratch | 1.2 s | 4.4 s | 10 s |
+| Operation | Generated file | Real export | 10× transactions | Budget on screen |
+| --- | --: | --: | --: | --: |
+| Import everything from scratch | 4.4 s | 7 s | 38 s | 10 s |
+| Newest 200 rows of the largest register | 6 ms | 5 ms | 48 ms | 100 ms |
+| Entire largest register with running balance | 20 ms | 20 ms | 239 ms | 100 ms |
+| Balances for every account, at market value | 86 ms | 54 ms | 691 ms | 100 ms |
+| Search payees and memos across all years | 7 ms | 3 ms | 73 ms | 100 ms |
+| Save an edit and update the account balance | 6 ms | 5 ms | 50 ms | 50 ms |
+| Category totals by year, all history | 126 ms | 90 ms | 1.9 s | 300 ms |
 
-The measured columns are median database times from Python on a two-core cloud machine. They leave out screen drawing, and the import time leaves out about a third of a second of file reading. The budget column is the target on ordinary desktop hardware, drawing included.
+These are median database times in a release build on Linux, leaving out screen drawing, measured on 2026-12-16 while another job used 14 of the machine's 16 threads, so they overstate an idle machine. The import of the real export includes reading the QIF file. The 10× column is over twice the budget on four operations and is to be measured again on an idle machine. If it is still over, the options are storing each line's account and date with it (kept in step by triggers), or totals kept per account and month.
 
 ### Design rules that keep it fast
 
@@ -51,7 +51,7 @@ The measured columns are median database times from Python on a two-core cloud m
 3. **Compute balances; don't store them.** At these speeds cached totals aren't needed, and they are a common source of wrong balances.
 4. **Index for the real screens:** account and date, category and date, plus full-text search.
 5. **Store money as whole cents.** Shares and prices are stored as scaled whole numbers. This is both exact and fast.
-6. **Test speed on every change.** The build fails if an operation exceeds its budget on a generated dataset the size of the reference file, or twice its budget on a 10× copy.
+6. **Test speed on every change.** The release build's tests fail if an operation exceeds its budget on a generated dataset the size of the reference file, or twice its budget on a 10× copy (`tests/speed_test`).
 
 ## Architecture
 
@@ -139,7 +139,7 @@ flowchart TD
 ### Check 3: Old data
 
 - [x] Parse a full QIF export and test splits, transfers and share history
-- [ ] Compare account balances and share counts with Quicken's own reports for the same date
+- [x] Compare account balances and share counts with Quicken's own reports for the same date. **Completed** with `hasten-tool validate`: every active account matched to the cent except one whose fund has no ticker, so the QIF carries no current price; with the report's own price it matches too. All share counts matched the Portfolio Value report
 
 **Pass:** all active accounts match to the cent, all share counts match, and every difference in a closed account is explained.
 
@@ -170,13 +170,13 @@ Settle the database before any permanent code depends on it, because it is the h
 
 **Review steps**
 
-- [ ] Write the design as a short document with a table diagram, the rules each table enforces, and the reason for each decision
-- [ ] Walk through hard cases on paper: a 19-line split, a transfer inside a split, a credit card payment, a reinvested dividend, a stock split, an unmatched 1990s transfer, and a duplicate download
-- [ ] Load the full Quicken export into the draft database on a private machine and check the totals
-- [ ] Rerun the speed tests on the draft, including the 10× copy
-- [ ] Try to break it: save unbalanced splits, orphaned transfers and half-finished edits, and confirm that the database refuses them
-- [ ] Get an independent review from someone, or a second AI model, that didn't write the design
-- [ ] Fix the findings and record the approval
+- [x] Write the design as a short document with a table diagram, the rules each table enforces, and the reason for each decision. **Completed** in [DATABASE.md](DATABASE.md)
+- [x] Walk through hard cases on paper: a 19-line split, a transfer inside a split, a credit card payment, a reinvested dividend, a stock split, an unmatched 1990s transfer, and a duplicate download. **Completed** in DATABASE.md, "Hard cases", and in the tests
+- [x] Load the full Quicken export into the draft database on a private machine and check the totals. **Completed** with the importer and validator
+- [ ] Rerun the speed tests on the draft, including the 10× copy. *`tests/speed_test` measures every budget on the real schema and runs in release builds. The reference-sized file and the real export pass every budget. The 10× copy is over on four operations, measured while another job used most of the machine; to be rerun on an idle machine*
+- [x] Try to break it: save unbalanced splits, orphaned transfers and half-finished edits, and confirm that the database refuses them. **Completed** in `tests/ledger_test.cpp`
+- [x] Get an independent review from someone, or a second AI model, that didn't write the design. **Completed:** [DESIGN_REVIEW.md](DESIGN_REVIEW.md)
+- [ ] Fix the findings and record the approval. *All eight findings are fixed and tested (see the responses in DESIGN_REVIEW.md). Approval remains*
 
 **Done when** every decision is written down, every hard case has a correct result, the bad data is refused, the speed budgets are met, and the design is approved. After that, changes are made only through numbered, tested upgrades.
 

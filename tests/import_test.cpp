@@ -137,6 +137,8 @@ void testImport()
     core::Database db(":memory:");
     core::Ledger ledger(db);
     const core::ImportResult result = core::importQif(ledger, file, "test.qif", core::sha256Hex(kFile));
+    check(db.queryInt("SELECT logging FROM session_state") == 1, "edit history is on after an import");
+    check(db.queryInt("SELECT count(*) FROM change_log") == 0, "the import itself isn't in the edit history");
 
     check(result.accounts == 4 && result.securities == 4 && result.transactions == 23, "records imported");
     check(result.transferPairs == 3 && result.combinedTransfers == 1, "transfers paired, one combined line split");

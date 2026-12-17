@@ -3,7 +3,9 @@
 --
 -- Temporary triggers note every transaction a change touches, including the
 -- other side of a transfer, so the write path checks only those against the
--- violations view before committing.
+-- violations view before committing. Every table a rule in the view reads
+-- needs a trigger here, or a guard that refuses ordinary changes to it
+-- (invest_action). Category changes can't break a rule in the view.
 
 CREATE TEMP TABLE IF NOT EXISTS touched (id INTEGER); -- Repeats are harmless.
 CREATE TEMP TRIGGER IF NOT EXISTS touched_txn_insert AFTER INSERT ON main.txn BEGIN
@@ -29,6 +31,13 @@ CREATE TEMP TRIGGER IF NOT EXISTS touched_invest_insert AFTER INSERT ON main.inv
 END;
 CREATE TEMP TRIGGER IF NOT EXISTS touched_invest_update AFTER UPDATE ON main.invest BEGIN
     INSERT INTO touched VALUES (OLD.txn_id), (NEW.txn_id);
+END;
+CREATE TEMP TRIGGER IF NOT EXISTS touched_invest_delete AFTER DELETE ON main.invest BEGIN
+    INSERT INTO touched VALUES (OLD.txn_id);
+END;
+-- Whether an account holds investments decides a rule for every one of its transactions.
+CREATE TEMP TRIGGER IF NOT EXISTS touched_account_kind AFTER UPDATE OF kind ON main.account BEGIN
+    INSERT INTO touched SELECT id FROM main.txn WHERE account_id = NEW.id;
 END;
 CREATE TEMP TRIGGER IF NOT EXISTS touched_review_update AFTER UPDATE ON main.review BEGIN
     INSERT INTO touched VALUES (OLD.txn_id), (NEW.txn_id);

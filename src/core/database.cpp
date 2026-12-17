@@ -16,6 +16,9 @@ Database::Database(const std::string& path)
     }
     sqlite3_busy_timeout(db_, 5000);
     exec("PRAGMA foreign_keys = ON");
+    // 64 MB of page cache, so a 30-year file stays in memory once read. The
+    // default 2 MB made reports read the same pages over and over.
+    exec("PRAGMA cache_size = -65536");
 }
 
 Database::~Database() { sqlite3_close_v2(db_); }

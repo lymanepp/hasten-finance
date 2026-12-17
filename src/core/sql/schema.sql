@@ -42,7 +42,7 @@ CREATE TABLE feed_item (
     account_id INTEGER NOT NULL REFERENCES account (id),
     provider TEXT NOT NULL,
     provider_txn_id TEXT NOT NULL,
-    posted TEXT NOT NULL CHECK (date(posted) = posted),
+    posted TEXT NOT NULL CHECK (date(posted) IS posted),
     amount INTEGER NOT NULL,
     description TEXT NOT NULL DEFAULT '',
     raw TEXT NOT NULL,
@@ -71,7 +71,8 @@ CREATE TABLE invest (
     price INTEGER CHECK (price >= 0),       -- millionths
     commission INTEGER NOT NULL DEFAULT 0,  -- cents
     ratio_new INTEGER CHECK (ratio_new > 0),
-    ratio_old INTEGER CHECK (ratio_old > 0)
+    ratio_old INTEGER CHECK (ratio_old > 0),
+    CHECK (action = 'StkSplit' OR (ratio_new IS NULL AND ratio_old IS NULL))
 ) STRICT;
 
 CREATE TABLE invest_action (
@@ -90,7 +91,7 @@ CREATE TABLE memorized_payee (
 
 CREATE TABLE price (
     security_id INTEGER NOT NULL REFERENCES security (id) ON DELETE CASCADE,
-    date TEXT NOT NULL CHECK (date(date) = date),
+    date TEXT NOT NULL CHECK (date(date) IS date),
     price INTEGER NOT NULL CHECK (price >= 0), -- millionths
     PRIMARY KEY (security_id, date)
 ) STRICT, WITHOUT ROWID;
@@ -98,7 +99,7 @@ CREATE TABLE price (
 CREATE TABLE reconciliation (
     id INTEGER PRIMARY KEY,
     account_id INTEGER NOT NULL REFERENCES account (id),
-    statement_date TEXT NOT NULL CHECK (date(statement_date) = statement_date),
+    statement_date TEXT NOT NULL CHECK (date(statement_date) IS statement_date),
     ending_balance INTEGER NOT NULL,
     completed_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 ) STRICT;
@@ -107,8 +108,11 @@ CREATE TABLE review (
     id INTEGER PRIMARY KEY,
     kind TEXT NOT NULL,
     txn_id INTEGER REFERENCES txn (id) ON DELETE CASCADE,
+    split_id INTEGER REFERENCES split (id) ON DELETE CASCADE,
+    state TEXT,
     detail TEXT NOT NULL DEFAULT '',
-    resolved INTEGER NOT NULL DEFAULT 0 CHECK (resolved IN (0, 1))
+    resolved INTEGER NOT NULL DEFAULT 0 CHECK (resolved IN (0, 1)),
+    CHECK (split_id IS NULL OR (txn_id IS NOT NULL AND state IS NOT NULL))
 ) STRICT;
 
 CREATE TABLE security (
@@ -123,7 +127,8 @@ CREATE TABLE security (
 CREATE TABLE session_state (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     group_id INTEGER NOT NULL,
-    logging INTEGER NOT NULL CHECK (logging IN (0, 1))
+    logging INTEGER NOT NULL CHECK (logging IN (0, 1)),  -- the edit history
+    indexing INTEGER NOT NULL CHECK (indexing IN (0, 1)) -- the search index, rebuilt after a bulk write
 ) STRICT;
 
 CREATE TABLE source_line (
@@ -162,7 +167,7 @@ CREATE TABLE tag (
 CREATE TABLE txn (
     id INTEGER PRIMARY KEY,
     account_id INTEGER NOT NULL REFERENCES account (id),
-    date TEXT NOT NULL CHECK (date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]' AND date(date) = date),
+    date TEXT NOT NULL CHECK (date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]' AND date(date) IS date),
     num TEXT NOT NULL DEFAULT '',
     payee TEXT NOT NULL DEFAULT '',
     memo TEXT NOT NULL DEFAULT '',
@@ -196,36 +201,37 @@ CREATE INDEX txn_register ON txn (account_id, date, id);
 CREATE VIEW violations AS
     SELECT v.* FROM violations_all v
     WHERE NOT EXISTS (SELECT 1 FROM review r
-                      WHERE r.txn_id = v.txn_id AND r.kind = v.kind AND r.resolved = 0);
+                      WHERE r.txn_id = v.txn_id AND r.kind = v.kind AND r.resolved = 0
+                        AND r.split_id IS v.split_id AND r.state IS v.state);
 
 CREATE VIEW violations_all AS
-    SELECT t.id AS txn_id, 'no_lines' AS kind, '' AS detail
+    SELECT t.id AS txn_id, 'no_lines' AS kind, '' AS detail, NULL AS split_id, NULL AS state
     FROM txn t WHERE NOT EXISTS (SELECT 1 FROM split s WHERE s.txn_id = t.id)
                  AND NOT EXISTS (SELECT 1 FROM invest i WHERE i.txn_id = t.id) -- a stock split moves no cash
 UNION ALL
-    SELECT s.txn_id, 'unpaired_transfer', 'line ' || s.seq
+    SELECT s.txn_id, 'unpaired_transfer', 'line ' || s.seq, s.id, s.transfer_account_id || ' ' || s.amount
     FROM split s JOIN txn t ON t.id = s.txn_id
     WHERE s.transfer_account_id IS NOT NULL AND s.transfer_account_id <> t.account_id AND s.partner_id IS NULL
 UNION ALL
-    SELECT s.txn_id, 'transfer_mismatch', 'line ' || s.seq
+    SELECT s.txn_id, 'transfer_mismatch', 'line ' || s.seq, s.id, s.transfer_account_id || ' ' || s.amount
     FROM split s JOIN txn t ON t.id = s.txn_id
     JOIN split p ON p.id = s.partner_id JOIN txn pt ON pt.id = p.txn_id
     WHERE p.partner_id IS NOT s.id OR p.amount <> -s.amount OR p.txn_id = s.txn_id
        OR pt.account_id <> s.transfer_account_id OR p.transfer_account_id IS NOT t.account_id
 UNION ALL
-    SELECT i.txn_id, 'not_investment_account', a.name
+    SELECT i.txn_id, 'not_investment_account', a.name, NULL, NULL
     FROM invest i JOIN txn t ON t.id = i.txn_id JOIN account a ON a.id = t.account_id
     WHERE a.kind <> 'investment'
 UNION ALL
-    SELECT i.txn_id, 'missing_security', i.action
+    SELECT i.txn_id, 'missing_security', i.action, NULL, NULL
     FROM invest i JOIN invest_action ia ON ia.name = i.action
     WHERE ia.needs_security = 1 AND i.security_id IS NULL
 UNION ALL
-    SELECT i.txn_id, 'missing_quantity', i.action
+    SELECT i.txn_id, 'missing_quantity', i.action, NULL, NULL
     FROM invest i JOIN invest_action ia ON ia.name = i.action
     WHERE ia.needs_quantity = 1 AND i.quantity IS NULL
 UNION ALL
-    SELECT i.txn_id, 'missing_ratio', i.action
+    SELECT i.txn_id, 'missing_ratio', i.action, NULL, NULL
     FROM invest i WHERE i.action = 'StkSplit' AND (i.ratio_new IS NULL OR i.ratio_old IS NULL);
 
 CREATE TRIGGER account_log_delete AFTER DELETE ON account
@@ -264,6 +270,28 @@ BEGIN
                        'tax_treatment', NEW.tax_treatment, 'description', NEW.description,
                        'closed', NEW.closed)
     FROM session_state;
+END;
+
+CREATE TRIGGER category_cycle_insert BEFORE INSERT ON category
+WHEN NEW.parent_id IS NOT NULL AND NEW.parent_id = NEW.id
+BEGIN SELECT RAISE(ABORT, 'A category can''t be its own parent'); END;
+
+CREATE TRIGGER category_cycle_update BEFORE UPDATE OF parent_id ON category
+WHEN NEW.parent_id IS NOT NULL AND NEW.id IN (
+    WITH RECURSIVE above (id) AS (
+        SELECT NEW.parent_id
+        UNION SELECT c.parent_id FROM category c JOIN above ON c.id = above.id WHERE c.parent_id IS NOT NULL)
+    SELECT id FROM above)
+BEGIN SELECT RAISE(ABORT, 'A category can''t be moved under its own subcategory'); END;
+
+CREATE TRIGGER category_kind_cascade AFTER UPDATE OF kind ON category
+WHEN NEW.kind <> OLD.kind
+BEGIN
+    UPDATE category SET kind = NEW.kind WHERE kind <> NEW.kind AND id IN (
+        WITH RECURSIVE below (id) AS (
+            SELECT id FROM category WHERE parent_id = NEW.id
+            UNION SELECT c.id FROM category c JOIN below ON c.parent_id = below.id)
+        SELECT id FROM below);
 END;
 
 CREATE TRIGGER category_kind_insert BEFORE INSERT ON category
@@ -311,6 +339,15 @@ BEGIN
                        'description', NEW.description, 'hidden', NEW.hidden)
     FROM session_state;
 END;
+
+CREATE TRIGGER invest_action_fixed_delete BEFORE DELETE ON invest_action
+BEGIN SELECT RAISE(ABORT, 'Investment actions can only be changed by a schema migration'); END;
+
+CREATE TRIGGER invest_action_fixed_insert BEFORE INSERT ON invest_action
+BEGIN SELECT RAISE(ABORT, 'Investment actions can only be changed by a schema migration'); END;
+
+CREATE TRIGGER invest_action_fixed_update BEFORE UPDATE ON invest_action
+BEGIN SELECT RAISE(ABORT, 'Investment actions can only be changed by a schema migration'); END;
 
 CREATE TRIGGER invest_log_delete AFTER DELETE ON invest
 WHEN (SELECT logging FROM session_state) = 1
@@ -498,6 +535,36 @@ BEGIN
     FROM session_state;
 END;
 
+CREATE TRIGGER split_tag_log_delete AFTER DELETE ON split_tag
+WHEN (SELECT logging FROM session_state) = 1
+BEGIN
+    INSERT INTO change_log (group_id, table_name, row_id, action, before, after)
+    SELECT group_id, 'split_tag', OLD.split_id, 'delete',
+           json_object('split_id', OLD.split_id, 'tag_id', OLD.tag_id),
+           NULL
+    FROM session_state;
+END;
+
+CREATE TRIGGER split_tag_log_insert AFTER INSERT ON split_tag
+WHEN (SELECT logging FROM session_state) = 1
+BEGIN
+    INSERT INTO change_log (group_id, table_name, row_id, action, before, after)
+    SELECT group_id, 'split_tag', NEW.split_id, 'insert',
+           NULL,
+           json_object('split_id', NEW.split_id, 'tag_id', NEW.tag_id)
+    FROM session_state;
+END;
+
+CREATE TRIGGER split_tag_log_update AFTER UPDATE ON split_tag
+WHEN (SELECT logging FROM session_state) = 1
+BEGIN
+    INSERT INTO change_log (group_id, table_name, row_id, action, before, after)
+    SELECT group_id, 'split_tag', NEW.split_id, 'update',
+           json_object('split_id', OLD.split_id, 'tag_id', OLD.tag_id),
+           json_object('split_id', NEW.split_id, 'tag_id', NEW.tag_id)
+    FROM session_state;
+END;
+
 CREATE TRIGGER tag_log_delete AFTER DELETE ON tag
 WHEN (SELECT logging FROM session_state) = 1
 BEGIN
@@ -566,15 +633,21 @@ BEGIN
     FROM session_state;
 END;
 
-CREATE TRIGGER txn_search_delete AFTER DELETE ON txn BEGIN
+CREATE TRIGGER txn_search_delete AFTER DELETE ON txn
+WHEN (SELECT indexing FROM session_state) = 1
+BEGIN
     INSERT INTO txn_search (txn_search, rowid, payee, memo) VALUES ('delete', OLD.id, OLD.payee, OLD.memo);
 END;
 
-CREATE TRIGGER txn_search_insert AFTER INSERT ON txn BEGIN
+CREATE TRIGGER txn_search_insert AFTER INSERT ON txn
+WHEN (SELECT indexing FROM session_state) = 1
+BEGIN
     INSERT INTO txn_search (rowid, payee, memo) VALUES (NEW.id, NEW.payee, NEW.memo);
 END;
 
-CREATE TRIGGER txn_search_update AFTER UPDATE OF payee, memo ON txn BEGIN
+CREATE TRIGGER txn_search_update AFTER UPDATE OF payee, memo ON txn
+WHEN (SELECT indexing FROM session_state) = 1
+BEGIN
     INSERT INTO txn_search (txn_search, rowid, payee, memo) VALUES ('delete', OLD.id, OLD.payee, OLD.memo);
     INSERT INTO txn_search (rowid, payee, memo) VALUES (NEW.id, NEW.payee, NEW.memo);
 END;

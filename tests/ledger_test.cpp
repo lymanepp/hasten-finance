@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Tries to save bad data through the single write path and confirms it is
 // refused (phase 1, "Try to break it"), and that good data is accepted.
+#include "core/balances.h"
 #include "core/database.h"
 #include "core/ledger.h"
 #include "core/schema.h"
@@ -33,6 +34,12 @@ std::string attempt(Ledger& ledger, const std::function<void(Database&)>& change
 {
     try {
         ledger.write(change);
+        // A clean file stays clean: no accepted change may leave a violation
+        // anywhere, not just in the transactions it touched.
+        if (!ledger.violations().empty()) {
+            ++failures;
+            std::cerr << "FAILED: an accepted change left a violation: " << ledger.violations().front().kind << '\n';
+        }
         return "";
     } catch (const core::RefusedChange& refused) {
         return refused.violations().front().kind;
@@ -173,9 +180,24 @@ int main()
         check(attempt(ledger, [](Database& d) {
                   d.exec("INSERT INTO txn (id, account_id, date) VALUES (13, 1, '1994-05-06');"
                          "INSERT INTO split (txn_id, seq, transfer_account_id, amount) VALUES (13, 1, 2, -2500);"
-                         "INSERT INTO review (kind, txn_id, detail) VALUES ('unpaired_transfer', 13, 'imported');");
+                         "INSERT INTO review (kind, txn_id, split_id, state) "
+                         "SELECT 'unpaired_transfer', 13, id, '2 -2500' FROM split WHERE txn_id = 13;");
               }) == "",
               "an unpaired transfer on the review list is saved");
+        check(attempt(ledger, [](Database& d) { d.exec("UPDATE txn SET memo = 'checked' WHERE id = 13"); }) == "",
+              "an unrelated edit to a transaction with a review item is saved");
+        check(attempt(ledger, [](Database& d) {
+                  d.exec("INSERT INTO split (txn_id, seq, transfer_account_id, amount) VALUES (13, 2, 2, -100)");
+              }) == "unpaired_transfer",
+              "a new unpaired line isn't excused by the review item for another line");
+        check(attempt(ledger, [](Database& d) { d.exec("UPDATE split SET amount = -2600 WHERE txn_id = 13"); })
+                  == "unpaired_transfer",
+              "changing the excused line ends its excuse");
+        check(attempt(ledger, [](Database& d) {
+                  d.exec("INSERT INTO review (kind, txn_id, detail) VALUES ('unpaired_transfer', 13, 'whole transaction')");
+                  d.exec("INSERT INTO split (txn_id, seq, transfer_account_id, amount) VALUES (13, 2, 2, -100)");
+              }) == "unpaired_transfer",
+              "a review item without a line doesn't excuse a line");
         check(attempt(ledger, [](Database& d) { d.exec("UPDATE review SET resolved = 1 WHERE txn_id = 13"); })
                   == "unpaired_transfer",
               "resolving the review item without fixing the transfer is refused");
@@ -205,17 +227,130 @@ int main()
               }) == "error",
               "a duplicate category name is refused");
 
+        // The write path notices every change a rule depends on.
+        check(attempt(ledger, [](Database& d) {
+                  d.exec("INSERT INTO txn (id, account_id, date) VALUES (30, 3, '2024-04-01');"
+                         "INSERT INTO invest (txn_id, action, security_id, ratio_new, ratio_old) VALUES (30, 'StkSplit', 1, 2, 1);");
+              }) == "",
+              "a stock split with no cash lines is saved");
+        check(attempt(ledger, [](Database& d) { d.exec("DELETE FROM invest WHERE txn_id = 30"); }) == "no_lines",
+              "deleting the investment row and leaving an empty transaction is refused");
+        check(attempt(ledger, [](Database& d) { d.exec("DELETE FROM txn WHERE id = 30"); }) == "",
+              "deleting the whole transaction is saved");
+        check(attempt(ledger, [](Database& d) { d.exec("UPDATE account SET kind = 'bank' WHERE id = 3"); })
+                  == "not_investment_account",
+              "making an account with investments a bank account is refused");
+        check(attempt(ledger, [](Database& d) { d.exec("UPDATE invest_action SET needs_quantity = 0 WHERE name = 'Buy'"); })
+                  == "error",
+              "the investment actions can't be changed outside a migration");
+        check(attempt(ledger, [](Database& d) { d.exec("DELETE FROM invest_action WHERE name = 'Expire'"); }) == "error",
+              "an investment action can't be deleted outside a migration");
+
+        // Dates must be real dates, in every table that has one.
+        int fixture = 0;
+        for (const std::string table : {"txn", "price", "reconciliation", "feed_item"}) {
+            const auto insert = [&](const std::string& date) {
+                const std::string n = std::to_string(++fixture);
+                if (table == "txn")
+                    return "INSERT INTO txn (id, account_id, date) VALUES (" + std::to_string(100 + fixture) + ", 1, '" + date
+                           + "'); INSERT INTO split (txn_id, seq, amount) VALUES (" + std::to_string(100 + fixture) + ", 1, -1);";
+                if (table == "price")
+                    return "INSERT INTO price (security_id, date, price) VALUES (1, '" + date + "', 1000000);";
+                if (table == "reconciliation")
+                    return "INSERT INTO reconciliation (account_id, statement_date, ending_balance) VALUES (1, '" + date + "', 0);";
+                return "INSERT INTO feed_item (account_id, provider, provider_txn_id, posted, amount, raw) VALUES (1, 'test', '"
+                       + n + "', '" + date + "', 0, '{}');";
+            };
+            for (const char* bad : {"2025-99-99", "2025-04-31", "2025-02-29", "2025-13-01", "soon", "2025-1-5", ""}) {
+                const std::string sql = insert(bad);
+                check(attempt(ledger, [&](Database& d) { d.exec(sql); }) == "error",
+                      table + ": the date '" + bad + "' is refused");
+            }
+            const std::string good = insert("2024-02-29");
+            check(attempt(ledger, [&](Database& d) { d.exec(good); }) == "", table + ": a leap day is saved");
+        }
+
+        // Category trees.
+        check(attempt(ledger, [](Database& d) {
+                  d.exec("INSERT INTO category (id, parent_id, name, kind) VALUES (50, 50, 'Loop', 'expense')");
+              }) == "error",
+              "a category can't be created as its own parent");
+        check(attempt(ledger, [](Database& d) {
+                  d.exec("INSERT INTO category (id, parent_id, name, kind) VALUES (51, NULL, 'Home', 'expense'), "
+                         "(52, 51, 'Repairs', 'expense'), (53, 52, 'Plumbing', 'expense')");
+              }) == "",
+              "a three-level category tree is saved");
+        check(attempt(ledger, [](Database& d) { d.exec("UPDATE category SET parent_id = 51 WHERE id = 51"); }) == "error",
+              "a category can't be made its own parent");
+        check(attempt(ledger, [](Database& d) { d.exec("UPDATE category SET parent_id = 53 WHERE id = 51"); }) == "error",
+              "a category can't be moved under its own subcategory");
+        check(attempt(ledger, [](Database& d) { d.exec("UPDATE category SET kind = 'income' WHERE id = 51"); }) == "",
+              "a top-level category can change kind");
+        check(db.queryInt("SELECT count(*) FROM category WHERE id IN (52, 53) AND kind = 'income'") == 2,
+              "its subcategories change kind with it, at every level");
+        check(attempt(ledger, [](Database& d) { d.exec("UPDATE category SET parent_id = 2 WHERE id = 52"); }) == "",
+              "a subtree can move under another category of its kind");
+        check(db.queryInt("SELECT parent_id FROM category WHERE id = 53") == 52, "the moved subtree keeps its own subcategories");
+        check(attempt(ledger, [](Database& d) { d.exec("UPDATE category SET parent_id = 1 WHERE id = 52"); }) == "error",
+              "a subtree can't move under a category of the other kind");
+
+        // Ratios belong to stock splits only.
+        check(attempt(ledger, [](Database& d) {
+                  d.exec("INSERT INTO txn (id, account_id, date) VALUES (60, 3, '2024-03-12');"
+                         "INSERT INTO split (txn_id, seq, amount) VALUES (60, 1, -100000);"
+                         "INSERT INTO invest (txn_id, action, security_id, quantity, price, ratio_new, ratio_old) "
+                         "VALUES (60, 'Buy', 1, 10000000, 10000000, 2, 1);");
+              }) == "error",
+              "a purchase with a split ratio is refused");
+        check(attempt(ledger, [](Database& d) {
+                  d.exec("INSERT INTO txn (id, account_id, date) VALUES (61, 3, '2024-03-20');"
+                         "INSERT INTO invest (txn_id, action, security_id, ratio_new, ratio_old) VALUES (61, 'StkSplit', 1, 2, 1);");
+              }) == "",
+              "a stock split after a purchase is saved");
+        check(core::holdings(db, 3, std::chrono::year{2024} / 12 / 31)[1] == 5'000'000,
+              "the split doubles the 2.5 shares bought before it");
+
         // History.
         const auto group = db.queryInt("SELECT group_id FROM session_state");
         ledger.write([](Database& d) { d.exec("UPDATE txn SET payee = 'Corner Grocery' WHERE id = 1"); });
         check(db.queryInt("SELECT count(*) FROM change_log WHERE group_id = " + std::to_string(group + 1)
                           + " AND table_name = 'txn' AND action = 'update'") == 1,
               "an edit is recorded in the history");
-        ledger.setHistory(false);
         const auto logged = count(db, "change_log");
-        ledger.write([](Database& d) { d.exec("UPDATE txn SET memo = 'quiet' WHERE id = 1"); });
-        check(count(db, "change_log") == logged, "history can be turned off for bulk work");
-        ledger.setHistory(true);
+        ledger.write([](Database& d) { d.exec("UPDATE txn SET memo = 'quiet' WHERE id = 1"); }, Ledger::Mode::Bulk);
+        check(count(db, "change_log") == logged, "history can be skipped for bulk work");
+        check(db.queryInt("SELECT logging FROM session_state") == 1, "history is back on after that write");
+        ledger.write([](Database& d) { d.exec("UPDATE txn SET payee = 'Hilltop Bakery' WHERE id = 1"); }, Ledger::Mode::Bulk);
+        check(db.queryInt("SELECT count(*) FROM txn_search WHERE txn_search MATCH 'hilltop'") == 1
+                  && db.queryInt("SELECT count(*) FROM txn_search WHERE txn_search MATCH 'corner'") == 0,
+              "the search index is rebuilt after a bulk write");
+        check(db.queryInt("SELECT indexing FROM session_state") == 1, "search indexing is back on after a bulk write");
+        ledger.write([](Database& d) { d.exec("UPDATE txn SET payee = 'Corner Grocery' WHERE id = 1"); });
+        try {
+            ledger.write([](Database& d) {
+                d.exec("UPDATE txn SET memo = 'lost' WHERE id = 1");
+                throw std::runtime_error("the import failed half way");
+            }, Ledger::Mode::Bulk);
+        } catch (const std::exception&) {
+        }
+        check(db.queryInt("SELECT logging FROM session_state") == 1, "history is still on after a failed write that skipped it");
+        check(db.queryInt("SELECT indexing FROM session_state") == 1, "search indexing is still on after a failed bulk write");
+
+        // Tag assignments are in the history, so undo can restore them.
+        db.exec("INSERT INTO tag (id, name) VALUES (1, 'Vacation'), (2, 'Gift')");
+        const auto line = db.queryInt("SELECT id FROM split WHERE txn_id = 1 ORDER BY seq LIMIT 1");
+        const auto tagGroup = db.queryInt("SELECT group_id FROM session_state") + 1;
+        ledger.write([&](Database& d) {
+            d.prepare("INSERT INTO split_tag (split_id, tag_id) VALUES (?1, 1), (?1, 2)").bind(1, line).run();
+        });
+        check(db.queryInt("SELECT count(*) FROM change_log WHERE group_id = " + std::to_string(tagGroup)
+                          + " AND table_name = 'split_tag' AND action = 'insert'") == 2,
+              "adding tags to a line is recorded");
+        ledger.write([&](Database& d) { d.prepare("DELETE FROM split WHERE id = ?1").bind(1, line).run(); });
+        check(db.queryInt("SELECT count(*) FROM change_log WHERE group_id = " + std::to_string(tagGroup + 1)
+                          + " AND table_name = 'split_tag' AND action = 'delete' AND row_id = " + std::to_string(line)
+                          + " AND json_extract(before, '$.tag_id') IN (1, 2)") == 2,
+              "deleting a tagged line records each tag it had");
 
         // Search.
         check(db.queryInt("SELECT count(*) FROM txn_search WHERE txn_search MATCH 'corner'") == 1,

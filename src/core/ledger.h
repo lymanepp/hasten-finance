@@ -35,15 +35,19 @@ class Ledger {
 public:
     explicit Ledger(Database& db); // Creates or upgrades the schema.
 
+    // A bulk write, such as an import, skips the edit history (change_log)
+    // and the search index's row-by-row updates, and rebuilds the search
+    // index once at the end. The settings are changed and put back inside
+    // the write's own transaction, so a failure or a crash can't leave them
+    // off.
+    enum class Mode { Normal, Bulk };
+
     // Runs `change`, then commits it, or throws RefusedChange or
     // DatabaseError with nothing saved.
-    void write(const std::function<void(Database&)>& change);
+    void write(const std::function<void(Database&)>& change, Mode mode = Mode::Normal);
 
     // Every broken rule in the file, for the validator and the daily check.
     std::vector<Violation> violations();
-
-    // Turns the edit history (change_log) off for bulk work such as an import.
-    void setHistory(bool on);
 
     Database& database() { return db_; }
 

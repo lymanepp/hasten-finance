@@ -26,3 +26,13 @@ add_test(NAME qif COMMAND qif_test)
 add_executable(import_test import_test.cpp)
 target_link_libraries(import_test PRIVATE core project_options)
 add_test(NAME import COMMAND import_test)
+
+# The speed budgets from the plan, on a generated file and a 10x copy. Only
+# a release build's times mean anything, so only it runs them as tests.
+add_executable(speed_test speed_test.cpp sample_qif.cpp)
+target_link_libraries(speed_test PRIVATE core project_options)
+if(CMAKE_BUILD_TYPE STREQUAL "Release")
+    add_test(NAME speed COMMAND speed_test)
+    add_test(NAME speed_10x COMMAND speed_test --scale 10)
+    set_tests_properties(speed speed_10x PROPERTIES RUN_SERIAL TRUE TIMEOUT 600)
+endif()

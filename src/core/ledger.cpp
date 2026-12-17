@@ -37,11 +37,19 @@ Ledger::Ledger(Database& db)
     db_.exec(sql::kConnection);
 }
 
-void Ledger::write(const std::function<void(Database&)>& change)
+void Ledger::write(const std::function<void(Database&)>& change, Mode mode)
 {
     Transaction transaction(db_);
     db_.exec("DELETE FROM temp.touched; UPDATE session_state SET group_id = group_id + 1");
-    change(db_);
+    if (mode == Mode::Bulk) {
+        const std::int64_t logging = db_.queryInt("SELECT logging FROM session_state");
+        db_.exec("UPDATE session_state SET logging = 0, indexing = 0");
+        change(db_);
+        db_.prepare("UPDATE session_state SET logging = ?1, indexing = 1").bind(1, logging).run();
+        db_.exec("INSERT INTO txn_search (txn_search) VALUES ('rebuild')");
+    } else {
+        change(db_);
+    }
     Statement check = db_.prepare(
         "SELECT txn_id, kind, detail FROM violations WHERE txn_id IN (SELECT id FROM temp.touched) "
         "ORDER BY txn_id, kind");
@@ -55,13 +63,6 @@ std::vector<Violation> Ledger::violations()
 {
     Statement query = db_.prepare("SELECT txn_id, kind, detail FROM violations ORDER BY txn_id, kind");
     return collect(query);
-}
-
-void Ledger::setHistory(bool on)
-{
-    Statement update = db_.prepare("UPDATE session_state SET logging = ?1");
-    update.bind(1, on ? 1 : 0);
-    update.run();
 }
 
 } // namespace core

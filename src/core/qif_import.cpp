@@ -566,10 +566,17 @@ void Importer::pairTransfers()
 
     splitCombinedTransfers();
 
-    std::set<int64_t> listed;
+    // One item per unpaired line, naming the line and what it was, so it
+    // excuses only that line and only until it changes.
+    Statement listLine = db_.prepare(
+        "INSERT INTO review (kind, txn_id, split_id, state, detail) "
+        "SELECT 'unpaired_transfer', txn_id, id, transfer_account_id || ' ' || amount, 'line ' || seq "
+        "FROM split WHERE id = ?1");
     for (const Transfer& t : transfers_) {
-        if (!t.paired && listed.insert(t.txn).second)
-            review("unpaired_transfer", t.txn, "");
+        if (!t.paired) {
+            listLine.bind(1, t.split).run();
+            ++result_.review["unpaired_transfer"];
+        }
     }
 }
 
@@ -694,14 +701,18 @@ void Importer::duplicates()
 // with no source, so each one is listed.
 void Importer::balanceAdjustments()
 {
+    // Each account's first transaction is found once, and the + keeps SQLite
+    // from reading every transfer into the account to test one transaction's
+    // lines; either mistake made this the slowest step of the import.
     Statement query = db_.prepare(
+        "WITH first AS (SELECT min(id) AS id FROM txn GROUP BY account_id) "
         "SELECT t.id, a.kind = 'asset', "
         "lower(t.payee) LIKE '%balance adjustment%' OR lower(t.memo) LIKE '%balance adjustment%' "
         "FROM txn t JOIN account a ON a.id = t.account_id "
         "WHERE lower(t.payee) LIKE '%balance adjustment%' OR lower(t.memo) LIKE '%balance adjustment%' "
-        "OR (EXISTS (SELECT 1 FROM split s WHERE s.txn_id = t.id AND s.transfer_account_id = t.account_id) "
+        "OR (EXISTS (SELECT 1 FROM split s WHERE s.txn_id = t.id AND +s.transfer_account_id = t.account_id) "
         "    AND lower(t.payee) NOT LIKE '%opening balance%' "
-        "    AND t.id <> (SELECT min(id) FROM txn WHERE account_id = t.account_id)) "
+        "    AND t.id NOT IN (SELECT id FROM first)) "
         "ORDER BY t.id");
     std::vector<std::tuple<int64_t, bool, bool>> found;
     while (query.step())
@@ -769,17 +780,16 @@ void Importer::memorized()
 ImportResult importQif(Ledger& ledger, const qif::File& file, const std::string& fileName, const std::string& sha256)
 {
     ImportResult result;
-    ledger.setHistory(false);
-    try {
-        ledger.write([&](Database& db) {
+    // A cache that holds the whole new file, so this one large write never
+    // spills to disk half way. It is the connection's normal size again after.
+    ledger.database().exec("PRAGMA cache_size = -1048576");
+    ledger.write(
+        [&](Database& db) {
             result = {};
             Importer(db, file, result).run(fileName, sha256);
-        });
-    } catch (...) {
-        ledger.setHistory(true);
-        throw;
-    }
-    ledger.setHistory(true);
+        },
+        Ledger::Mode::Bulk);
+    ledger.database().exec("PRAGMA cache_size = -65536");
     return result;
 }
 
