@@ -23,6 +23,16 @@ public:
     bool openLedger(const QString& path);
 
 private:
+    struct AccountRow {
+        qint64 id;
+        QString name;
+        int group; // Banking, investing, retirement, property and debt, closed.
+        std::int64_t balance; // Cents, including holdings at market value.
+    };
+    void fillAccounts();
+    std::vector<AccountRow> accountRows_;
+    QAction* showClosed_;
+
     struct Visit {
         qint64 account = 0;
         qint64 split = 0;

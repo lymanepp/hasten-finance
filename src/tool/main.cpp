@@ -148,8 +148,10 @@ int importCommand(const std::string& qifPath, const std::string& dbPath)
         std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 
     std::printf("Imported in %.1f s\n", seconds);
-    std::printf("Accounts %d, categories %d (%d only used, not listed), tags %d, securities %d\n", result.accounts,
-                result.categories, result.unlistedCategories, result.tags, result.securities);
+    std::printf("Accounts %d (%d marked closed: empty and quiet for a year), categories %d (%d only used, not listed), "
+                "tags %d, securities %d\n",
+                result.accounts, result.closedAccounts, result.categories, result.unlistedCategories, result.tags,
+                result.securities);
     std::printf("Transactions %d with %d lines; transfer pairs %d (%d combined lines split to match); "
                 "transfers within one account %d\n",
                 result.transactions, result.lines, result.transferPairs, result.combinedTransfers,

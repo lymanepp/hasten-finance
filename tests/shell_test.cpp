@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "mainwindow.h"
 #include "core/ledger.h"
+#include <QAction>
 #include <QDockWidget>
 #include <QSettings>
 #include <QTableView>
@@ -28,6 +29,25 @@ private slots:
         QCOMPARE(window.dockWidgetArea(dock), Qt::LeftDockWidgetArea);
         QCOMPARE(accounts->currentItem()->text(0), QStringLiteral("Checking"));
         QCOMPARE(table->model()->rowCount(), 6);
+        // Grouped with totals; the closed account is hidden until asked for.
+        const auto headings = [accounts] {
+            QStringList names;
+            for (int i = 0; i < accounts->topLevelItemCount(); ++i)
+                names << accounts->topLevelItem(i)->text(0);
+            return names;
+        };
+        QCOMPARE(headings(), (QStringList{"Banking", "Investing", "Retirement"}));
+        QVERIFY(accounts->findItems(QStringLiteral("Old savings"), Qt::MatchRecursive).isEmpty());
+        QAction* showClosed = nullptr;
+        for (auto* action : window.findChildren<QAction*>())
+            if (action->text() == QStringLiteral("Show &closed accounts"))
+                showClosed = action;
+        QVERIFY(showClosed);
+        showClosed->setChecked(true);
+        QCOMPARE(headings().last(), QStringLiteral("Closed accounts"));
+        QCOMPARE(accounts->findItems(QStringLiteral("Old savings"), Qt::MatchRecursive).size(), 1);
+        showClosed->setChecked(false);
+        QCOMPARE(accounts->currentItem()->text(0), QStringLiteral("Checking"));
         for (int row : {4, 5}) {
             table->setCurrentIndex(table->model()->index(row, 0));
             QTest::keyClick(table, Qt::Key_X, Qt::ControlModifier);

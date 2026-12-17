@@ -12,6 +12,7 @@ namespace core {
 // What an import did, as counts only, so it is safe to show or share.
 struct ImportResult {
     int accounts = 0;
+    int closedAccounts = 0; // Empty and quiet for a year before the file's newest transaction.
     int categories = 0; // Including any created because a transaction used them.
     int unlistedCategories = 0;
     int tags = 0;
