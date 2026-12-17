@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include <QPointer>
 #include <QStyledItemDelegate>
 #include <QTableView>
 
+class RegisterDelegate;
 class RegisterModel;
 
 // The register's table, edited in place as in Quicken: typing or F2 edits a
@@ -38,6 +40,7 @@ protected:
     bool edit(const QModelIndex& index, EditTrigger trigger, QEvent* event) override;
     void closeEditor(QWidget* editor, QAbstractItemDelegate::EndEditHint hint) override;
     void currentChanged(const QModelIndex& current, const QModelIndex& previous) override;
+    void focusInEvent(QFocusEvent* event) override;
 
 private:
     bool opensSplits(const QModelIndex& index) const;
@@ -46,6 +49,7 @@ private:
     void chooseColumns(const QPoint& at);
 
     RegisterModel* model_;
+    RegisterDelegate* delegate_;
     bool settling_ = false;
 };
 
@@ -59,7 +63,13 @@ public:
     QWidget* createEditor(QWidget* parent, const QStyleOptionViewItem& option, const QModelIndex& index) const override;
     void setEditorData(QWidget* editor, const QModelIndex& index) const override;
     void setModelData(QWidget* editor, QAbstractItemModel* model, const QModelIndex& index) const override;
+    // The field most recently opened, while it's open.
+    QWidget* editor() const { return editor_; }
+
+protected:
+    bool eventFilter(QObject* object, QEvent* event) override;
 
 private:
     RegisterModel* model_;
+    mutable QPointer<QWidget> editor_;
 };
