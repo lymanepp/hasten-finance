@@ -248,7 +248,7 @@ From the review of Quicken's preferences, fixed behavior with no setting:
 - [ ] Renaming a downloaded payee creates its rule at once; rules are listed and can be edited or removed (decision 6).
 - [ ] Transfer detection: opposite downloads in two of your accounts, a few days apart with no other candidate, are entered as one transfer; less certain pairs wait for you.
 
-Import only posted transactions, since SimpleFIN doesn't promise that a pending item keeps its ID. **Done when** one full statement cycle reconciles for every bank and card account.
+Import only posted transactions, and never show pending ones. SimpleFIN returns pending items only when asked, and doesn't promise that one keeps its ID when it posts, so a pending item could vanish or reappear under another ID, with a different amount, without any trail. **Done when** one full statement cycle reconciles for every bank and card account.
 
 **Matching downloads to your entries** can't rely on the amount and a fixed date window. In a test against 20 months of a real checking account's bank history, more than half of the bank's rows shared their amount with another row, because recurring bills repeat. Matching on the amount and nearest date paired many bills with the wrong month. Each payee also has its own delay: direct debits post the same day, mailed bill payments clear 6 to 24 days after the date entered, and some payers take longer still. The matcher works like this:
 
@@ -322,8 +322,7 @@ Keep both systems current through three month-ends. **Done when** all three matc
 1. Is use on two computers at once needed? This plan assumes one user on one computer at a time. More would need a small sync service.
 2. Is investment performance (rate of return) needed, or only holdings, income and gains?
 3. Which Linux package format: AppImage or Flatpak? Either can bundle Qt 6.12.
-4. Show pending transactions? They could appear greyed out in the Downloaded panel, display-only and refreshed on each download, never entered or matched.
-5. When a payee's category changes, offer to recategorize that payee's past uncategorized transactions (as Quicken's "Offer to update past transactions" does)? Only if it's actually used.
+4. When a payee's category changes, offer to recategorize that payee's past uncategorized transactions (as Quicken's "Offer to update past transactions" does)? Only if it's actually used.
 
 ## Sources
 

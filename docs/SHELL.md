@@ -90,7 +90,7 @@ Fixed behavior, with no setting:
 
 Not carried over: Quicken's display choices (classic menus, tabs, toolbar, sidebar, sounds, animation, pop-up registers, row height, fonts and colors, which follow the system), startup downloads (feeds sync daily in the background), a startup password, automatic split data, the automatic decimal point, remembered register filters, Quicken's suggested payee names, calendar and address book payee lists, money market funds as cash, and investment download options (lot assignment, split detection and portfolio comparison, to reconsider in phase 6).
 
-Open, in the [plan's open decisions](PLAN.md#open-decisions): whether to show pending transactions, and whether to offer recategorizing past uncategorized transactions when a payee's category changes.
+Pending transactions are never shown: SimpleFIN doesn't promise a pending item keeps its ID when it posts. Open, in the [plan's open decisions](PLAN.md#open-decisions): whether to offer recategorizing past uncategorized transactions when a payee's category changes.
 
 ## Acceptance checks
 
