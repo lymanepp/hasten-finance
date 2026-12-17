@@ -3,7 +3,7 @@
 #
 #   tools/dev/run build [release|debug|checked]   configure and build (default: debug)
 #   tools/dev/run test  [release|debug|checked]   build, then run the tests
-#   tools/dev/run app   [release|debug|checked]   build, then open the app
+#   tools/dev/run app   [release|debug|checked] [file.hasten]   build, then open the app (a file opens read-only)
 #   tools/dev/run prototype [kind] [options]      build, then open the register prototype
 #   tools/dev/run shell                           a shell inside the container
 #   tools/dev/run <command...>                    any other command
@@ -70,7 +70,7 @@ configure_and_build() {
 case "${1:-}" in
     build) configure_and_build "${2:-}" ;;
     test)  configure_and_build "${2:-}"; in_container ctest --test-dir "$build_dir" --output-on-failure ;;
-    app)   configure_and_build "${2:-}"; in_container "$build_dir/src/app/hasten" ;;
+    app)   configure_and_build "${2:-}"; in_container "$build_dir/src/app/hasten" "${@:3}" ;;
     prototype)
         kind=release
         [[ "${2:-}" =~ ^(release|debug|checked)$ ]] && { kind="$2"; shift; }

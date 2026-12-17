@@ -1,0 +1,45 @@
+# Application shell and account navigation
+
+The next milestone is a keyboard-usable shell with an account list and a read-only register. The first end-to-end task is to follow a transfer from checking to a credit card and return to the original line. Full editing and live bank sync come later. Use the local ledger throughout, including when offline.
+
+## First read-only preview
+
+The Accounts dock can be dragged, floated, hidden or placed on either side from View. Its layout persists between launches. Start with sample data or use File → Open ledger for a local read-only snapshot. All accounts use a register for now. The account bar shows current total value including holdings. The register shows running cash and gives each split its own selectable row. A dedicated investments view is planned later.
+
+The following sections describe the target behavior. Filtering, a collapsed split chooser, editing and full shortcut coverage remain future work.
+
+## Moving between accounts
+
+- Show a persistent account list beside the active register. Show the account name and balance using the shared balance calculation. Keep the active account highlighted even when focus moves into the register.
+- Focus the list with Ctrl+A from the register. Arrow keys move through names, typing finds an account, Enter opens it and focuses its register, and Escape returns without changing accounts. Clicking an account opens it directly.
+- Remember the selected transaction, split, scroll position and filters per account. Back and Forward (Alt+Left and Alt+Right) restore specific visits, including the focused pane. Record completed jumps only. A new jump after Back clears Forward.
+- Use stable ledger IDs for navigation. Sorting and renaming must preserve the target. If a saved target has disappeared, open the account and explain that the original selection is unavailable.
+
+## Go to Matching Transfer
+
+Expose the same command in the transaction menu, row context menu and keyboard map. Follow the selected split's partner to its transaction and owning account. Select and reveal the partner line, expanding splits as needed. Never infer a match from amount, date, payee or provider IDs.
+
+If a row has one transfer, jump directly. With several, let the user choose a transfer line by keyboard, showing destination, amount and memo. Cancel leaves the original selection and history intact. On a specific split, follow only that line. Disable the command for ordinary entries. For an unresolved transfer, explain that the partner needs review and stay put.
+
+If a filter hides the target, temporarily reveal it with a visible indication and preserve the saved filter. Back must restore the original view even after several jumps. When editing arrives, resolve unsaved changes before leaving and allow cancellation.
+
+## Keyboard preferences
+
+Offer **Quicken Standard** by default for long-time users and **Windows Standard** as an alternative on both Linux and Windows. Save the choice locally. Route shortcuts through shared actions so menus and shortcut hints change with the preference. A focused text editor retains ordinary editing shortcuts, including Select All. Never dispatch a second command after the editor consumes a key.
+
+| Context | Quicken Standard | Windows Standard |
+| --- | --- | --- |
+| Selected transfer | Ctrl+X or Ctrl+Shift+X | Ctrl+Shift+X |
+| Account list and history | Ctrl+A, Alt+Left, Alt+Right | Same |
+| Register commands as features arrive | Ctrl+C categories, Ctrl+Y securities, Ctrl+V void | Ctrl+C copy, Ctrl+V paste, Ctrl+X cut where supported |
+| Undo and report navigation | Reserve Ctrl+Z for report QuickZoom pending verification | Ctrl+Z undo |
+
+The shell milestone covers account and transfer navigation and switching profiles. Leave unsupported commands inactive. Verify the remaining bindings against the user's Quicken version before implementing them, especially Ctrl+V and Ctrl+Y. Quicken's [setup preferences](https://info.quicken.com/win/setup-preferences) and [shortcut reference](https://info.quicken.com/win/keyboard-shortcuts-in-quicken) disagree on the paste key. Its [transfer instructions](https://info.quicken.com/win/how-do-i-transfer-money-between-accounts) document Ctrl+Shift+X and selecting a split line.
+
+## Acceptance checks
+
+Use generated accounts on Linux and Windows. Complete each path without a mouse.
+
+1. Open checking, scroll, follow a transfer to a filtered credit card register, then go Back and Forward. Verify the exact lines, focus, scroll position and saved filters.
+2. Follow each leg of a split with two equal payments to different accounts. Check cancellation, an unpaired import and an ordinary expense. No navigation action changes the ledger.
+3. Switch profiles, restart and check the menu hints and both transfer shortcuts. Confirm Ctrl+X cuts selected text in an editor and never navigates while editing.
