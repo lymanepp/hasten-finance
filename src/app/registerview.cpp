@@ -16,6 +16,8 @@
 #include <QSettings>
 #include <QTimer>
 
+#include <memory>
+
 namespace {
 // The columns that can be hidden, by the names kept in the settings.
 const std::pair<int, const char*> kOptional[] = {
@@ -71,7 +73,14 @@ void RegisterView::applyColumns()
 // column or Payment and Deposit.
 void RegisterView::chooseColumns(const QPoint& at)
 {
-    QMenu menu(this);
+    std::unique_ptr<QMenu> menu(columnMenu());
+    menu->exec(horizontalHeader()->viewport()->mapToGlobal(at));
+}
+
+QMenu* RegisterView::columnMenu()
+{
+    auto* chooser = new QMenu(this);
+    QMenu& menu = *chooser;
     menu.setObjectName(QStringLiteral("columnChooser"));
     QSettings settings;
     const auto hidden = settings.value(QStringLiteral("hiddenColumns")).toStringList();
@@ -104,7 +113,7 @@ void RegisterView::chooseColumns(const QPoint& at)
             applyColumns();
         });
     }
-    menu.exec(horizontalHeader()->viewport()->mapToGlobal(at));
+    return chooser;
 }
 
 bool RegisterView::opensSplits(const QModelIndex& index) const
@@ -137,7 +146,23 @@ bool RegisterView::record()
     const int column = currentIndex().isValid() ? currentIndex().column() : int(RegisterModel::Date);
     qint64 id = 0;
     try {
-        id = model_->record();
+        try {
+            id = model_->record();
+        } catch (const RegisterModel::UnknownCategory& unknown) {
+            // Offer to create it, as income or an expense by which way the
+            // money goes.
+            const bool income = model_->draftIsIncome();
+            QMessageBox box(QMessageBox::Question, tr("New category"),
+                            income ? tr("“%1” isn't a category yet. Create it as an income category?").arg(unknown.path)
+                                   : tr("“%1” isn't a category yet. Create it as an expense category?").arg(unknown.path),
+                            QMessageBox::Yes | QMessageBox::Cancel, this);
+            box.setObjectName(QStringLiteral("newCategory"));
+            box.button(QMessageBox::Yes)->setText(tr("&Create"));
+            if (box.exec() != QMessageBox::Yes)
+                return false;
+            model_->createCategory(unknown.path, income);
+            id = model_->record();
+        }
     } catch (const std::exception& error) {
         QMessageBox::warning(this, tr("Can't record this transaction"), QString::fromUtf8(error.what()));
         return false;
@@ -266,10 +291,14 @@ void RegisterView::keyPressEvent(QKeyEvent* event)
                 QTableView::edit(current);
             return;
         }
-        if (key == Qt::Key_Escape && model_->draftRow() >= 0) {
-            model_->discard();
-            return;
-        }
+    }
+    // Escape abandons the changes, even when it reaches the table rather
+    // than the open field (as when Wayland hands back the focus late).
+    if (key == Qt::Key_Escape && event->modifiers() == Qt::NoModifier && model_->draftRow() >= 0) {
+        if (state() == EditingState && delegate_->editor())
+            QTableView::closeEditor(delegate_->editor(), QAbstractItemDelegate::NoHint);
+        model_->discard();
+        return;
     }
     QTableView::keyPressEvent(event);
 }
@@ -301,7 +330,10 @@ void RegisterView::focusInEvent(QFocusEvent* event)
 void RegisterView::closeEditor(QWidget* editor, QAbstractItemDelegate::EndEditHint hint)
 {
     const QModelIndex current = currentIndex();
-    const bool onDraft = current.isValid() && current.row() == model_->draftRow();
+    // Only the changed row's own field records or abandons it: returning to
+    // that row closes the field opened on another one the same way.
+    const bool onDraft = current.isValid() && current.row() == model_->draftRow()
+        && editor && editor->property("registerRow").toInt() == model_->draftRow();
     switch (hint) {
     case QAbstractItemDelegate::EditNextItem:
     case QAbstractItemDelegate::EditPreviousItem: {
@@ -337,7 +369,14 @@ RegisterDelegate::RegisterDelegate(RegisterModel* model, QObject* parent)
 {
 }
 
-QWidget* RegisterDelegate::createEditor(QWidget* parent, const QStyleOptionViewItem&, const QModelIndex& index) const
+QWidget* RegisterDelegate::createEditor(QWidget* parent, const QStyleOptionViewItem& option, const QModelIndex& index) const
+{
+    QWidget* editor = makeEditor(parent, option, index);
+    editor->setProperty("registerRow", index.row()); // Editors close when the rows reload.
+    return editor;
+}
+
+QWidget* RegisterDelegate::makeEditor(QWidget* parent, const QStyleOptionViewItem&, const QModelIndex& index) const
 {
     const int column = index.column();
     if (column == RegisterModel::Date) {

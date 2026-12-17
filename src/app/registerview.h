@@ -5,6 +5,7 @@
 #include <QStyledItemDelegate>
 #include <QTableView>
 
+class QMenu;
 class RegisterDelegate;
 class RegisterModel;
 
@@ -30,6 +31,9 @@ public:
     void deleteCurrent();
     // Shows the columns chosen on this computer.
     void applyColumns();
+    // The header's right-click menu: columns to show, and one Amount column
+    // or Payment and Deposit. The caller owns it.
+    QMenu* columnMenu();
 
 signals:
     void recorded();                // A change was saved, so balances changed.
@@ -70,6 +74,8 @@ protected:
     bool eventFilter(QObject* object, QEvent* event) override;
 
 private:
+    QWidget* makeEditor(QWidget* parent, const QStyleOptionViewItem& option, const QModelIndex& index) const;
+
     RegisterModel* model_;
     mutable QPointer<QWidget> editor_;
 };

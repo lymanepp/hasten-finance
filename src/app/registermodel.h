@@ -5,6 +5,7 @@
 #include <QDate>
 #include <QHash>
 #include <optional>
+#include <stdexcept>
 #include <vector>
 
 namespace core { class Ledger; }
@@ -31,6 +32,9 @@ public:
         bool unpaired = false;  // A transfer whose other side isn't linked: on the review list.
         qint64 categoryId = 0;  // 0 when uncategorized or a transfer.
         bool transfer = false;
+        // The other side is a line of a split, or an investment action,
+        // so it can't follow a change of amount or date from here.
+        bool partnerFixed = false;
     };
     struct Row {
         std::vector<Part> parts;
@@ -47,6 +51,12 @@ public:
         int transfers() const;
         bool unpaired() const; // Any line is a transfer with no linked other side.
         bool anyTransfer() const;
+    };
+
+    // A category typed that isn't in the list yet: it can be created.
+    struct UnknownCategory : std::runtime_error {
+        explicit UnknownCategory(const QString& path);
+        QString path;
     };
 
     explicit RegisterModel(QObject* parent) : QAbstractTableModel(parent) {}
@@ -81,8 +91,13 @@ public:
     void discard();
     // Deletes a transaction and reloads. Throws with nothing changed.
     void remove(int row);
-    // Category paths, such as "Auto:Fuel", for completing what's typed.
+    // Category paths, such as "Auto:Fuel", and then open accounts as
+    // "[Name]" transfers, for completing what's typed.
     const QStringList& categories() const { return categoryNames_; }
+    // Adds a category and reloads, keeping the draft. Throws if it can't.
+    void createCategory(const QString& path, bool income);
+    // Whether the draft is money coming in, for a new category's kind.
+    bool draftIsIncome() const { return draft_ && draft_->cents > 0; }
     // The date a new transaction starts with: the last one entered, or today.
     QDate newDate() const { return lastDate_.isValid() ? lastDate_ : QDate::currentDate(); }
 
@@ -101,5 +116,6 @@ private:
     std::optional<Draft> draft_;
     QStringList categoryNames_;
     QHash<QString, qint64> categoryIds_; // Case-folded path to ID.
+    QHash<QString, qint64> accountIds_;  // Case-folded name to ID.
     QDate lastDate_;
 };
