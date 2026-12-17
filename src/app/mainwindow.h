@@ -33,6 +33,9 @@ private:
     void fillAccounts();
     void find(int direction, bool fromCurrent);
     void goToDate();
+    void followTransfer();
+    void showSplit(int row, int part);
+    QAction* split_;
     QWidget* findBar_;
     QLineEdit* findText_;
     QLabel* findStatus_;

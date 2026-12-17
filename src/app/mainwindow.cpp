@@ -3,6 +3,7 @@
 #include "product.h"
 #include "dateedit.h"
 #include "registermodel.h"
+#include "splitdialog.h"
 #include "core/balances.h"
 #include "core/ledger.h"
 #include "core/money.h"
@@ -193,14 +194,20 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
     forward_ = go->addAction(tr("Forward"), this, [this] { travel(future_, past_); });
     back_->setShortcut(QKeySequence(Qt::ALT | Qt::Key_Left));
     forward_->setShortcut(QKeySequence(Qt::ALT | Qt::Key_Right));
-    transfer_ = go->addAction(tr("Go to Matching Transfer"), this, [this] {
-        const auto& line = model_->line(table_->currentIndex().row());
-        navigate(line.destination, line.partner);
-    });
+    auto* transaction = menuBar()->addMenu(tr("&Transaction"));
+    split_ = transaction->addAction(tr("&Split…"), this, [this] { showSplit(table_->currentIndex().row(), 0); });
+    split_->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_S));
+    transfer_ = transaction->addAction(tr("Go to Matching &Transfer"), this, &MainWindow::followTransfer);
     for (auto* action : {back_, forward_, transfer_})
         bar->addAction(action);
     table_->setContextMenuPolicy(Qt::ActionsContextMenu);
+    table_->addAction(split_);
     table_->addAction(transfer_);
+    // Double-clicking a split transaction opens its Split window.
+    connect(table_, &QTableView::doubleClicked, this, [this](const QModelIndex& index) {
+        if (model_->line(index.row()).isSplit())
+            showSplit(index.row(), 0);
+    });
     auto* keys = view->addMenu(tr("Keyboard shortcuts"));
     auto* group = new QActionGroup(this);
     const auto configure = [this](bool windows) {
@@ -404,13 +411,48 @@ void MainWindow::goToDate()
         return;
     }
     const int target = model_->firstOnOrAfter(date.toString(Qt::ISODate));
-    navigate(active_, model_->line(target).id);
+    navigate(active_, model_->line(target).id());
+}
+
+// Follows the selected transaction's transfer. With one transfer line it
+// jumps straight to the other side; with several, the Split window opens on
+// the first so one can be chosen.
+void MainWindow::followTransfer()
+{
+    const int row = table_->currentIndex().row();
+    if (row < 0)
+        return;
+    const auto& parts = model_->line(row).parts;
+    const auto first = std::find_if(parts.begin(), parts.end(), [](const auto& part) { return part.destination != 0; });
+    if (first == parts.end())
+        return;
+    if (model_->line(row).transfers() == 1) {
+        navigate(first->destination, first->partner);
+        return;
+    }
+    showSplit(row, static_cast<int>(first - parts.begin()));
+}
+
+// Opens the Split window on a transaction, with one of its lines selected.
+// Choosing a transfer line there follows it.
+void MainWindow::showSplit(int row, int part)
+{
+    if (row < 0)
+        return;
+    const RegisterModel::Row line = model_->line(row); // A copy: following a transfer reloads the model.
+    SplitDialog dialog(line, part, this);
+    if (dialog.exec() == QDialog::Accepted && dialog.chosen() >= 0) {
+        const auto& chosen = line.parts[static_cast<size_t>(dialog.chosen())];
+        navigate(chosen.destination, chosen.partner);
+    } else {
+        table_->setFocus();
+    }
 }
 
 MainWindow::Visit MainWindow::current() const
 {
     const auto row = table_->currentIndex().row();
-    return {active_, row < 0 ? 0 : model_->line(row).id, table_->verticalScrollBar()->value()};
+    return {active_, row < 0 ? 0 : model_->line(row).id(), table_->verticalScrollBar()->value()};
 }
 
 bool MainWindow::showVisit(Visit visit)
@@ -445,9 +487,21 @@ bool MainWindow::showVisit(Visit visit)
     if (visit.scroll >= 0)
         table_->verticalScrollBar()->setValue(visit.scroll);
     table_->setFocus();
-    statusBar()->showMessage(row < 0 && visit.split ? tr("The selected line is unavailable.")
-        : tr("Read-only   •   %1 register lines   •   Account balances as of %2")
-            .arg(model_->rowCount()).arg(QDate::currentDate().toString(Qt::ISODate)));
+    QString message = tr("Read-only   •   %1 transactions   •   Account balances as of %2")
+                          .arg(model_->rowCount()).arg(QDate::currentDate().toString(Qt::ISODate));
+    if (row < 0 && visit.split) {
+        message = tr("The selected line is unavailable.");
+    } else if (row >= 0 && visit.split && model_->line(row).isSplit()) {
+        // Arriving at one line of a split: say which.
+        const auto& parts = model_->line(row).parts;
+        for (size_t i = 0; i < parts.size(); ++i) {
+            if (parts[i].split == visit.split) {
+                message = tr("Line %1 of %2 in this split: %3 %4   (Ctrl+S shows the split)")
+                              .arg(i + 1).arg(parts.size()).arg(parts[i].category, parts[i].amount);
+            }
+        }
+    }
+    statusBar()->showMessage(message);
     updateActions();
     return true;
 }
@@ -484,7 +538,8 @@ void MainWindow::updateActions()
     back_->setEnabled(!past_.empty());
     forward_->setEnabled(!future_.empty());
     const int row = table_->currentIndex().row();
-    transfer_->setEnabled(row >= 0 && model_->line(row).destination != 0);
+    transfer_->setEnabled(row >= 0 && model_->line(row).transfers() > 0);
+    split_->setEnabled(row >= 0);
 }
 void MainWindow::showAbout()
 {

@@ -4,9 +4,9 @@ The next milestone is a keyboard-usable shell with an account list and a read-on
 
 ## First read-only preview
 
-The Accounts dock can be dragged, floated, hidden or placed on either side from View. Its layout persists between launches. Start with sample data or use File → Open ledger for a local read-only snapshot. All accounts use a register for now. The account bar shows current total value including holdings. The register shows running cash and gives each split its own selectable row. A dedicated investments view is planned later.
+The Accounts dock can be dragged, floated, hidden or placed on either side from View. Its layout persists between launches. Start with sample data or use File → Open ledger for a local read-only snapshot. All accounts use a register for now. The account bar shows current total value including holdings. The register shows one row per transaction with a running cash balance, as in Quicken; a split transaction shows "--Split--" and its total. A dedicated investments view is planned later.
 
-The following sections describe the target behavior. Filtering, a collapsed split chooser, editing and full shortcut coverage remain future work.
+The following sections describe the target behavior. Filtering, editing and full shortcut coverage remain future work.
 
 ## Moving between accounts
 
@@ -22,6 +22,12 @@ Expose the same command in the transaction menu, row context menu and keyboard m
 If a row has one transfer, jump directly. With several, let the user choose a transfer line by keyboard, showing destination, amount and memo. Cancel leaves the original selection and history intact. On a specific split, follow only that line. Disable the command for ordinary entries. For an unresolved transfer, explain that the partner needs review and stay put.
 
 If a filter hides the target, temporarily reveal it with a visible indication and preserve the saved filter. Back must restore the original view even after several jumps. When editing arrives, resolve unsaved changes before leaving and allow cancellation.
+
+## Split transactions
+
+A split transaction is one register row, showing "--Split--" in the category column and the transaction's total, as in Quicken. **Split (Ctrl+S)**, the context menu or a double-click opens the Split window: each line's category or transfer account, memo and amount, and the total. It is read-only until editing arrives (phase 3b), when it becomes where lines are added and changed.
+
+Go to Matching Transfer on a split with one transfer line jumps straight to the other side. With several, it opens the Split window on the first transfer line; arrow keys pick one, and Enter, Ctrl+X or Go to Transfer follows it, while Escape cancels. Arriving at a split from the other side selects the transaction, and the status bar names the line, such as "Line 2 of 2 in this split".
 
 ## Find and Go to Date
 

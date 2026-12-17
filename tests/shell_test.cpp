@@ -9,7 +9,9 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QSettings>
+#include <QStatusBar>
 #include <QTableView>
+#include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
@@ -34,7 +36,10 @@ private slots:
         QVERIFY(dock && accounts && table);
         QCOMPARE(window.dockWidgetArea(dock), Qt::LeftDockWidgetArea);
         QCOMPARE(accounts->currentItem()->text(0), QStringLiteral("Checking"));
-        QCOMPARE(table->model()->rowCount(), 7);
+        // One row per transaction; the two-line allocation is one "--Split--" row.
+        QCOMPARE(table->model()->rowCount(), 6);
+        QCOMPARE(table->model()->index(4, 2).data().toString(), QStringLiteral("--Split--"));
+        QCOMPARE(table->model()->index(4, 4).data().toString(), QStringLiteral("-400.00"));
         // Grouped with totals; the closed account is hidden until asked for.
         const auto headings = [accounts] {
             QStringList names;
@@ -56,14 +61,14 @@ private slots:
         QCOMPARE(accounts->currentItem()->text(0), QStringLiteral("Checking"));
         // A transfer to a closed account opens it, though the list doesn't show it.
         auto* title = window.findChild<QLabel*>(QStringLiteral("registerTitle"));
-        table->setCurrentIndex(table->model()->index(6, 0));
+        table->setCurrentIndex(table->model()->index(5, 0));
         QTest::keyClick(table, Qt::Key_X, Qt::ControlModifier);
         QCOMPARE(title->text(), QStringLiteral("Old savings (closed)"));
         QCOMPARE(table->currentIndex().siblingAtColumn(2).data().toString(), QStringLiteral("[Checking]"));
         QVERIFY(accounts->selectedItems().isEmpty());
         QTest::keyClick(table, Qt::Key_X, Qt::ControlModifier);
         QCOMPARE(title->text(), QStringLiteral("Checking"));
-        QCOMPARE(table->currentIndex().row(), 6);
+        QCOMPARE(table->currentIndex().row(), 5);
         QTest::keyClick(table, Qt::Key_Left, Qt::AltModifier);
         QCOMPARE(title->text(), QStringLiteral("Old savings (closed)"));
         QTest::keyClick(table, Qt::Key_Left, Qt::AltModifier);
@@ -76,16 +81,19 @@ private slots:
         table->setCurrentIndex(table->model()->index(0, 0));
         QTest::keyClick(table, Qt::Key_F, Qt::ControlModifier);
         QVERIFY(findText->isVisible() && findText->hasFocus());
-        QTest::keyClicks(findText, QStringLiteral("ALLOCATION"));
-        QCOMPARE(table->currentIndex().row(), 4);
+        QTest::keyClicks(findText, QStringLiteral("TRANSFER"));
+        QCOMPARE(table->currentIndex().row(), 2);
         QCOMPARE(findStatus->text(), QStringLiteral("1 of 2"));
         QTest::keyClick(findText, Qt::Key_Return);
         QCOMPARE(table->currentIndex().row(), 5);
         QTest::keyClick(findText, Qt::Key_Return);
-        QCOMPARE(table->currentIndex().row(), 4);
+        QCOMPARE(table->currentIndex().row(), 2);
         QTest::keyClick(findText, Qt::Key_Return, Qt::ShiftModifier);
         QCOMPARE(table->currentIndex().row(), 5);
         QTest::keyClick(findText, Qt::Key_F3);
+        QCOMPARE(table->currentIndex().row(), 2);
+        findText->clear();
+        QTest::keyClicks(findText, QStringLiteral("[Brokerage]")); // Inside a split.
         QCOMPARE(table->currentIndex().row(), 4);
         findText->clear();
         QTest::keyClicks(findText, QStringLiteral("3,200"));
@@ -128,7 +136,7 @@ private slots:
             QTest::keyClick(edit, Qt::Key_T);
         });
         QCOMPARE(shown, QStringLiteral("2026-01-12"));
-        QCOMPARE(table->currentIndex().row(), 6);
+        QCOMPARE(table->currentIndex().row(), 5);
         goToDate([&](QLineEdit* edit) {
             QTest::keyClick(edit, Qt::Key_M);
             shown = edit->text();
@@ -140,18 +148,55 @@ private slots:
         for (int back = 0; back < 3; ++back)
             QTest::keyClick(table, Qt::Key_Left, Qt::AltModifier);
         QCOMPARE(table->currentIndex().row(), 1);
-        for (int row : {4, 5}) {
-            table->setCurrentIndex(table->model()->index(row, 0));
-            QTest::keyClick(table, Qt::Key_X, Qt::ControlModifier);
-            QCOMPARE(accounts->currentItem()->text(0), row == 4 ? QStringLiteral("Savings") : QStringLiteral("Brokerage"));
+
+        // A dialog opened by a key: `act` runs inside it.
+        const auto inDialog = [&](const std::function<void(QWidget*)>& act, const std::function<void()>& press) {
+            window.activateWindow(); // The offscreen platform doesn't reactivate a window when a dialog closes.
+            QVERIFY(QTest::qWaitForWindowActive(&window));
+            QTimer::singleShot(0, [act] {
+                auto* dialog = QApplication::activeModalWidget();
+                QVERIFY(dialog);
+                act(dialog);
+            });
+            press();
+            window.activateWindow();
+            QVERIFY(QTest::qWaitForWindowActive(&window));
+        };
+
+        // The Split window lists the lines and the total; Escape closes it.
+        table->setCurrentIndex(table->model()->index(4, 0));
+        int lines = 0;
+        QString total;
+        inDialog([&](QWidget* dialog) {
+            auto* split = dialog->findChild<QTableWidget*>();
+            lines = split->rowCount();
+            total = dialog->findChild<QLabel*>()->text();
+            QTest::keyClick(split, Qt::Key_Escape);
+        }, [&] { QTest::keyClick(table, Qt::Key_S, Qt::ControlModifier); });
+        QCOMPARE(lines, 2);
+        QCOMPARE(total, QStringLiteral("Total: -400.00"));
+        QCOMPARE(table->currentIndex().row(), 4);
+
+        // Ctrl+X on a split with two transfers opens the Split window to choose one.
+        for (int line : {0, 1}) {
+            inDialog([line](QWidget* dialog) {
+                auto* split = dialog->findChild<QTableWidget*>();
+                QCOMPARE(split->currentRow(), 0);
+                if (line == 1)
+                    QTest::keyClick(split, Qt::Key_Down);
+                QTest::keyClick(split, Qt::Key_Return);
+            }, [&] { QTest::keyClick(table, Qt::Key_X, Qt::ControlModifier); });
+            QCOMPARE(accounts->currentItem()->text(0), line == 0 ? QStringLiteral("Savings") : QStringLiteral("Brokerage"));
             QCOMPARE(table->currentIndex().siblingAtColumn(2).data().toString(), QStringLiteral("[Checking]"));
             QTest::keyClick(table, Qt::Key_Left, Qt::AltModifier);
-            QCOMPARE(table->currentIndex().row(), row);
+            QCOMPARE(table->currentIndex().row(), 4);
         }
         QTest::keyClick(table, Qt::Key_Right, Qt::AltModifier);
         QCOMPARE(accounts->currentItem()->text(0), QStringLiteral("Brokerage"));
+        // From the other side, the jump lands on the split and says which line.
         QTest::keyClick(table, Qt::Key_X, Qt::ControlModifier | Qt::ShiftModifier);
-        QCOMPARE(table->currentIndex().row(), 5);
+        QCOMPARE(table->currentIndex().row(), 4);
+        QVERIFY(window.statusBar()->currentMessage().startsWith(QStringLiteral("Line 2 of 2 in this split: [Brokerage]")));
         QTest::keyClick(table, Qt::Key_A, Qt::ControlModifier);
         QVERIFY(accounts->hasFocus());
         QTest::keyClick(accounts, Qt::Key_Down);
