@@ -1,6 +1,6 @@
 # Follow-up design review — Daily investment prices
 
-December 16, 2026 · Adopted into [Phase 6](PLAN.md#phase-6-investments) on 2026-12-17, to be reviewed again before that phase starts · Follow-up to the [design and database review](DESIGN_REVIEW.md)
+December 16, 2026 · Adopted into [Phase 6](PLAN.md#phase-6-investments) on 2026-12-17. **Its provider choice is superseded** by the [provider review](QUOTE_PROVIDER_REVIEW.md): Massive and Tiingo require deleting stored prices when a plan ends. The rest still applies · Follow-up to the [design and database review](DESIGN_REVIEW.md)
 
 ## Recommendation
 
