@@ -51,7 +51,7 @@ These are median database times in a release build on Linux, leaving out screen 
 3. **Compute balances; don't store them.** At these speeds cached totals aren't needed, and they are a common source of wrong balances.
 4. **Index for the real screens:** account and date, category and date, plus full-text search.
 5. **Store money as whole cents.** Shares and prices are stored as scaled whole numbers. This is both exact and fast.
-6. **Test speed on every change.** The release build's tests fail if an operation exceeds its budget on a generated dataset the size of the reference file, or twice its budget on a 10× copy (`tests/speed_test`).
+6. **Test speed on every change.** The release build's tests fail if an operation exceeds its budget on a generated dataset the size of the reference file, or twice its budget on a 10× copy (`tests/speed_test`). They run on the target machines, with `tools/dev/run test release` and `tools/dev/run-windows test`, ideally idle. CI builds them but skips them: shared runners' times vary too much to judge a budget.
 
 ## Architecture
 
@@ -175,7 +175,7 @@ Settle the database before any permanent code depends on it, because it is the h
 - [x] Write the design as a short document with a table diagram, the rules each table enforces, and the reason for each decision. **Completed** in [DATABASE.md](DATABASE.md)
 - [x] Walk through hard cases on paper: a 19-line split, a transfer inside a split, a credit card payment, a reinvested dividend, a stock split, an unmatched 1990s transfer, and a duplicate download. **Completed** in DATABASE.md, "Hard cases", and in the tests
 - [x] Load the full Quicken export into the draft database on a private machine and check the totals. **Completed** with the importer and validator
-- [ ] Rerun the speed tests on the draft, including the 10× copy. *`tests/speed_test` measures every budget on the real schema and runs in release builds. The reference-sized file and the real export pass every budget. The 10× copy is over on four operations, measured while another job used most of the machine; to be rerun on an idle machine*
+- [ ] Rerun the speed tests on the draft, including the 10× copy. *`tests/speed_test` measures every budget on the real schema and runs in release builds. The reference-sized file and the real export pass every budget. The 10× copy is over on four operations, measured while another job used most of the machine. On GitHub's less loaded runner it met every budget except all-account balances (205 ms against 200), since made about a fifth faster; to be rerun on an idle machine*
 - [x] Try to break it: save unbalanced splits, orphaned transfers and half-finished edits, and confirm that the database refuses them. **Completed** in `tests/ledger_test.cpp`
 - [x] Get an independent review from someone, or a second AI model, that didn't write the design. **Completed:** [DESIGN_REVIEW.md](DESIGN_REVIEW.md)
 - [x] Fix the findings and record the approval. **Completed:** all eight findings fixed and tested (responses in [DESIGN_REVIEW.md](DESIGN_REVIEW.md)); the design was approved on 2026-12-17

@@ -195,6 +195,12 @@ void testImport()
     const core::Date asOf = 2026y / December / 16;
     check(core::accountBalance(db, 1, asOf) == 237500, "checking balance");
     check(core::accountBalance(db, 3, asOf) == 113850, "brokerage balance: cash plus market value");
+    {
+        bool same = true;
+        for (const auto& [account, balance] : core::accountBalances(db, asOf))
+            same = same && balance == core::accountBalance(db, account, asOf);
+        check(same, "every account's balance in one pass equals each one alone");
+    }
 
     check(validate::sourceIdentity(db, kFile).passed, "same QIF bytes");
     check(!validate::sourceIdentity(db, "different").passed, "different export");
