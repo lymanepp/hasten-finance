@@ -82,11 +82,27 @@ CREATE TABLE invest_action (
     shares_sign INTEGER NOT NULL CHECK (shares_sign IN (-1, 0, 1))
 ) STRICT, WITHOUT ROWID;
 
+CREATE TABLE memorized_line (
+    id INTEGER PRIMARY KEY,
+    memorized_id INTEGER NOT NULL REFERENCES memorized_payee (id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    category_id INTEGER REFERENCES category (id),
+    transfer_account_id INTEGER REFERENCES account (id),
+    memo TEXT NOT NULL DEFAULT '',
+    CHECK (category_id IS NULL OR transfer_account_id IS NULL),
+    UNIQUE (memorized_id, seq)
+) STRICT;
+
+CREATE TABLE memorized_line_tag (
+    line_id INTEGER NOT NULL REFERENCES memorized_line (id) ON DELETE CASCADE,
+    tag_id INTEGER NOT NULL REFERENCES tag (id),
+    PRIMARY KEY (line_id, tag_id)
+) STRICT, WITHOUT ROWID;
+
 CREATE TABLE memorized_payee (
     id INTEGER PRIMARY KEY,
     payee TEXT NOT NULL UNIQUE COLLATE NOCASE,
-    memo TEXT NOT NULL DEFAULT '',
-    lines TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(lines)) -- [{category, transfer, memo, amount}]
+    memo TEXT NOT NULL DEFAULT ''
 ) STRICT;
 
 CREATE TABLE price (
@@ -183,6 +199,12 @@ CREATE UNIQUE INDEX category_name ON category (ifnull(parent_id, 0), name);
 CREATE INDEX change_log_group ON change_log (group_id);
 
 CREATE INDEX invest_security ON invest (security_id);
+
+CREATE INDEX memorized_line_category ON memorized_line (category_id) WHERE category_id IS NOT NULL;
+
+CREATE INDEX memorized_line_tag_tag ON memorized_line_tag (tag_id);
+
+CREATE INDEX memorized_line_transfer ON memorized_line (transfer_account_id) WHERE transfer_account_id IS NOT NULL;
 
 CREATE INDEX review_open ON review (txn_id, kind) WHERE resolved = 0;
 
@@ -391,12 +413,72 @@ BEGIN
     FROM session_state;
 END;
 
+CREATE TRIGGER memorized_line_log_delete AFTER DELETE ON memorized_line
+WHEN (SELECT logging FROM session_state) = 1
+BEGIN
+    INSERT INTO change_log (group_id, table_name, row_id, action, before, after)
+    SELECT group_id, 'memorized_line', OLD.id, 'delete',
+           json_object('id', OLD.id, 'memorized_id', OLD.memorized_id, 'seq', OLD.seq, 'category_id', OLD.category_id, 'transfer_account_id', OLD.transfer_account_id, 'memo', OLD.memo),
+           NULL
+    FROM session_state;
+END;
+
+CREATE TRIGGER memorized_line_log_insert AFTER INSERT ON memorized_line
+WHEN (SELECT logging FROM session_state) = 1
+BEGIN
+    INSERT INTO change_log (group_id, table_name, row_id, action, before, after)
+    SELECT group_id, 'memorized_line', NEW.id, 'insert',
+           NULL,
+           json_object('id', NEW.id, 'memorized_id', NEW.memorized_id, 'seq', NEW.seq, 'category_id', NEW.category_id, 'transfer_account_id', NEW.transfer_account_id, 'memo', NEW.memo)
+    FROM session_state;
+END;
+
+CREATE TRIGGER memorized_line_log_update AFTER UPDATE ON memorized_line
+WHEN (SELECT logging FROM session_state) = 1
+BEGIN
+    INSERT INTO change_log (group_id, table_name, row_id, action, before, after)
+    SELECT group_id, 'memorized_line', NEW.id, 'update',
+           json_object('id', OLD.id, 'memorized_id', OLD.memorized_id, 'seq', OLD.seq, 'category_id', OLD.category_id, 'transfer_account_id', OLD.transfer_account_id, 'memo', OLD.memo),
+           json_object('id', NEW.id, 'memorized_id', NEW.memorized_id, 'seq', NEW.seq, 'category_id', NEW.category_id, 'transfer_account_id', NEW.transfer_account_id, 'memo', NEW.memo)
+    FROM session_state;
+END;
+
+CREATE TRIGGER memorized_line_tag_log_delete AFTER DELETE ON memorized_line_tag
+WHEN (SELECT logging FROM session_state) = 1
+BEGIN
+    INSERT INTO change_log (group_id, table_name, row_id, action, before, after)
+    SELECT group_id, 'memorized_line_tag', OLD.line_id, 'delete',
+           json_object('line_id', OLD.line_id, 'tag_id', OLD.tag_id),
+           NULL
+    FROM session_state;
+END;
+
+CREATE TRIGGER memorized_line_tag_log_insert AFTER INSERT ON memorized_line_tag
+WHEN (SELECT logging FROM session_state) = 1
+BEGIN
+    INSERT INTO change_log (group_id, table_name, row_id, action, before, after)
+    SELECT group_id, 'memorized_line_tag', NEW.line_id, 'insert',
+           NULL,
+           json_object('line_id', NEW.line_id, 'tag_id', NEW.tag_id)
+    FROM session_state;
+END;
+
+CREATE TRIGGER memorized_line_tag_log_update AFTER UPDATE ON memorized_line_tag
+WHEN (SELECT logging FROM session_state) = 1
+BEGIN
+    INSERT INTO change_log (group_id, table_name, row_id, action, before, after)
+    SELECT group_id, 'memorized_line_tag', NEW.line_id, 'update',
+           json_object('line_id', OLD.line_id, 'tag_id', OLD.tag_id),
+           json_object('line_id', NEW.line_id, 'tag_id', NEW.tag_id)
+    FROM session_state;
+END;
+
 CREATE TRIGGER memorized_payee_log_delete AFTER DELETE ON memorized_payee
 WHEN (SELECT logging FROM session_state) = 1
 BEGIN
     INSERT INTO change_log (group_id, table_name, row_id, action, before, after)
     SELECT group_id, 'memorized_payee', OLD.id, 'delete',
-           json_object('id', OLD.id, 'payee', OLD.payee, 'memo', OLD.memo, 'lines', OLD.lines),
+           json_object('id', OLD.id, 'payee', OLD.payee, 'memo', OLD.memo),
            NULL
     FROM session_state;
 END;
@@ -407,7 +489,7 @@ BEGIN
     INSERT INTO change_log (group_id, table_name, row_id, action, before, after)
     SELECT group_id, 'memorized_payee', NEW.id, 'insert',
            NULL,
-           json_object('id', NEW.id, 'payee', NEW.payee, 'memo', NEW.memo, 'lines', NEW.lines)
+           json_object('id', NEW.id, 'payee', NEW.payee, 'memo', NEW.memo)
     FROM session_state;
 END;
 
@@ -416,8 +498,8 @@ WHEN (SELECT logging FROM session_state) = 1
 BEGIN
     INSERT INTO change_log (group_id, table_name, row_id, action, before, after)
     SELECT group_id, 'memorized_payee', NEW.id, 'update',
-           json_object('id', OLD.id, 'payee', OLD.payee, 'memo', OLD.memo, 'lines', OLD.lines),
-           json_object('id', NEW.id, 'payee', NEW.payee, 'memo', NEW.memo, 'lines', NEW.lines)
+           json_object('id', OLD.id, 'payee', OLD.payee, 'memo', OLD.memo),
+           json_object('id', NEW.id, 'payee', NEW.payee, 'memo', NEW.memo)
     FROM session_state;
 END;
 

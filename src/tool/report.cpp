@@ -118,6 +118,10 @@ const std::map<std::string, Kind> kKinds = {
      {"Repeated memorized payees",
       "Quicken can memorize a payee more than once, for example once as a payment and once as a deposit. The first "
       "one was kept."}},
+    {"memorized_link_missing",
+     {"Memorized payees that name something missing",
+      "A memorized payee names a category, account or tag that no longer exists in the file. The payee was kept "
+      "with that part left empty; fill it in or delete the memorized payee."}},
     {"unreadable", {"Unreadable records", "Parts of the file the reader couldn't understand."}},
     {"unknown_account", {"Transfers to unknown accounts", "A transfer names an account that isn't in the file."}},
     {"unknown_security", {"Unknown securities", "An investment action names a security that isn't in the file."}},

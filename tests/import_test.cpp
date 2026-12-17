@@ -81,7 +81,10 @@ const std::string kFile = crlf({
     "D1/ 6'24", "NShrsIn", "YIndex Fund", "^",
     "D1/ 7'24", "NShrsOut", "YIndex Fund", "Q-2", "^",
     "!Type:Prices", "\"IDX\",10.5,\" 2/ 4'24\"", "^", "\"IDX\",,\" 2/ 5'24\"", "^",
-    "!Type:Memorized", "KP", "PCorner Grocery", "T-50.00", "LGroceries", "^",
+    "!Type:Memorized", "KP", "PCorner Grocery", "T-50.00", "LGroceries/Vacation", "^",
+    // A split memorized payee, and one naming a category and tag deleted from Quicken.
+    "KP", "PPaycheck", "T2,000.00", "SSalary", "EGross", "$2,500.00", "S[401k]", "$-500.00", "^",
+    "KP", "POld Store", "T-10.00", "LRetired/Gone", "^",
 });
 
 // Checking 1,000 + 2,000 - 500 - 50 - 50 - 25. Card -80 + 500 - 40 - 30 - 0.50. Brokerage
@@ -157,6 +160,25 @@ void testImport()
     check(review("missing_quantity") == 1, "the ShrsIn without shares is listed");
     check(review("negative_holding") == 1, "the sweep fund below zero is listed");
     check(review("negative_quantity") == 1, "the negative share quantity is listed");
+
+    // Memorized payees link to categories, accounts and tags by id, without amounts.
+    check(db.queryInt("SELECT count(*) FROM memorized_payee") == 3, "the memorized payees are imported");
+    check(db.queryInt("SELECT count(*) FROM memorized_line l JOIN memorized_payee p ON p.id = l.memorized_id "
+                      "JOIN category c ON c.id = l.category_id JOIN memorized_line_tag t ON t.line_id = l.id "
+                      "JOIN tag g ON g.id = t.tag_id WHERE p.payee = 'Corner Grocery' AND c.name = 'Groceries' "
+                      "AND g.name = 'Vacation'") == 1,
+          "a memorized payee's category and tag are linked by id");
+    check(db.queryInt("SELECT count(*) FROM memorized_line l JOIN memorized_payee p ON p.id = l.memorized_id "
+                      "WHERE p.payee = 'Paycheck' AND ((l.seq = 1 AND l.memo = 'Gross' AND l.category_id IS NOT NULL) "
+                      "OR (l.seq = 2 AND l.transfer_account_id = (SELECT id FROM account WHERE name = '401k')))") == 2,
+          "a split memorized payee keeps each line, with transfers linked to the account");
+    check(review("memorized_link_missing") == 2, "a memorized category and tag that no longer exist are listed");
+    check(db.queryInt("SELECT count(*) FROM category WHERE name IN ('Retired', 'Gone')")
+              + db.queryInt("SELECT count(*) FROM tag WHERE name = 'Gone'") == 0,
+          "they aren't recreated");
+    check(db.queryInt("SELECT count(*) FROM memorized_line l JOIN memorized_payee p ON p.id = l.memorized_id "
+                      "WHERE p.payee = 'Old Store' AND l.category_id IS NULL") == 1,
+          "the payee is kept with that part empty");
     check(db.queryInt("SELECT count(*) FROM price p JOIN security s ON s.id = p.security_id "
                       "WHERE s.name = 'Index Fund Twin'") == 1,
           "a security whose symbol is shared still gets its prices");
@@ -212,6 +234,20 @@ void testImport()
         refused = true;
     }
     check(refused, "a second import into the same database is refused");
+
+    // Renaming and deleting, after the checks that need the import untouched.
+    const auto groceries = db.queryInt("SELECT id FROM category WHERE name = 'Groceries'");
+    ledger.write([&](core::Database& d) { d.prepare("UPDATE category SET name = 'Food' WHERE id = ?1").bind(1, groceries).run(); });
+    check(db.queryInt("SELECT count(*) FROM memorized_line l JOIN category c ON c.id = l.category_id WHERE c.name = 'Food'") == 1,
+          "renaming a category carries to the memorized payee that uses it");
+    try {
+        ledger.write([&](core::Database& d) {
+            d.exec("DELETE FROM split_tag WHERE tag_id = (SELECT id FROM tag WHERE name = 'Vacation');"
+                   "DELETE FROM tag WHERE name = 'Vacation'");
+        });
+        check(false, "deleting a tag a memorized payee uses is refused");
+    } catch (const core::DatabaseError&) {
+    }
 }
 
 } // namespace

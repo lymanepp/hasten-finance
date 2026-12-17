@@ -188,12 +188,35 @@ CREATE TABLE reconciliation (
     completed_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 ) STRICT;
 
+-- What autofill fills in for a payee. Its lines link to categories,
+-- accounts and tags by id, like a transaction's, so renaming one changes
+-- nothing here and deleting one in use is refused. No amounts: a payee's
+-- amount differs from one time to the next.
 CREATE TABLE memorized_payee (
     id INTEGER PRIMARY KEY,
     payee TEXT NOT NULL UNIQUE COLLATE NOCASE,
-    memo TEXT NOT NULL DEFAULT '',
-    lines TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(lines)) -- [{category, transfer, memo, amount}]
+    memo TEXT NOT NULL DEFAULT ''
 ) STRICT;
+
+CREATE TABLE memorized_line (
+    id INTEGER PRIMARY KEY,
+    memorized_id INTEGER NOT NULL REFERENCES memorized_payee (id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    category_id INTEGER REFERENCES category (id),
+    transfer_account_id INTEGER REFERENCES account (id),
+    memo TEXT NOT NULL DEFAULT '',
+    CHECK (category_id IS NULL OR transfer_account_id IS NULL),
+    UNIQUE (memorized_id, seq)
+) STRICT;
+CREATE INDEX memorized_line_category ON memorized_line (category_id) WHERE category_id IS NOT NULL;
+CREATE INDEX memorized_line_transfer ON memorized_line (transfer_account_id) WHERE transfer_account_id IS NOT NULL;
+
+CREATE TABLE memorized_line_tag (
+    line_id INTEGER NOT NULL REFERENCES memorized_line (id) ON DELETE CASCADE,
+    tag_id INTEGER NOT NULL REFERENCES tag (id),
+    PRIMARY KEY (line_id, tag_id)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX memorized_line_tag_tag ON memorized_line_tag (tag_id);
 
 -- Known exceptions, from the importer. An open item lets the matching
 -- violation stand until someone resolves it. For a rule about one line
@@ -610,7 +633,7 @@ BEGIN
     INSERT INTO change_log (group_id, table_name, row_id, action, before, after)
     SELECT group_id, 'memorized_payee', NEW.id, 'insert',
            NULL,
-           json_object('id', NEW.id, 'payee', NEW.payee, 'memo', NEW.memo, 'lines', NEW.lines)
+           json_object('id', NEW.id, 'payee', NEW.payee, 'memo', NEW.memo)
     FROM session_state;
 END;
 
@@ -619,8 +642,8 @@ WHEN (SELECT logging FROM session_state) = 1
 BEGIN
     INSERT INTO change_log (group_id, table_name, row_id, action, before, after)
     SELECT group_id, 'memorized_payee', NEW.id, 'update',
-           json_object('id', OLD.id, 'payee', OLD.payee, 'memo', OLD.memo, 'lines', OLD.lines),
-           json_object('id', NEW.id, 'payee', NEW.payee, 'memo', NEW.memo, 'lines', NEW.lines)
+           json_object('id', OLD.id, 'payee', OLD.payee, 'memo', OLD.memo),
+           json_object('id', NEW.id, 'payee', NEW.payee, 'memo', NEW.memo)
     FROM session_state;
 END;
 
@@ -629,7 +652,68 @@ WHEN (SELECT logging FROM session_state) = 1
 BEGIN
     INSERT INTO change_log (group_id, table_name, row_id, action, before, after)
     SELECT group_id, 'memorized_payee', OLD.id, 'delete',
-           json_object('id', OLD.id, 'payee', OLD.payee, 'memo', OLD.memo, 'lines', OLD.lines),
+           json_object('id', OLD.id, 'payee', OLD.payee, 'memo', OLD.memo),
+           NULL
+    FROM session_state;
+END;
+
+CREATE TRIGGER memorized_line_log_insert AFTER INSERT ON memorized_line
+WHEN (SELECT logging FROM session_state) = 1
+BEGIN
+    INSERT INTO change_log (group_id, table_name, row_id, action, before, after)
+    SELECT group_id, 'memorized_line', NEW.id, 'insert',
+           NULL,
+           json_object('id', NEW.id, 'memorized_id', NEW.memorized_id, 'seq', NEW.seq, 'category_id', NEW.category_id, 'transfer_account_id', NEW.transfer_account_id, 'memo', NEW.memo)
+    FROM session_state;
+END;
+
+CREATE TRIGGER memorized_line_log_update AFTER UPDATE ON memorized_line
+WHEN (SELECT logging FROM session_state) = 1
+BEGIN
+    INSERT INTO change_log (group_id, table_name, row_id, action, before, after)
+    SELECT group_id, 'memorized_line', NEW.id, 'update',
+           json_object('id', OLD.id, 'memorized_id', OLD.memorized_id, 'seq', OLD.seq, 'category_id', OLD.category_id, 'transfer_account_id', OLD.transfer_account_id, 'memo', OLD.memo),
+           json_object('id', NEW.id, 'memorized_id', NEW.memorized_id, 'seq', NEW.seq, 'category_id', NEW.category_id, 'transfer_account_id', NEW.transfer_account_id, 'memo', NEW.memo)
+    FROM session_state;
+END;
+
+CREATE TRIGGER memorized_line_log_delete AFTER DELETE ON memorized_line
+WHEN (SELECT logging FROM session_state) = 1
+BEGIN
+    INSERT INTO change_log (group_id, table_name, row_id, action, before, after)
+    SELECT group_id, 'memorized_line', OLD.id, 'delete',
+           json_object('id', OLD.id, 'memorized_id', OLD.memorized_id, 'seq', OLD.seq, 'category_id', OLD.category_id, 'transfer_account_id', OLD.transfer_account_id, 'memo', OLD.memo),
+           NULL
+    FROM session_state;
+END;
+
+-- Like split_tag: row_id is the line, and the JSON has both keys.
+CREATE TRIGGER memorized_line_tag_log_insert AFTER INSERT ON memorized_line_tag
+WHEN (SELECT logging FROM session_state) = 1
+BEGIN
+    INSERT INTO change_log (group_id, table_name, row_id, action, before, after)
+    SELECT group_id, 'memorized_line_tag', NEW.line_id, 'insert',
+           NULL,
+           json_object('line_id', NEW.line_id, 'tag_id', NEW.tag_id)
+    FROM session_state;
+END;
+
+CREATE TRIGGER memorized_line_tag_log_update AFTER UPDATE ON memorized_line_tag
+WHEN (SELECT logging FROM session_state) = 1
+BEGIN
+    INSERT INTO change_log (group_id, table_name, row_id, action, before, after)
+    SELECT group_id, 'memorized_line_tag', NEW.line_id, 'update',
+           json_object('line_id', OLD.line_id, 'tag_id', OLD.tag_id),
+           json_object('line_id', NEW.line_id, 'tag_id', NEW.tag_id)
+    FROM session_state;
+END;
+
+CREATE TRIGGER memorized_line_tag_log_delete AFTER DELETE ON memorized_line_tag
+WHEN (SELECT logging FROM session_state) = 1
+BEGIN
+    INSERT INTO change_log (group_id, table_name, row_id, action, before, after)
+    SELECT group_id, 'memorized_line_tag', OLD.line_id, 'delete',
+           json_object('line_id', OLD.line_id, 'tag_id', OLD.tag_id),
            NULL
     FROM session_state;
 END;

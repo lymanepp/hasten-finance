@@ -41,11 +41,11 @@ erDiagram
 | `security` | Name, symbol, kind, goal, cash-equivalent flag | Symbol unique when present |
 | `price` | Security, date, price | One price per security per day |
 | `reconciliation` | Account, statement date, statement ending balance | Checking that the ending balance still adds up is decided in phase 4, with the rule for transactions dated after the statement |
-| `memorized_payee` | Payee, its usual split lines and amount, for autofill | Payee unique |
+| `memorized_payee`, `memorized_line`, `memorized_line_tag` | For autofill: a payee and its memo; its usual lines, each with a category *or* transfer account and a memo; each line's tags. No amounts, since a payee's amount differs from one time to the next | Payee unique. Lines link to categories, accounts and tags by id, like a transaction's, so a rename carries through and deleting one in use is refused |
 | `import_file`, `source_line` | Each import: file name, SHA-256 and time; each record's original text and line number. Permanent (see below) | Same file can't be imported twice by accident |
 | `review` | The importer's exception list: kind, transaction, line and the line's state when listed, detail, resolved flag | An open item excuses the matching violation. For a rule about one line (a transfer), it names the line and excuses it only while the line's account and amount are unchanged, so a new problem in the same transaction is still refused |
 | `feed_item`, `feed_match` | Phase 4: raw bank-feed data, untouched, and its link to your transaction | One row per bank transaction ID per account; each item matches at most one transaction |
-| `change_log` | Every insert, update and delete of what you enter (accounts, categories, tags, transactions, lines, tag assignments, investment details, securities, memorized payees, reconciliations), as before-and-after JSON, grouped by user action | Written by triggers, so no edit is missed. Not logged: prices, bank-feed items, import records and the review list, which are machine-made and can be fetched or rebuilt |
+| `change_log` | Every insert, update and delete of what you enter (accounts, categories, tags, transactions, lines, tag assignments, investment details, securities, memorized payees with their lines and tags, reconciliations), as before-and-after JSON, grouped by user action | Written by triggers, so no edit is missed. Not logged: prices, bank-feed items, import records and the review list, which are machine-made and can be fetched or rebuilt |
 | `txn_search` | Full-text index of payees and memos (SQLite FTS5) | Kept in step by triggers; rebuilt once after a bulk write |
 
 **Import records are permanent.** `import_file` and `source_line` stay after the import, so a question about any old transaction can be answered from its original text years later, even if the QIF file is gone. The bank-file imports of phase 4 (OFX, QFX, CSV) use the same two tables. The cost is at most the size of the imported files, about 13 MB for the reference export. A later "forget import sources" command can remove the text if that ever matters.
@@ -122,7 +122,7 @@ What the reference export contains, and how each part maps:
 | `!Type:Bank`, `CCard`, `Oth A`, `Oth L` records | `txn` and `split`. `S`, `E` and `$` lines are split lines; otherwise `L` and `T` make one line |
 | `!Type:Invst` records | `txn`, `split` and `invest`, per the action table |
 | `!Type:Security`, `!Type:Prices` | `security`, `price` |
-| `!Type:Memorized` | `memorized_payee` |
+| `!Type:Memorized` | `memorized_payee` and its lines, linked by id; amounts dropped. A category, account or tag that no longer exists is left empty and listed in `review` |
 
 **Reading the text:** the file is Windows-1252 with CRLF line ends. Dates like `1/ 5'04` (apostrophe means 2000 or later) and `1/5/99`. Amounts with thousands commas. Prices as decimals, fractions such as `20 1/4`, or blank (skipped, and counted). Cleared `*` or `c` means cleared, `X` or `R` reconciled.
 
@@ -157,6 +157,15 @@ A command-line tool, run after every import:
 Run it with `hasten-tool validate <file.qif> <file.hasten> --balances <report.csv> --portfolio <report.txt>`. It prints counts only; `--details` lists each failure or note by account and amount.
 
 On the reference export, checks 1, 2 and 4 pass: every record is accounted for, no rule is broken, and all 6 holdings, 12 cash balances and 21 empty investment accounts match. For check 3, 121 of 122 accounts match to the cent. The one left holds a security with no symbol, so the QIF has no price lines for it and its latest price is from a February 2026 transaction; with the price the Portfolio Value report shows, it matches too.
+
+## Renaming
+
+Everything that has a name (accounts, categories, tags, securities) is referred to by id everywhere else, including memorized payees. Renaming changes one row; every transaction shows the new name at once, and the edit history keeps the old one for undo. Names must be unique ignoring case, among accounts, tags and securities, and among categories under the same parent, so renaming to a name already in use is refused. Moving a category is a change of its parent, with the cycle and income-or-expense rules above.
+
+Two operations build on this, planned for the register (phase 3), each one undoable write:
+
+- **Merge,** what Quicken does when you rename a category to an existing name: move every line, subcategory and memorized line to the other one, then delete the first.
+- **Rename a payee everywhere:** payees are text on each transaction, as in Quicken, so this updates every matching transaction, and the memorized payee. The search index follows.
 
 ## Hard cases
 

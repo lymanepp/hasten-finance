@@ -4,7 +4,6 @@
 #include "core/balances.h"
 
 #include <algorithm>
-#include <cstdio>
 #include <cstdlib>
 #include <numeric>
 #include <optional>
@@ -42,29 +41,6 @@ std::vector<std::string> splitOn(std::string_view text, char separator)
             return parts;
         start = end + 1;
     }
-}
-
-std::string jsonString(std::string_view text)
-{
-    std::string out = "\"";
-    for (const char c : text) {
-        switch (c) {
-        case '"': out += "\\\""; break;
-        case '\\': out += "\\\\"; break;
-        case '\n': out += "\\n"; break;
-        case '\r': out += "\\r"; break;
-        case '\t': out += "\\t"; break;
-        default:
-            if (static_cast<unsigned char>(c) < 0x20) {
-                char escaped[8];
-                std::snprintf(escaped, sizeof escaped, "\\u%04x", static_cast<unsigned>(c));
-                out += escaped;
-            } else {
-                out += c;
-            }
-        }
-    }
-    return out + "\"";
 }
 
 std::optional<std::string> accountKind(std::string_view type)
@@ -742,16 +718,17 @@ void Importer::negativeHoldings()
     }
 }
 
+// Memorized payees keep what autofill needs: the payee's memo and lines,
+// linked by id to categories, accounts and tags. Amounts aren't kept, since
+// they change from one time to the next. A link to something that no
+// longer exists is left empty and listed, rather than recreating it.
 void Importer::memorized()
 {
-    Statement insert = db_.prepare("INSERT INTO memorized_payee (payee, memo, lines) VALUES (?1, ?2, ?3)");
+    Statement insertPayee = db_.prepare("INSERT INTO memorized_payee (payee, memo) VALUES (?1, ?2)");
+    Statement insertLine = db_.prepare(
+        "INSERT INTO memorized_line (memorized_id, seq, category_id, transfer_account_id, memo) VALUES (?1, ?2, ?3, ?4, ?5)");
+    Statement insertTag = db_.prepare("INSERT OR IGNORE INTO memorized_line_tag (line_id, tag_id) VALUES (?1, ?2)");
     std::set<std::string> seen;
-    const auto lineJson = [](const qif::Target& target, std::optional<int64_t> cents, const std::string& memo) {
-        std::string json = "{\"category\":" + jsonString(target.category)
-                           + ",\"transfer\":" + jsonString(target.transferAccount) + ",\"tag\":" + jsonString(target.tag)
-                           + ",\"memo\":" + jsonString(memo) + ",\"amount\":";
-        return json + (cents ? std::to_string(*cents) : "null") + "}";
-    };
     for (const qif::Memorized& memorized : file_.memorized) {
         source(memorized.transaction.source);
         const qif::Transaction& txn = memorized.transaction;
@@ -759,19 +736,46 @@ void Importer::memorized()
             review("memorized_payee_skipped", std::nullopt, txn.payee.empty() ? "(no payee)" : txn.payee);
             continue;
         }
-        std::string lines = "[";
-        if (txn.splits.empty()) {
-            lines += lineJson(txn.target, txn.cents, "");
-        } else {
-            for (const qif::Split& split : txn.splits) {
-                if (lines.size() > 1)
-                    lines += ',';
-                lines += lineJson(split.target, split.cents, split.memo);
+        insertPayee.bind(1, txn.payee).bind(2, txn.memo).run();
+        const int64_t payeeId = db_.lastInsertId();
+        ++result_.memorized;
+
+        std::vector<std::pair<const qif::Target*, const std::string*>> lines;
+        static const std::string none;
+        if (txn.splits.empty())
+            lines.emplace_back(&txn.target, &none);
+        for (const qif::Split& split : txn.splits)
+            lines.emplace_back(&split.target, &split.memo);
+        const auto missing = [&](const char* what, const std::string& name) {
+            review("memorized_link_missing", std::nullopt, txn.payee + ": " + what + " " + name);
+        };
+        int seq = 0;
+        for (const auto& [target, memo] : lines) {
+            if (target->empty() && memo->empty())
+                continue;
+            std::optional<int64_t> category, transfer;
+            if (target->isTransfer()) {
+                if (const auto found = accounts_.find(fold(target->transferAccount)); found != accounts_.end())
+                    transfer = found->second;
+                else
+                    missing("account", target->transferAccount);
+            } else if (!target->category.empty()) {
+                if (const auto found = categories_.find(fold(target->category)); found != categories_.end())
+                    category = found->second;
+                else
+                    missing("category", target->category);
+            }
+            insertLine.bind(1, payeeId).bind(2, ++seq).bind(3, category).bind(4, transfer).bind(5, *memo).run();
+            const int64_t lineId = db_.lastInsertId();
+            for (const std::string& name : splitOn(target->tag, ':')) {
+                if (name.empty())
+                    continue;
+                if (const auto found = tags_.find(fold(name)); found != tags_.end())
+                    insertTag.bind(1, lineId).bind(2, found->second).run();
+                else
+                    missing("tag", name);
             }
         }
-        lines += "]";
-        insert.bind(1, txn.payee).bind(2, txn.memo).bind(3, lines).run();
-        ++result_.memorized;
     }
 }
 
