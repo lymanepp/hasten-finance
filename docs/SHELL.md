@@ -22,7 +22,7 @@ At launch the most recent ledger reopens, on the account last viewed in it. A fi
 
 ## Account details
 
-Right-click an account in the account bar, or press the Menu key on it, and choose **Details…**. The window shows the account's name, type, description and status, its balance today, how many transactions it has and their date range, and its last reconciliation. It is read-only for now; the details you'd enter, such as institution and account number, are proposed in the [database design](DATABASE.md#proposed-account-details) (decision 11).
+Right-click an account in the account bar, or press the Menu key on it, and choose **Details…**. The window shows the account's name, type, description and status, its balance today, how many transactions it has and their date range, and its last reconciliation. It is read-only for now; the details you'd enter, such as institution and account number, are in the [database design](DATABASE.md#account-details) (decision 11, approved).
 
 ## Moving between accounts
 

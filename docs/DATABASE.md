@@ -160,9 +160,9 @@ Migration 1 was changed in place until the design was approved on 2026-12-17, wh
 
 What remains is ranked by the matcher: the date gap against the expected delay, then the payee. With nothing left, the item offers Accept only. A transaction with a mistyped amount is corrected first, then matched. Renaming rules (decision 6) will make the payee comparison stronger and, later, narrow candidates by payee as well.
 
-## Proposed: account details
+## Account details
 
-**11. Account details. Awaiting approval.** The account Details window (right-click an account, Details…) shows what the ledger already holds: name, type, description, status, balance, transactions and the last reconciliation. It is read-only until account editing (phase 3b). Only fields in actual use are added: proposed columns, added to `account` by one migration, all optional:
+**11. Account details. Approved.** The account Details window (right-click an account, Details…) shows what the ledger already holds: name, type, description, status, balance, transactions and the last reconciliation. It is read-only until account editing (phase 3b). Only fields in actual use are added: these columns, added to `account` by one migration, all optional:
 
 | Column | Meaning |
 | --- | --- |
