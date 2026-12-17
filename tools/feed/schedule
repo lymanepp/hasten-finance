@@ -1,0 +1,25 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# tools/feed/schedule: run tools/feed/fetch every day from Windows Task
+# Scheduler, which starts WSL if it isn't running. The task runs as you,
+# when you're signed in, at 6:00 AM, or as soon as the PC is next on if it
+# was off then.
+#
+#   tools/feed/schedule           create or update the task
+#   tools/feed/schedule --remove  delete it
+set -euo pipefail
+ps=/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe
+name='Hasten feed trial'
+fetch="$(cd "$(dirname "$0")" && pwd)/fetch"
+if [[ "${1:-}" == --remove ]]; then
+    "$ps" -NoProfile -NonInteractive -Command "Unregister-ScheduledTask -TaskName '$name' -Confirm:\$false"
+    echo "Removed the '$name' task."
+    exit
+fi
+"$ps" -NoProfile -NonInteractive -Command "
+    \$action = New-ScheduledTaskAction -Execute 'wsl.exe' -Argument '-d $WSL_DISTRO_NAME --exec $fetch'
+    \$trigger = New-ScheduledTaskTrigger -Daily -At 6:00AM
+    \$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -RunOnlyIfNetworkAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 10)
+    Register-ScheduledTask -TaskName '$name' -Action \$action -Trigger \$trigger -Settings \$settings -Force | Out-Null
+" 
+echo "Scheduled '$name' daily at 6:00 AM. Results go to private/feed/log.txt."

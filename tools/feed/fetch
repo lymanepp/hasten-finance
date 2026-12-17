@@ -1,0 +1,72 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""tools/feed/fetch: one day's SimpleFIN download for the feed trial.
+
+Saves SimpleFIN's answer exactly as received, covering the last 44 days and the next one,
+to private/feed/YYYY-MM-DD.json (readable only by you), and appends a
+line of counts to private/feed/log.txt. The overlapping windows show
+whether a posted transaction ever changes or disappears. Prints counts
+only. Exit 1 if the download failed; the log says why.
+"""
+import datetime
+import json
+import os
+import sys
+import tempfile
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import simplefin  # noqa: E402
+
+FOLDER = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "private", "feed")
+DAYS = 44  # Plus a day ahead: SimpleFIN recommends at most 45 days a request.
+
+
+def log(line):
+    stamp = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+    with open(os.path.join(FOLDER, "log.txt"), "a", encoding="utf-8") as file:
+        file.write(f"{stamp}  {line}\n")
+    print(line)
+
+
+def save(raw, day):
+    """Writes the download beside its final name, then renames it into place."""
+    final = os.path.join(FOLDER, f"{day}.json")
+    handle, temp = tempfile.mkstemp(dir=FOLDER, prefix=".fetch-")
+    try:
+        with os.fdopen(handle, "wb") as file:
+            file.write(raw)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(temp, final)
+    except BaseException:
+        os.unlink(temp)
+        raise
+    return final
+
+
+def main():
+    os.makedirs(FOLDER, mode=0o700, exist_ok=True)
+    os.umask(0o077)
+    now = time.time()
+    try:
+        raw = simplefin.accounts(simplefin.access_url(), start=now - DAYS * 86400, end=now + 86400)
+        data = json.loads(raw)
+    except simplefin.FeedError as error:
+        log(f"FAILED  {error}")
+        return 1
+    except ValueError:
+        log("FAILED  SimpleFIN's answer wasn't JSON.")
+        return 1
+    save(raw, datetime.date.today().isoformat())
+    accounts = data.get("accounts", [])
+    transactions = sum(len(a.get("transactions", [])) for a in accounts)
+    pending = sum(1 for a in accounts for t in a.get("transactions", []) if t.get("pending"))
+    messages = len(data.get("errors", []))
+    log(f"ok  accounts {len(accounts)}  transactions {transactions} ({pending} pending)  "
+        f"connection messages {messages}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

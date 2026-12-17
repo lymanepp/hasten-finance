@@ -119,6 +119,37 @@ Migration 1 was changed in place until the design was approved on 2026-12-17, wh
 | 7 | History and undo | **Approved:** triggers write every change to what you enter to `change_log`, grouped by user action; undo replays a group backwards, newest change first, so a line is restored before its tag assignments. A tag assignment's log row names the line in `row_id` and both keys in its JSON. Kept forever, so undo and redo go back without limit, in order, and survive closing the app. Undoing one old change while keeping later ones is left for later: it is safe only when nothing later touched the same rows |
 | 8 | Upgrades | **Approved:** `PRAGMA user_version` holds the schema number. Numbered upgrade scripts run in order, after an automatic backup with `VACUUM INTO` |
 
+## Proposed for phase 4: linking feed accounts and handling downloads
+
+**Awaiting approval.** Both arrive in one new migration, before feeds are built. Decision 6 is unchanged: downloaded items stay as received.
+
+**9. Linking a feed account to a Hasten account.** A `feed_link` row says which Hasten account a provider's account feeds:
+
+| Column | Meaning |
+| --- | --- |
+| `provider`, `external_account_id` | The provider's own account ID, such as SimpleFIN's. Together they are the key: a feed account feeds at most one Hasten account |
+| `account_id` | The Hasten account. Unique with `provider`: an account takes at most one feed account from each provider |
+| `start_date` | Items posted before it are skipped, because the history already holds them. Defaults to the day after the account's newest transaction |
+
+- **Choosing.** A Connect Accounts window lists every unlinked feed account with its institution, name, last four digits and balance. Each can go to an existing Hasten account, a new account, or not be downloaded. Nothing is linked without your choice, however strong the evidence. Names alone are too easily confused across many accounts, so the suggestion weighs, strongest first:
+  - **Recent transactions:** the feed account's last few weeks of items have the same amounts, on nearby dates, as entries in the Hasten account. This works even when names and balances don't help.
+  - **Last four digits:** SimpleFIN has no account-number field, so they come from the feed account's name, and agree if they appear in the Hasten account's name or number.
+  - **Balance:** the Hasten balance on the provider's balance date equals the provider's. Items still in transit can make them differ, so this only supports the others.
+  - **Institution:** only accounts that look like they belong to the same institution are suggested.
+- **Unlinked accounts** are not stored. When one is linked, the next download reaches back to its start date, up to the provider's limit (SimpleFIN: 90 days, fetched in requests of at most 45).
+- **Relinking.** A provider can issue new account IDs when an institution is reconnected. When a new feed account's institution, last four digits and balance agree with a linked one that has stopped reporting, the window offers to move the link. Items that come back under new transaction IDs are recognized by the matcher (the plan's phase 4) rather than entered twice.
+- Changes to links are logged and can be undone, like any other change.
+
+**10. Entering, matching and ignoring downloads.** A Downloaded panel under each register lists the account's items that are neither matched nor ignored, with the date, the bank's description, the amount, and a suggestion from the matcher:
+
+- **Accept** creates a transaction from the item: the posted date and the amount, the payee from the renaming rules, and the category from the memorized payee. It is linked through `feed_match`.
+- **Match** links the item to a transaction you entered, through `feed_match`. The amounts must agree; a match never changes what you typed. Candidates come from the matcher, which learns each payee's usual delay; you can choose a different one.
+- **Ignore** hides the item. A `feed_ignore` row (the item's ID) records it, and the item itself stays, so the next download doesn't bring it back as new. Show Ignored lists them to restore.
+- **Accept all** takes every suggestion above the matcher's confidence threshold. Anything below it waits for you, never accepted silently.
+- **Unmatch**, from a register transaction, returns its item to the panel.
+- Accepting or matching marks the transaction cleared, as in Quicken. The register marks transactions linked to a download.
+- Every action is one undoable step in `change_log`.
+
 ## Importing QIF
 
 What the reference export contains, and how each part maps:
