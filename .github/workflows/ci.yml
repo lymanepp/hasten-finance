@@ -1,12 +1,22 @@
 name: CI
 
+# Every branch is checked when pushed, since work is merged without pull requests.
 on:
   push:
-    branches: [main]
   pull_request:
 
 permissions:
   contents: read
+
+# A newer push to the same branch cancels the run it replaces.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# sccache keeps compiled objects in GitHub's cache, so unchanged files (SQLite
+# above all) aren't compiled again; Qt's download is cached the same way.
+env:
+  SCCACHE_GHA_ENABLED: "true"
 
 jobs:
   linux:
@@ -19,14 +29,22 @@ jobs:
           - { name: release, type: Release, sanitizers: "OFF" }
           - { name: checked, type: Debug, sanitizers: "ON" }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
+      # The package index is refreshed only if installing from the runner's copy fails.
+      - run: |
+          packages="ninja-build libgl1-mesa-dev libxkbcommon-dev"
+          sudo apt-get install -y --no-install-recommends $packages \
+            || (sudo apt-get update && sudo apt-get install -y --no-install-recommends $packages)
       # Use the same Qt release as Windows, not the older one Ubuntu packages.
-      - run: sudo apt-get update && sudo apt-get install -y ninja-build libgl1-mesa-dev libxkbcommon-dev
       - uses: jurplel/install-qt-action@v4
         with:
           version: "6.12.*"
           arch: linux_gcc_64
-      - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.type }} -DENABLE_SANITIZERS=${{ matrix.sanitizers }}
+          cache: true
+      - uses: mozilla-actions/sccache-action@v0.0.9
+      - run: >
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.type }} -DENABLE_SANITIZERS=${{ matrix.sanitizers }}
+          -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
       - run: cmake --build build
       # Speed budgets are measured on the target machines, not on shared runners
       # (docs/PLAN.md, "Speed"); CI still builds speed_test.
@@ -37,7 +55,7 @@ jobs:
     # windows-2025 ships Visual Studio 2026. Qt's MSVC 2022 libraries work with it.
     runs-on: windows-2025
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: jurplel/install-qt-action@v4
         with:
           version: "6.12.*"
@@ -45,15 +63,24 @@ jobs:
           # aqtinstall 3.3.0, the newest release, can't find Qt 6.12.1 for Windows,
           # which Qt now stores per compiler. Use a later commit until a release has the fix.
           aqtsource: git+https://github.com/miurahr/aqtinstall.git@4c759852b1108cc801d8e24979136b895b5155d4
-      - run: cmake -S . -B build -A x64
-      - run: cmake --build build --config Release
-      - run: ctest --test-dir build -C Release --output-on-failure -LE speed
+          cache: true
+      - uses: mozilla-actions/sccache-action@v0.0.9
+      # Ninja, rather than a Visual Studio solution, builds in parallel and works
+      # with sccache. It needs the compiler's environment set up first.
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - run: >
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
+      - run: cmake --build build
+      - run: ctest --test-dir build --output-on-failure -LE speed
 
   no-financial-data:
     name: No financial data
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Reject data files, even if they were force-added
         run: |
           if git ls-files | grep -iE '\.(qif|ofx|qfx|csv|xlsx?|db|db-.*|sqlite.*)$|^private/|(^|/)\.env'; then
