@@ -681,9 +681,10 @@ private slots:
 
         // 7. The column chooser: one signed Amount column, and Num hidden,
         //    remembered on this computer.
-        const auto choose = [table](const char* name) {
+        const auto choose = [table, &window](const char* name) {
+            // At once: on Wayland a menu opened without real input closes again.
             QTimer timer;
-            timer.setInterval(10);
+            timer.setInterval(0);
             bool chosen = false;
             QObject::connect(&timer, &QTimer::timeout, [&] {
                 if (auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget())) {
@@ -696,6 +697,9 @@ private slots:
             timer.start();
             emit table->horizontalHeader()->customContextMenuRequested(QPoint(5, 5));
             QVERIFY(chosen);
+            window.activateWindow();
+            QVERIFY(QTest::qWaitForWindowActive(&window));
+            table->setFocus();
         };
         QVERIFY(table->isColumnHidden(RegisterModel::Amount) && !table->isColumnHidden(RegisterModel::Payment));
         choose("oneAmountColumn");
