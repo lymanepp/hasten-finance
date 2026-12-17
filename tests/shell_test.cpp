@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "mainwindow.h"
 #include "core/ledger.h"
+
+#include <functional>
 #include <QAction>
 #include <QApplication>
 #include <QDockWidget>
-#include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
 #include <QSettings>
@@ -95,28 +96,49 @@ private slots:
         QTest::keyClick(findText, Qt::Key_Escape);
         QVERIFY(!findText->isVisible() && table->hasFocus());
 
-        // Go to Date: the first line on or after the date, and Back returns.
-        const auto goToDate = [&](const QString& text) {
+        // Go to Date: the date field starts at the selected line's date, and the
+        // one-key shortcuts change the date shown, as in a transaction. It goes to
+        // the first line on or after the date, and Back returns.
+        const auto goToDate = [&](const std::function<void(QLineEdit*)>& type) {
             // The offscreen platform doesn't reactivate a window when a dialog closes.
             window.activateWindow();
             QVERIFY(QTest::qWaitForWindowActive(&window));
-            QTimer::singleShot(0, [text] {
-                auto* dialog = qobject_cast<QInputDialog*>(QApplication::activeModalWidget());
+            QTimer::singleShot(0, [type] {
+                auto* dialog = QApplication::activeModalWidget();
                 QVERIFY(dialog);
-                dialog->setTextValue(text);
-                dialog->accept();
+                auto* edit = dialog->findChild<QLineEdit*>();
+                QVERIFY(edit);
+                type(edit);
+                QTest::keyClick(edit, Qt::Key_Return);
             });
             QTest::keyClick(table, Qt::Key_G, Qt::ControlModifier);
         };
+        QString shown;
         table->setCurrentIndex(table->model()->index(1, 0));
-        goToDate(QStringLiteral("2026-01-07"));
+        goToDate([&](QLineEdit* edit) {
+            shown = edit->text();
+            edit->setText(QStringLiteral("2026-01-07"));
+        });
+        QCOMPARE(shown, QStringLiteral("2026-01-04"));
         QCOMPARE(table->currentIndex().row(), 3);
-        goToDate(QStringLiteral("t"));
+        goToDate([&](QLineEdit* edit) {
+            QTest::keyClick(edit, Qt::Key_Plus);
+            QTest::keyClick(edit, Qt::Key_Plus);
+            shown = edit->text();
+            QTest::keyClick(edit, Qt::Key_T);
+        });
+        QCOMPARE(shown, QStringLiteral("2026-01-12"));
         QCOMPARE(table->currentIndex().row(), 6);
+        goToDate([&](QLineEdit* edit) {
+            QTest::keyClick(edit, Qt::Key_M);
+            shown = edit->text();
+        });
+        QCOMPARE(shown, QStringLiteral("2026-01-01")); // From the selected line's date, Jan 20.
+        QCOMPARE(table->currentIndex().row(), 0);
         window.activateWindow();
         QVERIFY(QTest::qWaitForWindowActive(&window));
-        QTest::keyClick(table, Qt::Key_Left, Qt::AltModifier);
-        QTest::keyClick(table, Qt::Key_Left, Qt::AltModifier);
+        for (int back = 0; back < 3; ++back)
+            QTest::keyClick(table, Qt::Key_Left, Qt::AltModifier);
         QCOMPARE(table->currentIndex().row(), 1);
         for (int row : {4, 5}) {
             table->setCurrentIndex(table->model()->index(row, 0));

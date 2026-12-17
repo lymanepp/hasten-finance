@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "mainwindow.h"
 #include "product.h"
+#include "dateedit.h"
 #include "registermodel.h"
 #include "core/balances.h"
-#include "core/dates.h"
 #include "core/ledger.h"
 #include "core/money.h"
 
@@ -12,18 +12,18 @@
 #include <QActionGroup>
 #include <QApplication>
 #include <QDate>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QDockWidget>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFormLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
-#include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
-#include <QLocale>
 #include <QMenuBar>
 #include <QMessageBox>
-#include <QRegularExpression>
 #include <QScrollBar>
 #include <QSettings>
 #include <QShortcut>
@@ -377,43 +377,33 @@ void MainWindow::find(int direction, bool fromCurrent)
 }
 
 // Asks for a date and jumps to the first line on or after it, as a visit
-// Back can undo. Takes what Quicken does: "5" is the 5th of the selected
-// line's month, "12/5" December 5 of its year, and t, m, h, y and r work
-// as shortcuts from that line's date.
+// Back can undo. The date field works as in a transaction: it starts at the
+// selected line's date, the one-key shortcuts (t, m, h, y, r, + and -, [ ] and
+// { }) change the date shown, short forms such as "5" and "12/5" are filled in
+// from it, and F4 opens a calendar.
 void MainWindow::goToDate()
 {
     if (model_->rowCount() == 0)
         return;
     const int row = std::max(table_->currentIndex().row(), 0);
-    const QDate shown = QDate::fromString(model_->line(row).date, Qt::ISODate);
-    const QDate now = QDate::currentDate();
-    const core::Date context{std::chrono::year{shown.year()}, std::chrono::month{static_cast<unsigned>(shown.month())},
-                             std::chrono::day{static_cast<unsigned>(shown.day())}};
-    const core::Date today{std::chrono::year{now.year()}, std::chrono::month{static_cast<unsigned>(now.month())},
-                           std::chrono::day{static_cast<unsigned>(now.day())}};
-    bool ok = false;
-    const QString text = QInputDialog::getText(this, tr("Go to Date"), tr("Date:"), QLineEdit::Normal,
-                                               shown.toString(Qt::ISODate), &ok).trimmed();
-    if (!ok || text.isEmpty())
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Go to Date"));
+    auto* form = new QFormLayout(&dialog);
+    auto* edit = new DateEdit(&dialog);
+    edit->setDate(QDate::fromString(model_->line(row).date, Qt::ISODate));
+    form->addRow(tr("&Date:"), edit);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    form->addRow(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    if (dialog.exec() != QDialog::Accepted)
         return;
-    std::optional<core::Date> date;
-    if (text.size() == 1)
-        date = core::applyDateKey(text.at(0).toLatin1(), context, today);
-    if (!date) {
-        // Year first when it's written that way; otherwise the system's order.
-        const QString format = QLocale().dateFormat(QLocale::ShortFormat).toLower();
-        const auto order = QRegularExpression(QStringLiteral("^\\d{3,4}\\D")).match(text).hasMatch()
-                               ? core::DateOrder::YearMonthDay
-                           : format.indexOf(QLatin1Char('d')) < format.indexOf(QLatin1Char('m'))
-                               ? core::DateOrder::DayMonthYear
-                               : core::DateOrder::MonthDayYear;
-        date = core::parseDate(text.toStdString(), order, context, today);
-    }
-    if (!date) {
-        statusBar()->showMessage(tr("“%1” isn't a date.").arg(text), 5000);
+    const QDate date = edit->date();
+    if (!date.isValid()) {
+        statusBar()->showMessage(tr("“%1” isn't a date.").arg(edit->text()), 5000);
         return;
     }
-    const int target = model_->firstOnOrAfter(QString::fromStdString(core::isoDate(*date)));
+    const int target = model_->firstOnOrAfter(date.toString(Qt::ISODate));
     navigate(active_, model_->line(target).id);
 }
 

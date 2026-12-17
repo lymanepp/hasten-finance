@@ -3,7 +3,7 @@ find_package(Qt6 6.12 REQUIRED COMPONENTS Widgets)
 
 configure_file(product.h.in ${CMAKE_CURRENT_BINARY_DIR}/product.h @ONLY)
 
-set(shell_sources mainwindow.cpp mainwindow.h registermodel.cpp registermodel.h)
+set(shell_sources dateedit.cpp dateedit.h mainwindow.cpp mainwindow.h registermodel.cpp registermodel.h)
 qt_add_executable(app WIN32 main.cpp ${shell_sources})
 set_target_properties(app PROPERTIES AUTOMOC ON)
 string(TOLOWER "${PRODUCT_NAME}" product_binary)
