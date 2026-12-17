@@ -196,6 +196,25 @@ void testImport()
     check(core::accountBalance(db, 1, asOf) == 237500, "checking balance");
     check(core::accountBalance(db, 3, asOf) == 113850, "brokerage balance: cash plus market value");
 
+    check(validate::sourceIdentity(db, kFile).passed, "same QIF bytes");
+    check(!validate::sourceIdentity(db, "different").passed, "different export");
+    for (const auto* mutation : {
+             "UPDATE txn SET payee = 'Other', date = '2000-01-01' WHERE id = 1",
+             "UPDATE split SET category_id = NULL WHERE category_id IS NOT NULL",
+             "DELETE FROM split_tag",
+             "UPDATE txn SET source_id = (SELECT source_id FROM txn WHERE id = 1) WHERE id = 2",
+             "UPDATE split SET amount = amount + 1 WHERE txn_id IN (SELECT txn_id FROM invest)",
+             "UPDATE txn SET num = '999' WHERE id = 1",
+             "UPDATE txn SET cleared = (cleared + 1) % 3 WHERE id = 1",
+             "UPDATE invest SET commission = commission + 1 WHERE action = 'Buy'",
+             "UPDATE invest SET price = price + 1 WHERE price IS NOT NULL",
+             "UPDATE invest SET ratio_new = 3, ratio_old = 1 WHERE action = 'StkSplit'"}) {
+        db.exec("SAVEPOINT altered");
+        db.exec(mutation);
+        check(!validate::everyRecord(db, file).passed, mutation);
+        db.exec("ROLLBACK TO altered; RELEASE altered");
+    }
+
     // The validator's three checks pass...
     check(validate::everyRecord(db, file).passed, "every record accounted for");
     check(validate::rulesHold(ledger).passed, "rules hold");

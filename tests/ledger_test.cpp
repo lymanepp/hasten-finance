@@ -380,6 +380,89 @@ int main()
     // Upgrades.
     const auto path = std::filesystem::temp_directory_path() / "hasten-ledger-test.db";
     std::filesystem::remove(path);
+    for (const int version : {0, 1, 2, 99}) {
+        {
+            Database db(path.string());
+            db.exec("CREATE TABLE IF NOT EXISTS unrelated(value); PRAGMA user_version = " + std::to_string(version));
+        }
+        for (const auto mode : {Database::Mode::Inspect, Database::Mode::ReadWrite}) {
+            Database db(path.string(), mode);
+            try {
+                Ledger ledger(db);
+                check(false, "foreign database refused");
+            } catch (const core::DatabaseError&) {
+            }
+            check(db.queryInt("SELECT count(*) FROM sqlite_schema") == 1
+                      && db.queryInt("PRAGMA user_version") == version
+                      && db.queryInt("SELECT journal_mode = 'delete' FROM pragma_journal_mode") == 1,
+                  "foreign schema, version and journal mode untouched");
+        }
+    }
+    std::filesystem::remove(path);
+    const auto backup = path.string() + ".before-upgrade-1";
+    std::filesystem::remove(backup);
+    {
+        Database db(path.string());
+        db.exec(core::sql::kMigrations[0].text);
+        db.exec(R"sql(
+            PRAGMA user_version = 1;
+            INSERT INTO account(name,kind) VALUES ('A','bank'),('B','bank');
+            INSERT INTO import_file(name,sha256) VALUES ('example','abc');
+            INSERT INTO source_line(file_id,line,text) VALUES (1,7,'original');
+            INSERT INTO txn(account_id,date,source_id) VALUES (1,'2025-01-01',1);
+            INSERT INTO split(txn_id,seq,transfer_account_id,amount) VALUES (1,1,2,42);
+            INSERT INTO review(kind,txn_id,split_id,state,detail) VALUES ('unpaired_transfer',1,1,'2 42','original');
+            INSERT INTO feed_item(account_id,provider,provider_txn_id,posted,amount,raw)
+                VALUES (1,'test','abc','2025-01-01',42,'{}');
+            INSERT INTO feed_match VALUES (1,1);
+            INSERT INTO security(name) VALUES ('Fund');
+            INSERT INTO price VALUES (1,'2025-01-01',123,'import');
+        )sql");
+    }
+    {
+        Database db(path.string(), Database::Mode::Inspect);
+        Ledger ledger(db);
+        check(ledger.violations().empty() && db.queryInt("PRAGMA user_version") == 1
+                  && !std::filesystem::exists(backup), "inspection does not upgrade v1");
+    }
+    {
+        Database db(path.string());
+        Ledger ledger(db);
+        check(db.queryInt("PRAGMA application_id") == 0x4873746e && std::filesystem::exists(backup),
+              "upgrade marks the database and backs up v1");
+        ledger.write([](Database& d) { d.exec("DELETE FROM txn; DELETE FROM security"); });
+        check(db.queryInt("SELECT count(*) FROM change_log WHERE action='delete'") == 6,
+              "delete logs transaction, split, review, match, security and imported price");
+    }
+    {
+        Database db(path.string());
+        Ledger ledger(db);
+        // Replay the saved before-images newest first, as the register will.
+        ledger.write([](Database& d) {
+            Statement rows = d.prepare("SELECT table_name,before FROM change_log WHERE action='delete' ORDER BY id DESC");
+            while (rows.step()) {
+                Statement keys = d.prepare("SELECT group_concat(key),group_concat('json_extract(?1,''$.'||key||''')') "
+                                           "FROM json_each(?1)");
+                keys.bind(1, rows.text(1));
+                keys.step();
+                d.prepare("INSERT INTO " + rows.text(0) + "(" + keys.text(0) + ") SELECT " + keys.text(1))
+                    .bind(1, rows.text(1)).run();
+            }
+        });
+        check(ledger.violations().empty() && db.queryInt("SELECT source_id FROM txn") == 1
+                  && db.queryInt("SELECT count(*) FROM review WHERE detail='original' AND resolved=0") == 1
+                  && count(db, "feed_match") == 1 && db.queryInt("SELECT price FROM price") == 123,
+              "replay restores imported state and exception after reopen");
+        ledger.write([](Database& d) { d.exec("DELETE FROM txn; DELETE FROM security"); });
+        check(count(db, "review") == 0 && count(db, "price") == 0, "redo removes dependent rows");
+    }
+    {
+        Database original(backup, Database::Mode::Inspect);
+        Ledger ledger(original);
+        check(original.queryInt("PRAGMA user_version") == 1 && count(original, "review") == 1
+                  && ledger.violations().empty(), "v1 backup is readable with its exception intact");
+    }
+    std::filesystem::remove(backup);
     {
         Database db(path.string());
         Ledger ledger(db);

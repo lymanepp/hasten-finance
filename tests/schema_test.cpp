@@ -43,9 +43,9 @@ std::string currentSchema()
         out += "INSERT INTO invest_action VALUES ('" + actions.text(0) + "', " + actions.text(1) + ", "
             + actions.text(2) + ", " + actions.text(3) + ");\n";
     }
-    core::Statement session = db.prepare("SELECT id, group_id, logging FROM session_state");
+    core::Statement session = db.prepare("SELECT id, group_id, logging, indexing FROM session_state");
     while (session.step())
-        out += "INSERT INTO session_state VALUES (" + session.text(0) + ", " + session.text(1) + ", " + session.text(2) + ");\n";
+        out += "INSERT INTO session_state VALUES (" + session.text(0) + ", " + session.text(1) + ", " + session.text(2) + ", " + session.text(3) + ");\n";
     return out;
 }
 

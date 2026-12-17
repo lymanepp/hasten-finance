@@ -5,20 +5,24 @@
 
 namespace core {
 
-Database::Database(const std::string& path)
+Database::Database(const std::string& path, Mode mode) : inspecting_(mode == Mode::Inspect)
 {
-    const int flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_EXRESCODE;
+    const int flags = SQLITE_OPEN_EXRESCODE | (inspecting_ ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE);
     if (sqlite3_open_v2(path.c_str(), &db_, flags, nullptr) != SQLITE_OK) {
         const std::string message = db_ ? sqlite3_errmsg(db_) : "out of memory";
         sqlite3_close(db_);
         db_ = nullptr;
         throw DatabaseError("Can't open " + path + ": " + message);
     }
+    std::unique_ptr<sqlite3, decltype(&sqlite3_close_v2)> guard(db_, sqlite3_close_v2);
     sqlite3_busy_timeout(db_, 5000);
     exec("PRAGMA foreign_keys = ON");
     // 64 MB of page cache, so a 30-year file stays in memory once read. The
     // default 2 MB made reports read the same pages over and over.
     exec("PRAGMA cache_size = -65536");
+    if (inspecting_)
+        exec("BEGIN"); // Keep every inspection query on one snapshot until close.
+    guard.release();
 }
 
 Database::~Database() { sqlite3_close_v2(db_); }

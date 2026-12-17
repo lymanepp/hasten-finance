@@ -33,7 +33,7 @@ private:
 // the whole change is rolled back if any rule is broken.
 class Ledger {
 public:
-    explicit Ledger(Database& db); // Creates or upgrades the schema.
+    explicit Ledger(Database& db); // Checks identity. Only writable connections create or upgrade.
 
     // A bulk write, such as an import, skips the edit history (change_log)
     // and the search index's row-by-row updates, and rebuilds the search

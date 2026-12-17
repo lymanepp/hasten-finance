@@ -125,12 +125,15 @@ int importCommand(const std::string& qifPath, const std::string& dbPath)
     const auto start = std::chrono::steady_clock::now();
     const std::string bytes = readBytes(qifPath);
     const qif::File file = qif::parse(bytes);
-    core::Database db(dbPath);
-    core::Ledger ledger(db);
+    StagedFile staged(dbPath);
     core::ImportResult result;
     try {
+        core::Database db(staged.path().string());
+        core::Ledger ledger(db);
         result = core::importQif(ledger, file, std::filesystem::path(qifPath).filename().string(),
                                  core::sha256Hex(bytes));
+        if (db.queryInt("PRAGMA wal_checkpoint(TRUNCATE)") != 0)
+            throw core::DatabaseError("Unable to checkpoint the imported database");
     } catch (const core::RefusedChange& refused) {
         std::map<std::string, int> kinds;
         for (const core::Violation& violation : refused.violations())
@@ -140,6 +143,7 @@ int importCommand(const std::string& qifPath, const std::string& dbPath)
             std::fprintf(stderr, "  %-28s %8d\n", kind.c_str(), count);
         return 1;
     }
+    staged.publishNewDatabase();
     const auto seconds =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 
@@ -165,11 +169,13 @@ int validateCommand(const std::string& qifPath, const std::string& dbPath, const
         std::cerr << "Error: " << dbPath << " doesn't exist\n";
         return 1;
     }
-    const qif::File file = qif::parse(readBytes(qifPath));
-    core::Database db(dbPath);
+    const auto bytes = readBytes(qifPath);
+    const qif::File file = qif::parse(bytes);
+    core::Database db(dbPath, core::Database::Mode::Inspect);
     core::Ledger ledger(db);
     namespace validate = core::validate;
-    std::vector<validate::Check> checks{validate::everyRecord(db, file), validate::rulesHold(ledger)};
+    std::vector<validate::Check> checks{validate::sourceIdentity(db, bytes), validate::everyRecord(db, file),
+                                        validate::rulesHold(ledger)};
     if (!balancesPath.empty())
         checks.push_back(validate::balancesMatch(db, validate::readBalanceReport(readBytes(balancesPath))));
     if (!portfolioPath.empty())
