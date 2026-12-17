@@ -50,3 +50,11 @@ add_test(NAME tool_files COMMAND ${CMAKE_COMMAND} -DTOOL=$<TARGET_FILE:hasten-to
 add_executable(feed_test feed_test.cpp)
 target_link_libraries(feed_test PRIVATE core project_options)
 add_test(NAME feed COMMAND feed_test)
+
+# Phase 1 exercises the ledger directly, independently of the importer.
+add_executable(database_test database_test.cpp)
+target_link_libraries(database_test PRIVATE core project_options)
+foreach(scenario transfers rollback bulk history portfolio rounding range review feed upgrade)
+    add_test(NAME database_${scenario} COMMAND database_test ${scenario})
+    set_tests_properties(database_${scenario} PROPERTIES LABELS phase1)
+endforeach()

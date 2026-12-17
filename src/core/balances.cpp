@@ -141,8 +141,10 @@ std::int64_t holdingsValue(const std::map<std::int64_t, std::int64_t>& shares,
             value += static_cast<long double>(held) * static_cast<long double>(price(security));
     }
     const long double cents = std::round(value / 1e10L);
-    // Beyond about $92 quadrillion a value can't be held in cents.
-    if (!(cents < 9.2e18L && cents > -9.2e18L))
+    // Cents must fit in 64 bits. 2^63 is exact in every floating-point type,
+    // so this is the precise limit: about $92 quadrillion.
+    constexpr long double kLimit = 9223372036854775808.0L;
+    if (!(cents < kLimit && cents >= -kLimit))
         throw std::overflow_error("Market value out of range");
     return static_cast<std::int64_t>(cents);
 }
