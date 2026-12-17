@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "mainwindow.h"
 #include "product.h"
+#include "dateedit.h"
 #include "registermodel.h"
+#include "splitdialog.h"
 #include "core/balances.h"
 #include "core/ledger.h"
 #include "core/money.h"
@@ -9,20 +11,27 @@
 #include <algorithm>
 
 #include <QActionGroup>
+#include <QApplication>
 #include <QDate>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QDockWidget>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFormLayout>
+#include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMenuBar>
 #include <QMessageBox>
-#include <QSettings>
 #include <QScrollBar>
+#include <QSettings>
 #include <QShortcut>
 #include <QStatusBar>
 #include <QTableView>
 #include <QToolBar>
+#include <QToolButton>
 #include <QTreeWidget>
 #include <QVBoxLayout>
 
@@ -108,6 +117,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
     auto* page = new QWidget(this);
     auto* layout = new QVBoxLayout(page);
     title_ = new QLabel(page);
+    title_->setObjectName(QStringLiteral("registerTitle"));
     title_->setTextFormat(Qt::PlainText);
     auto font = title_->font();
     font.setBold(true);
@@ -126,9 +136,57 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
     table_->setColumnWidth(2, 170);
     table_->setColumnWidth(5, 130);
     layout->addWidget(table_);
+
+    // The find bar, under the register: searches the open account as you type.
+    findBar_ = new QWidget(page);
+    auto* findLayout = new QHBoxLayout(findBar_);
+    findLayout->setContentsMargins(0, 0, 0, 0);
+    findLayout->addWidget(new QLabel(tr("Find:"), findBar_));
+    findText_ = new QLineEdit(findBar_);
+    findText_->setPlaceholderText(tr("Date, payee, category, memo or amount"));
+    findText_->setClearButtonEnabled(true);
+    findLayout->addWidget(findText_, 1);
+    auto* previous = new QToolButton(findBar_);
+    auto* next = new QToolButton(findBar_);
+    previous->setText(tr("Previous"));
+    next->setText(tr("Next"));
+    findLayout->addWidget(previous);
+    findLayout->addWidget(next);
+    findStatus_ = new QLabel(findBar_);
+    findStatus_->setObjectName(QStringLiteral("findStatus"));
+    findStatus_->setMinimumWidth(120);
+    findLayout->addWidget(findStatus_);
+    findBar_->hide();
+    layout->addWidget(findBar_);
     setCentralWidget(page);
+    connect(findText_, &QLineEdit::textEdited, this, [this] { find(1, true); });
+    connect(findText_, &QLineEdit::returnPressed, this, [this] {
+        find(QApplication::keyboardModifiers() & Qt::ShiftModifier ? -1 : 1, false);
+    });
+    connect(previous, &QToolButton::clicked, this, [this] { find(-1, false); });
+    connect(next, &QToolButton::clicked, this, [this] { find(1, false); });
+    auto* closeFind = new QShortcut(QKeySequence(Qt::Key_Escape), findBar_);
+    closeFind->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(closeFind, &QShortcut::activated, this, [this] {
+        findBar_->hide();
+        table_->setFocus();
+    });
+    auto* shiftEnter = new QShortcut(QKeySequence(Qt::SHIFT | Qt::Key_Return), findText_);
+    shiftEnter->setContext(Qt::WidgetShortcut);
+    connect(shiftEnter, &QShortcut::activated, this, [this] { find(-1, false); });
+
+    auto* edit = menuBar()->addMenu(tr("&Edit"));
+    edit->addAction(tr("&Find…"), this, [this] {
+        findBar_->show();
+        findText_->setFocus();
+        findText_->selectAll();
+    })->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_F));
+    edit->addAction(tr("Find &Next"), this, [this] { find(1, false); })->setShortcut(QKeySequence(Qt::Key_F3));
+    edit->addAction(tr("Find &Previous"), this, [this] { find(-1, false); })
+        ->setShortcut(QKeySequence(Qt::SHIFT | Qt::Key_F3));
 
     auto* go = menuBar()->addMenu(tr("&Go"));
+    go->addAction(tr("Go to &Date…"), this, &MainWindow::goToDate)->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_G));
     auto* bar = addToolBar(tr("Navigation"));
     bar->setObjectName(QStringLiteral("navigation"));
     bar->setMovable(false);
@@ -136,14 +194,20 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
     forward_ = go->addAction(tr("Forward"), this, [this] { travel(future_, past_); });
     back_->setShortcut(QKeySequence(Qt::ALT | Qt::Key_Left));
     forward_->setShortcut(QKeySequence(Qt::ALT | Qt::Key_Right));
-    transfer_ = go->addAction(tr("Go to Matching Transfer"), this, [this] {
-        const auto& line = model_->line(table_->currentIndex().row());
-        navigate(line.destination, line.partner);
-    });
+    auto* transaction = menuBar()->addMenu(tr("&Transaction"));
+    split_ = transaction->addAction(tr("&Split…"), this, [this] { showSplit(table_->currentIndex().row(), 0); });
+    split_->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_S));
+    transfer_ = transaction->addAction(tr("Go to Matching &Transfer"), this, &MainWindow::followTransfer);
     for (auto* action : {back_, forward_, transfer_})
         bar->addAction(action);
     table_->setContextMenuPolicy(Qt::ActionsContextMenu);
+    table_->addAction(split_);
     table_->addAction(transfer_);
+    // Double-clicking a split transaction opens its Split window.
+    connect(table_, &QTableView::doubleClicked, this, [this](const QModelIndex& index) {
+        if (model_->line(index.row()).isSplit())
+            showSplit(index.row(), 0);
+    });
     auto* keys = view->addMenu(tr("Keyboard shortcuts"));
     auto* group = new QActionGroup(this);
     const auto configure = [this](bool windows) {
@@ -286,10 +350,109 @@ void MainWindow::fillAccounts()
         accounts_->setCurrentItem(items_.at(active_));
 }
 
+// Selects the next (direction 1) or previous (-1) line that matches the find
+// text, wrapping around; `fromCurrent` also accepts the selected line, so
+// typing more keeps the current match if it still fits.
+void MainWindow::find(int direction, bool fromCurrent)
+{
+    const QString text = findText_->text().trimmed();
+    if (findBar_->isHidden() || text.isEmpty()) {
+        findStatus_->clear();
+        return;
+    }
+    const int rows = model_->rowCount();
+    int total = 0;
+    for (int row = 0; row < rows; ++row)
+        total += model_->matches(row, text) ? 1 : 0;
+    if (total == 0) {
+        findStatus_->setText(tr("No matches"));
+        return;
+    }
+    const int start = std::max(table_->currentIndex().row(), 0);
+    for (int step = fromCurrent ? 0 : 1; step <= rows; ++step) {
+        const int row = ((start + direction * step) % rows + rows) % rows;
+        if (model_->matches(row, text)) {
+            table_->setCurrentIndex(model_->index(row, 0));
+            table_->scrollTo(table_->currentIndex(), QAbstractItemView::PositionAtCenter);
+            int number = 0;
+            for (int before = 0; before <= row; ++before)
+                number += model_->matches(before, text) ? 1 : 0;
+            findStatus_->setText(tr("%1 of %2").arg(number).arg(total));
+            return;
+        }
+    }
+}
+
+// Asks for a date and jumps to the first line on or after it, as a visit
+// Back can undo. The date field works as in a transaction: it starts at the
+// selected line's date, the one-key shortcuts (t, m, h, y, r, + and -, [ ] and
+// { }) change the date shown, short forms such as "5" and "12/5" are filled in
+// from it, and F4 opens a calendar.
+void MainWindow::goToDate()
+{
+    if (model_->rowCount() == 0)
+        return;
+    const int row = std::max(table_->currentIndex().row(), 0);
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Go to Date"));
+    auto* form = new QFormLayout(&dialog);
+    auto* edit = new DateEdit(&dialog);
+    edit->setDate(QDate::fromString(model_->line(row).date, Qt::ISODate));
+    form->addRow(tr("&Date:"), edit);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+    form->addRow(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+    const QDate date = edit->date();
+    if (!date.isValid()) {
+        statusBar()->showMessage(tr("“%1” isn't a date.").arg(edit->text()), 5000);
+        return;
+    }
+    const int target = model_->firstOnOrAfter(date.toString(Qt::ISODate));
+    navigate(active_, model_->line(target).id());
+}
+
+// Follows the selected transaction's transfer. With one transfer line it
+// jumps straight to the other side; with several, the Split window opens on
+// the first so one can be chosen.
+void MainWindow::followTransfer()
+{
+    const int row = table_->currentIndex().row();
+    if (row < 0)
+        return;
+    const auto& parts = model_->line(row).parts;
+    const auto first = std::find_if(parts.begin(), parts.end(), [](const auto& part) { return part.destination != 0; });
+    if (first == parts.end())
+        return;
+    if (model_->line(row).transfers() == 1) {
+        navigate(first->destination, first->partner);
+        return;
+    }
+    showSplit(row, static_cast<int>(first - parts.begin()));
+}
+
+// Opens the Split window on a transaction, with one of its lines selected.
+// Choosing a transfer line there follows it.
+void MainWindow::showSplit(int row, int part)
+{
+    if (row < 0)
+        return;
+    const RegisterModel::Row line = model_->line(row); // A copy: following a transfer reloads the model.
+    SplitDialog dialog(line, part, this);
+    if (dialog.exec() == QDialog::Accepted && dialog.chosen() >= 0) {
+        const auto& chosen = line.parts[static_cast<size_t>(dialog.chosen())];
+        navigate(chosen.destination, chosen.partner);
+    } else {
+        table_->setFocus();
+    }
+}
+
 MainWindow::Visit MainWindow::current() const
 {
     const auto row = table_->currentIndex().row();
-    return {active_, row < 0 ? 0 : model_->line(row).id, table_->verticalScrollBar()->value()};
+    return {active_, row < 0 ? 0 : model_->line(row).id(), table_->verticalScrollBar()->value()};
 }
 
 bool MainWindow::showVisit(Visit visit)
@@ -324,9 +487,21 @@ bool MainWindow::showVisit(Visit visit)
     if (visit.scroll >= 0)
         table_->verticalScrollBar()->setValue(visit.scroll);
     table_->setFocus();
-    statusBar()->showMessage(row < 0 && visit.split ? tr("The selected line is unavailable.")
-        : tr("Read-only   •   %1 register lines   •   Account balances as of %2")
-            .arg(model_->rowCount()).arg(QDate::currentDate().toString(Qt::ISODate)));
+    QString message = tr("Read-only   •   %1 transactions   •   Account balances as of %2")
+                          .arg(model_->rowCount()).arg(QDate::currentDate().toString(Qt::ISODate));
+    if (row < 0 && visit.split) {
+        message = tr("The selected line is unavailable.");
+    } else if (row >= 0 && visit.split && model_->line(row).isSplit()) {
+        // Arriving at one line of a split: say which.
+        const auto& parts = model_->line(row).parts;
+        for (size_t i = 0; i < parts.size(); ++i) {
+            if (parts[i].split == visit.split) {
+                message = tr("Line %1 of %2 in this split: %3 %4   (Ctrl+S shows the split)")
+                              .arg(i + 1).arg(parts.size()).arg(parts[i].category, parts[i].amount);
+            }
+        }
+    }
+    statusBar()->showMessage(message);
     updateActions();
     return true;
 }
@@ -363,7 +538,8 @@ void MainWindow::updateActions()
     back_->setEnabled(!past_.empty());
     forward_->setEnabled(!future_.empty());
     const int row = table_->currentIndex().row();
-    transfer_->setEnabled(row >= 0 && model_->line(row).destination != 0);
+    transfer_->setEnabled(row >= 0 && model_->line(row).transfers() > 0);
+    split_->setEnabled(row >= 0);
 }
 void MainWindow::showAbout()
 {
