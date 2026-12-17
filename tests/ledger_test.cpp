@@ -4,6 +4,7 @@
 #include "core/backup.h"
 #include "core/balances.h"
 #include "core/database.h"
+#include "core/entry.h"
 #include "core/import_file.h"
 #include "core/ledger.h"
 #include "core/schema.h"
@@ -128,9 +129,86 @@ void testDailyBackup()
     fs::remove_all(dir);
 }
 
+// Register entries: a new transaction, a change, a refused change leaving
+// nothing behind, the edit history, and deletion.
+void testEntries()
+{
+    Database db(":memory:");
+    Ledger ledger(db);
+    setUp(ledger);
+    const auto logged = [&] { return db.queryInt("SELECT count(*) FROM change_log"); };
+    const auto history = logged();
+
+    core::Entry entry{0, 1, "2024-05-02", "101", "Grocer", "weekly", core::EntryLine{1, "", -4250}};
+    const auto id = core::saveEntry(ledger, entry);
+    check(id > 0 && db.queryInt("SELECT count(*) FROM split WHERE txn_id = " + std::to_string(id)) == 1,
+          "a new transaction is saved with its line");
+    check(logged() > history, "and it goes into the edit history");
+
+    entry.id = id;
+    entry.payee = "Corner Grocer";
+    entry.line = core::EntryLine{std::nullopt, "", -5000};
+    core::saveEntry(ledger, entry);
+    check(db.queryInt("SELECT amount FROM split WHERE txn_id = " + std::to_string(id)) == -5000
+              && db.queryInt("SELECT category_id IS NULL FROM split WHERE txn_id = " + std::to_string(id)) == 1,
+          "a change replaces the amount and can leave the line uncategorized");
+
+    // A bad date is refused and nothing changes.
+    entry.date = "2024-02-30";
+    bool refused = false;
+    try {
+        core::saveEntry(ledger, entry);
+    } catch (const std::exception&) {
+        refused = true;
+    }
+    check(refused && db.queryInt("SELECT count(*) FROM txn WHERE payee = 'Corner Grocer' AND date = '2024-05-02'") == 1,
+          "an impossible date is refused and the transaction is unchanged");
+
+    // A transfer's line isn't changed here, and it can't be deleted yet.
+    ledger.write([](Database& d) { addTransfer(d, -10000, 10000); });
+    core::Entry transfer{10, 1, "2024-03-01", "", "Card payment", "", core::EntryLine{1, "", -1}};
+    refused = false;
+    try {
+        core::saveEntry(ledger, transfer);
+    } catch (const std::exception&) {
+        refused = true;
+    }
+    check(refused && db.queryInt("SELECT amount FROM split WHERE id = 10") == -10000, "a transfer's line is left alone");
+    transfer.line.reset();
+    transfer.memo = "paid in full";
+    core::saveEntry(ledger, transfer);
+    check(db.queryInt("SELECT count(*) FROM txn WHERE id = 10 AND memo = 'paid in full'") == 1,
+          "but its memo can change");
+    refused = false;
+    try {
+        core::deleteEntry(ledger, 10);
+    } catch (const std::exception&) {
+        refused = true;
+    }
+    check(refused && db.queryInt("SELECT count(*) FROM txn WHERE id IN (10, 20)") == 2, "a transfer isn't deleted");
+
+    // Another account's transaction can't be saved through this one.
+    entry.date = "2024-05-02";
+    entry.account = 2;
+    refused = false;
+    try {
+        core::saveEntry(ledger, entry);
+    } catch (const std::exception&) {
+        refused = true;
+    }
+    check(refused, "an entry can't move a transaction between accounts here");
+
+    core::deleteEntry(ledger, id);
+    check(db.queryInt("SELECT count(*) FROM txn WHERE id = " + std::to_string(id)) == 0
+              && db.queryInt("SELECT count(*) FROM split WHERE txn_id = " + std::to_string(id)) == 0,
+          "deleting removes the transaction and its line");
+    check(ledger.violations().empty(), "the ledger is clean afterwards");
+}
+
 int main()
 {
     testDailyBackup();
+    testEntries();
     {
         Database db(":memory:");
         Ledger ledger(db);

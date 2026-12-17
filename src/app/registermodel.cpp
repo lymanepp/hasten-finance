@@ -1,12 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "registermodel.h"
 #include "core/database.h"
+#include "core/entry.h"
+#include "core/ledger.h"
 #include "core/money.h"
 
 #include <algorithm>
+#include <stdexcept>
 
-void RegisterModel::load(core::Database& db, qint64 account)
+namespace {
+QString money(qint64 cents) { return QString::fromStdString(core::Money::fromCents(cents).toString()); }
+} // namespace
+
+void RegisterModel::load(core::Ledger& ledger, qint64 account)
 {
+    core::Database& db = ledger.database();
     // One result row per split line, in register order; consecutive lines
     // of a transaction become one register row. Categories show their full
     // path, such as "Auto:Fuel".
@@ -19,7 +27,8 @@ void RegisterModel::load(core::Database& db, qint64 account)
                coalesce(nullif(t.payee,''), sec.name, i.action, ''),
                coalesce('[' || a.name || ']', c.name, i.action, ''),
                ifnull(s.memo, ''), t.memo, s.amount,
-               s.transfer_account_id IS NOT NULL AND dest.account_id IS NULL
+               s.transfer_account_id IS NOT NULL AND dest.account_id IS NULL,
+               t.num, t.cleared, ifnull(s.category_id, 0), i.txn_id IS NOT NULL, s.transfer_account_id IS NOT NULL
         FROM txn t LEFT JOIN split s ON s.txn_id=t.id
         LEFT JOIN invest i ON i.txn_id=t.id
         LEFT JOIN security sec ON sec.id=i.security_id
@@ -30,12 +39,9 @@ void RegisterModel::load(core::Database& db, qint64 account)
         WHERE t.account_id=? ORDER BY t.date,t.id,s.seq
     )");
     query.bind(1, static_cast<std::int64_t>(account));
-    const auto text = [](const core::Money& money) { return QString::fromStdString(money.toString()); };
     std::vector<Row> rows;
     core::Money cash, total;
     bool anyAmount = false;
-    std::int64_t txn = 0;
-    QString txnMemo;
     // Fills in the finished row's summary columns.
     const auto finish = [&] {
         if (rows.empty())
@@ -43,20 +49,28 @@ void RegisterModel::load(core::Database& db, qint64 account)
         Row& row = rows.back();
         const Part& only = row.parts.front();
         row.category = row.isSplit() ? tr("--Split--") : only.category;
-        row.memo = !row.isSplit() && !only.memo.isEmpty() ? only.memo : txnMemo;
-        row.amount = anyAmount ? text(total) : QString{};
+        row.memoOnLine = !row.isSplit() && !only.memo.isEmpty();
+        row.memo = row.memoOnLine ? only.memo : row.txnMemo;
+        row.cents = total.cents();
+        row.hasAmount = anyAmount;
+        row.amount = anyAmount ? money(total.cents()) : QString{};
         cash += total;
-        row.balance = text(cash);
+        row.balance = QString::fromStdString(cash.toString());
     };
     while (query.step()) {
-        if (rows.empty() || query.integer(0) != txn) {
+        if (rows.empty() || query.integer(0) != rows.back().txn) {
             finish();
-            txn = query.integer(0);
-            txnMemo = QString::fromStdString(query.text(8));
             total = core::Money{};
             anyAmount = false;
-            rows.push_back({{}, QString::fromStdString(query.text(4)), QString::fromStdString(query.text(5)),
-                            {}, {}, {}, {}});
+            Row row;
+            row.txn = query.integer(0);
+            row.date = QString::fromStdString(query.text(4));
+            row.payee = QString::fromStdString(query.text(5));
+            row.txnMemo = QString::fromStdString(query.text(8));
+            row.num = QString::fromStdString(query.text(11));
+            row.cleared = static_cast<int>(query.integer(12));
+            row.invest = query.integer(14) != 0;
+            rows.push_back(std::move(row));
         }
         const auto amount = core::Money::fromCents(query.integer(9));
         if (!query.isNull(9)) {
@@ -65,12 +79,47 @@ void RegisterModel::load(core::Database& db, qint64 account)
         }
         rows.back().parts.push_back({query.integer(1), query.integer(2), query.integer(3),
                                      QString::fromStdString(query.text(6)), QString::fromStdString(query.text(7)),
-                                     query.isNull(9) ? QString{} : text(amount), query.integer(10) != 0});
+                                     query.isNull(9) ? QString{} : money(amount.cents()), query.integer(10) != 0,
+                                     query.integer(13), query.integer(15) != 0});
     }
     finish();
+
+    QStringList names;
+    QHash<QString, qint64> ids;
+    auto categories = db.prepare(R"(
+        WITH RECURSIVE path(id, name) AS (
+            SELECT id, name FROM category WHERE parent_id IS NULL
+            UNION ALL SELECT c.id, p.name || ':' || c.name FROM category c JOIN path p ON c.parent_id = p.id
+        )
+        SELECT id, name FROM path ORDER BY name COLLATE NOCASE)");
+    while (categories.step()) {
+        const auto name = QString::fromStdString(categories.text(1));
+        names << name;
+        ids.insert(name.toCaseFolded(), categories.integer(0));
+    }
+
     beginResetModel();
+    ledger_ = &ledger;
+    account_ = account;
     rows_.swap(rows);
+    categoryNames_ = std::move(names);
+    categoryIds_ = std::move(ids);
+    draft_.reset();
     endResetModel();
+}
+
+void RegisterModel::reload()
+{
+    if (ledger_)
+        load(*ledger_, account_);
+}
+
+int RegisterModel::rowCount(const QModelIndex& parent) const
+{
+    if (parent.isValid())
+        return 0;
+    // The blank row for a new transaction, once an account is open.
+    return transactions() + (ledger_ && account_ ? 1 : 0);
 }
 
 int RegisterModel::Row::transfers() const
@@ -83,14 +132,27 @@ bool RegisterModel::Row::unpaired() const
     return std::any_of(parts.begin(), parts.end(), [](const Part& part) { return part.unpaired; });
 }
 
+bool RegisterModel::Row::anyTransfer() const
+{
+    return std::any_of(parts.begin(), parts.end(), [](const Part& part) { return part.transfer; });
+}
+
 int RegisterModel::find(qint64 split) const
 {
-    for (int i = 0; i < rowCount(); ++i) {
+    for (int i = 0; i < transactions(); ++i) {
         for (const Part& part : line(i).parts) {
             if (part.split == split)
                 return i;
         }
     }
+    return -1;
+}
+
+int RegisterModel::findTransaction(qint64 txn) const
+{
+    for (int i = 0; i < transactions(); ++i)
+        if (line(i).txn == txn)
+            return i;
     return -1;
 }
 
@@ -100,7 +162,7 @@ int RegisterModel::firstOnOrAfter(const QString& isoDate) const
     const auto found = std::lower_bound(rows_.begin(), rows_.end(), isoDate,
                                         [](const Row& row, const QString& date) { return row.date < date; });
     if (found == rows_.end())
-        return rowCount() - 1;
+        return transactions() - 1;
     return static_cast<int>(found - rows_.begin());
 }
 
@@ -114,7 +176,8 @@ bool RegisterModel::matches(int row, const QString& text) const
         amount.remove(QLatin1Char(','));
         return !plain.isEmpty() && amount.contains(plain);
     };
-    if (has(item.date) || has(item.payee) || has(item.category) || has(item.memo) || hasAmount(item.amount))
+    if (has(item.date) || has(item.payee) || has(item.category) || has(item.memo) || hasAmount(item.amount)
+        || has(item.num))
         return true;
     return std::any_of(item.parts.begin(), item.parts.end(), [&](const Part& part) {
         return has(part.category) || has(part.memo) || hasAmount(part.amount);
@@ -125,18 +188,45 @@ QVariant RegisterModel::data(const QModelIndex& index, int role) const
 {
     if (!index.isValid())
         return {};
-    if (role == Qt::TextAlignmentRole && index.column() >= 4)
-        return int(Qt::AlignRight | Qt::AlignVCenter);
-    if (role != Qt::DisplayRole && role != Qt::ToolTipRole)
+    const int column = index.column();
+    if (role == Qt::TextAlignmentRole) {
+        if (column >= Payment)
+            return int(Qt::AlignRight | Qt::AlignVCenter);
+        if (column == Cleared)
+            return int(Qt::AlignCenter);
         return {};
-    const auto& item = line(index.row());
-    switch (index.column()) {
-    case 0: return item.date;
-    case 1: return item.payee;
-    case 2: return item.category;
-    case 3: return item.memo;
-    case 4: return item.amount;
-    case 5: return item.balance;
+    }
+    if (role != Qt::DisplayRole && role != Qt::ToolTipRole && role != Qt::EditRole)
+        return {};
+    const int row = index.row();
+    const bool drafted = draft_ && draft_->row == row;
+    if (isBlank(row) && !drafted) {
+        if (role == Qt::EditRole && column == Date)
+            return newDate();
+        return {};
+    }
+    // What's shown: the draft's values where the row is being edited.
+    const Row* item = isBlank(row) ? nullptr : &line(row);
+    const QString date = drafted ? draft_->date : item->date;
+    const qint64 cents = drafted ? draft_->cents : item->cents;
+    const bool hasAmount = drafted || item->hasAmount;
+    switch (column) {
+    case Date:
+        if (role == Qt::EditRole)
+            return QDate::fromString(date, Qt::ISODate);
+        return date;
+    case Num: return drafted ? draft_->num : item->num;
+    case Payee: return drafted ? draft_->payee : item->payee;
+    case Category: return drafted ? draft_->category : item->category;
+    case Memo: return drafted ? draft_->memo : item->memo;
+    case Cleared:
+        if (!item)
+            return {};
+        return item->cleared == 2 ? QStringLiteral("R") : item->cleared == 1 ? QStringLiteral("c") : QString{};
+    case Payment: return hasAmount && cents < 0 ? money(-cents) : QString{};
+    case Deposit: return hasAmount && cents > 0 ? money(cents) : QString{};
+    case Amount: return hasAmount ? money(cents) : QString{};
+    case Balance: return item && !drafted ? item->balance : QString{};
     default: return {};
     }
 }
@@ -145,7 +235,147 @@ QVariant RegisterModel::headerData(int section, Qt::Orientation orientation, int
 {
     if (orientation != Qt::Horizontal || role != Qt::DisplayRole)
         return {};
-    static const QStringList labels{tr("Date"), tr("Payee"), tr("Category / Transfer"),
-                                    tr("Memo"), tr("Amount"), tr("Cash balance")};
+    static const QStringList labels{tr("Date"), tr("Num"), tr("Payee"), tr("Category / Transfer"), tr("Memo"),
+                                    tr("Clr"), tr("Payment"), tr("Deposit"), tr("Amount"), tr("Balance")};
     return labels.value(section);
+}
+
+Qt::ItemFlags RegisterModel::flags(const QModelIndex& index) const
+{
+    if (!index.isValid())
+        return Qt::NoItemFlags;
+    const Qt::ItemFlags flags = Qt::ItemIsEnabled | Qt::ItemIsSelectable;
+    const int column = index.column();
+    const bool lineField = column == Category || column == Payment || column == Deposit || column == Amount;
+    const bool headerField = column == Date || column == Num || column == Payee || column == Memo;
+    if (isBlank(index.row()))
+        return lineField || headerField ? flags | Qt::ItemIsEditable : flags;
+    const Row& item = line(index.row());
+    if (item.invest)
+        return flags; // Investment actions wait for phase 6.
+    if (item.anyTransfer())
+        // The other side has to follow a change of date, payee or amount (step 3).
+        return column == Num || column == Memo ? flags | Qt::ItemIsEditable : flags;
+    if (item.isSplit())
+        // A split's lines change in its Split window.
+        return headerField ? flags | Qt::ItemIsEditable : flags;
+    return lineField || headerField ? flags | Qt::ItemIsEditable : flags;
+}
+
+RegisterModel::Draft& RegisterModel::draftFor(int row)
+{
+    if (!draft_ || draft_->row != row) {
+        Draft draft;
+        draft.row = row;
+        if (isBlank(row)) {
+            draft.date = newDate().toString(Qt::ISODate);
+        } else {
+            const Row& item = line(row);
+            draft = {row, item.date, item.num, item.payee, item.category, item.memo, item.cents};
+        }
+        draft_ = draft;
+    }
+    return *draft_;
+}
+
+bool RegisterModel::setData(const QModelIndex& index, const QVariant& value, int role)
+{
+    if (!index.isValid() || role != Qt::EditRole || !(flags(index) & Qt::ItemIsEditable))
+        return false;
+    const int row = index.row();
+    const int column = index.column();
+    // Amounts: "12" means 12.00. Payment and Deposit are positive; the
+    // single Amount column is signed.
+    std::optional<qint64> parsed;
+    if (column == Payment || column == Deposit || column == Amount) {
+        QString text = value.toString().trimmed();
+        text.remove(QLatin1Char('$')).remove(QLatin1Char(' '));
+        if (text.isEmpty()) {
+            parsed = 0;
+        } else {
+            const auto money = core::Money::parse(text.toStdString());
+            if (!money || (column != Amount && money->cents() < 0))
+                return false;
+            parsed = money->cents();
+        }
+    }
+    if (column == Date && !value.toDate().isValid())
+        return false;
+    Draft& draft = draftFor(row);
+    switch (column) {
+    case Date: draft.date = value.toDate().toString(Qt::ISODate); break;
+    case Num: draft.num = value.toString().trimmed(); break;
+    case Payee: draft.payee = value.toString().trimmed(); break;
+    case Category: draft.category = value.toString().trimmed(); break;
+    case Memo: draft.memo = value.toString().trimmed(); break;
+    case Payment:
+        // Clearing the payment leaves a deposit alone, and the reverse.
+        draft.cents = *parsed ? -*parsed : (draft.cents < 0 ? 0 : draft.cents);
+        break;
+    case Deposit: draft.cents = *parsed ? *parsed : (draft.cents > 0 ? 0 : draft.cents); break;
+    case Amount: draft.cents = *parsed; break;
+    default: return false;
+    }
+    emit dataChanged(this->index(row, 0), this->index(row, ColumnCount - 1));
+    return true;
+}
+
+qint64 RegisterModel::record()
+{
+    if (!draft_ || !ledger_)
+        return 0;
+    const Draft draft = *draft_;
+    const bool blank = isBlank(draft.row);
+    if (blank && draft.num.isEmpty() && draft.payee.isEmpty() && draft.category.isEmpty() && draft.memo.isEmpty()
+        && draft.cents == 0) {
+        discard(); // Nothing was typed.
+        return 0;
+    }
+    core::Entry entry;
+    entry.account = account_;
+    entry.date = draft.date.toStdString();
+    entry.num = draft.num.toStdString();
+    entry.payee = draft.payee.toStdString();
+    const Row* item = blank ? nullptr : &line(draft.row);
+    entry.id = item ? item->txn : 0;
+    // The memo goes back where it came from: a simple transaction's line, or
+    // the transaction itself.
+    const bool onLine = item && item->memoOnLine;
+    entry.memo = (onLine ? item->txnMemo : draft.memo).toStdString();
+    if (blank || (!item->isSplit() && !item->anyTransfer())) {
+        core::EntryLine part;
+        part.amount = draft.cents;
+        part.memo = onLine ? draft.memo.toStdString() : (item ? item->parts.front().memo.toStdString() : std::string{});
+        if (!draft.category.isEmpty()) {
+            if (draft.category.startsWith(QLatin1Char('[')))
+                throw std::runtime_error(tr("Typing a transfer isn't available yet.").toStdString());
+            const auto found = categoryIds_.constFind(draft.category.toCaseFolded());
+            if (found == categoryIds_.constEnd())
+                throw std::runtime_error(tr("There's no category named “%1”.").arg(draft.category).toStdString());
+            part.category = *found;
+        }
+        entry.line = part;
+    }
+    const qint64 id = core::saveEntry(*ledger_, entry);
+    lastDate_ = QDate::fromString(draft.date, Qt::ISODate);
+    reload();
+    return id;
+}
+
+void RegisterModel::discard()
+{
+    if (!draft_)
+        return;
+    const int row = draft_->row;
+    draft_.reset();
+    if (row < rowCount())
+        emit dataChanged(index(row, 0), index(row, ColumnCount - 1));
+}
+
+void RegisterModel::remove(int row)
+{
+    if (!ledger_ || row < 0 || row >= transactions())
+        return;
+    core::deleteEntry(*ledger_, line(row).txn);
+    reload();
 }
