@@ -3,7 +3,8 @@ find_package(Qt6 6.12 REQUIRED COMPONENTS Widgets)
 
 configure_file(product.h.in ${CMAKE_CURRENT_BINARY_DIR}/product.h @ONLY)
 
-qt_add_executable(app WIN32 main.cpp mainwindow.cpp mainwindow.h)
+set(shell_sources mainwindow.cpp mainwindow.h registermodel.cpp registermodel.h)
+qt_add_executable(app WIN32 main.cpp ${shell_sources})
 set_target_properties(app PROPERTIES AUTOMOC ON)
 string(TOLOWER "${PRODUCT_NAME}" product_binary)
 set_target_properties(app PROPERTIES OUTPUT_NAME "${product_binary}")
@@ -12,3 +13,14 @@ target_include_directories(app PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 target_link_libraries(app PRIVATE core project_options Qt6::Widgets)
 
 install(TARGETS app RUNTIME DESTINATION bin)
+
+if(BUILD_TESTING)
+    find_package(Qt6 REQUIRED COMPONENTS Test)
+    qt_add_executable(shell_test ../../tests/shell_test.cpp ${shell_sources})
+    set_target_properties(shell_test PROPERTIES AUTOMOC ON)
+    target_include_directories(shell_test PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(shell_test PRIVATE core project_options Qt6::Widgets Qt6::Test)
+    add_test(NAME shell COMMAND shell_test)
+    set_tests_properties(shell PROPERTIES TIMEOUT 30
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;LSAN_OPTIONS=suppressions=${PROJECT_SOURCE_DIR}/tests/lsan.supp")
+endif()

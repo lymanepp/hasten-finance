@@ -4,18 +4,18 @@
 
 Hasten is a fast, private, open-source alternative to Quicken for Linux and Windows. It is being built to hold decades of history, work offline, and never make you wait.
 
-> **Status: just started.** There is nothing to use yet. The program opens an empty window.
+> **Read-only preview.** The app opens with sample accounts. Use File → Open ledger to inspect a Hasten database. Drag Accounts to either side or choose a docking position under View. Select a transfer and press Ctrl+X to follow it, then Alt+Left to return.
 
 ## What it will do
 
 - Registers with splits, transfers, categories, tags and payee autofill
 - Import from Quicken (QIF)
-- Reconciliation, plus optional bank downloads through [SimpleFIN](https://www.simplefin.org/)
+- Reconciliation, plus optional automatic downloads through a replaceable aggregator, starting with [SimpleFIN](https://www.simplefin.org/)
 - Investment accounts
 - Reports on spending, income and net worth
 - Your data in a standard SQLite file on your own computer, with CSV export
 
-See the [project plan](docs/PLAN.md) for the design and the order of work.
+See the [application shell and account navigation](docs/SHELL.md). See the [project plan](docs/PLAN.md) for the design and the order of work.
 
 ## Building
 

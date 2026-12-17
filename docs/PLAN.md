@@ -6,6 +6,8 @@ Build a desktop replacement for Quicken that keeps data private, holds decades o
 
 Bank coverage is confirmed, and a first import test of a large real-world file looks good. The register prototype is built and looks good on Windows 11; Linux testing remains. Feed quality is now the main unknown.
 
+**Next implementation milestone:** the [application shell and account navigation](SHELL.md), starting with keyboard travel between linked transfers. The feed trial remains open and live aggregation comes in phase 4.
+
 **In the first release:** registers, splits, transfers, categories, tags, payee autofill, reconciliation, bank feeds, core reports and investment accounts.
 
 **Left out:** bill pay, tax filing, mobile apps, and budgeting or forecasting.
@@ -64,7 +66,7 @@ One C++ desktop program with a SQLite file beside it, built from the same source
 | Compilers | GCC on Linux, MSVC (Build Tools for Visual Studio 2026) on Windows | Each compiler catches mistakes the other misses, and MSVC is Qt's best-supported choice on Windows |
 | Look | One custom theme, light and dark, with a custom-drawn register | The app looks equally finished on both systems and doesn't lean on either one's default style |
 | Database | SQLite, on the computer's local disk | Fast enough with large headroom. Keep the live file off network shares and cloud-synced folders |
-| Bank feed | Background SimpleFIN sync, at most once a day | Each request can reach back 90 days, so days when the app is closed leave no gaps |
+| Bank feed | One replaceable aggregator, initially SimpleFIN, syncing in the background at most once a day | SimpleFIN can request up to 90 days at a time |
 | Secrets | Each system's own credential store | The SimpleFIN access URL can read your accounts and must never be stored in plain text |
 | Backups | Automatic daily snapshot to a folder the user chooses | Restore is tested, not assumed |
 
@@ -118,7 +120,7 @@ flowchart TD
     C2["Check 2: Feed trial"] --> D
     C3["Check 3: Old data"] --> D
     C4["Check 4: Register prototype"] --> D
-    D --> P1["1. Database design"] --> P2["2. Importer"] --> P3["3. Register"] --> P4["4. Feeds"]
+    D --> P1["1. Database design"] --> P2["2. Importer"] --> P3["3a. Shell and navigation"] --> R3["3b. Register editing"] --> P4["4. Feeds"]
     P4 --> P5["5. Reports"] --> P6["6. Investments"] --> P7["7. Parallel run"] --> R["First release"]
 ```
 
@@ -186,13 +188,25 @@ Settle the database before any permanent code depends on it, because it is the h
 
 Turn the one-time analysis into a repeatable import that produces a review list of exceptions. **Done when** it can be rerun from a fresh export with the same result, and the check 3 comparison runs automatically.
 
-### Phase 3: Register
+### Phase 3a: Application shell and navigation
+
+Build the account list and read-only register first. Follow linked transfers in either direction and restore the original selection with Back. The [shell design](SHELL.md) covers split transfers, keyboard profiles and acceptance checks. **Done when** those checks pass on Linux and Windows.
+
+### Phase 3b: Register editing
 
 Build entry, editing, splits, transfers, search, payee autofill and undo, all usable without a mouse. Quicken-style date entry (the one-key shortcuts and short typed dates such as "5" or "12/5") is **completed** in the core library, with tests, ready for the real register. **Done when** every speed budget is met on Linux and Windows with the full data, and entering transactions is faster than in Quicken.
 
 ### Phase 4: Feeds and reconciliation
 
-Add the background sync, matching to your entries, OFX/QFX/CSV import, and statement reconciliation. Import only posted transactions, since SimpleFIN doesn't promise that a pending item keeps its ID. **Done when** one full statement cycle reconciles for every bank and card account.
+Automatic aggregation is a first-release requirement. Users can work offline without connecting an account. File imports remain a fallback. Avoid maintaining separate integrations for individual banks.
+
+The [core feed interface](../src/core/feed.h) and [inbox tests](../tests/feed_test.cpp) exist. The live adapter, connection management, scheduling and matching remain to be built.
+
+Use one aggregation provider for all institutions. Start with SimpleFIN behind the [FeedProvider interface](../src/core/feed.h). Keep authentication, request limits and response parsing in the adapter. Fetch on a worker and pass posted transactions to the shared inbox. Keep external account mappings and sync progress separate for each connection. On a provider switch, confirm links to existing local accounts and review overlapping downloads before creating ledger entries. Different providers may assign different IDs to the same purchase. Keep prior downloads and matches intact.
+
+Add the background sync, matching to your entries, OFX/QFX/CSV import, and statement reconciliation. Keep credentials in the OS credential store and out of logs and raw inbox records. Disconnecting must stop sync and remove local credentials while preserving local history. Explain that provider-side deletion is separate. Under the [SimpleFIN privacy policy](https://beta-bridge.simplefin.org/info/privacy), MX retains banking data indefinitely while connected and removes associated data within two weeks of account or connection deletion.
+
+Import only posted transactions, since SimpleFIN doesn't promise that a pending item keeps its ID. **Done when** one full statement cycle reconciles for every bank and card account.
 
 **Matching downloads to your entries** can't rely on the amount and a fixed date window. In a test against 20 months of a real checking account's bank history, more than half of the bank's rows shared their amount with another row, because recurring bills repeat. Matching on the amount and nearest date paired many bills with the wrong month. Each payee also has its own delay: direct debits post the same day, mailed bill payments clear 6 to 24 days after the date entered, and some payers take longer still. The matcher works like this:
 
@@ -254,7 +268,7 @@ Keep both systems current through three month-ends. **Done when** all three matc
 
 | Risk | Response |
 | --- | --- |
-| A bank connection breaks or is dropped | File import works for every account from phase 4, so a feed is a convenience and never a dependency |
+| A bank connection breaks or is dropped | Keep local history available offline and offer file import while restoring aggregation |
 | SimpleFIN limits | Requests cover at most 90 days and about 24 are allowed per day. One daily sync stays well inside both |
 | Cost basis from the feed is wrong | Other apps have [reported mismatched cost basis](https://github.com/we-promise/sure/issues/5679) through SimpleFIN. Use the feed to check share counts only |
 | Lot choices missing from QIF | The export doesn't show which lots were sold. Rebuild open lots from the broker's records; keep past gains as Quicken reported them |
