@@ -52,7 +52,7 @@ Go to Matching Transfer on a split with one transfer line jumps straight to the 
 
 ## Keyboard preferences
 
-Offer **Quicken Standard** by default for long-time users and **Windows Standard** as an alternative on both Linux and Windows. Save the choice locally. Route shortcuts through shared actions so menus and shortcut hints change with the preference. A focused text editor retains ordinary editing shortcuts, including Select All. Never dispatch a second command after the editor consumes a key.
+Use **Windows Standard** by default, so Ctrl+Z, X, C and V work as in other apps, and offer **Quicken Standard** (View → Keyboard shortcuts) for long-time Quicken users. Save the choice locally. Route shortcuts through shared actions so menus and shortcut hints change with the preference. A focused text editor retains ordinary editing shortcuts, including Select All. Never dispatch a second command after the editor consumes a key.
 
 | Context | Quicken Standard | Windows Standard |
 | --- | --- | --- |

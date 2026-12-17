@@ -260,7 +260,9 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
             shortcuts.prepend(QKeySequence(Qt::CTRL | Qt::Key_X));
         transfer_->setShortcuts(shortcuts);
     };
-    const bool standard = QSettings().value(QStringLiteral("windowsKeys"), false).toBool();
+    // Windows Standard by default, so Ctrl+Z, X, C and V work as in other
+    // apps. Quicken Standard is for long-time Quicken users.
+    const bool standard = QSettings().value(QStringLiteral("windowsKeys"), true).toBool();
     for (bool windows : {false, true}) {
         auto* action = keys->addAction(windows ? tr("Windows Standard") : tr("Quicken Standard"));
         group->addAction(action);
