@@ -131,7 +131,11 @@ Migration 1 was changed in place until the design was approved on 2026-12-17, wh
 | `account_id` | The Hasten account. Unique with `provider`: an account takes at most one feed account from each provider |
 | `start_date` | Items posted before it are skipped, because the history already holds them. Defaults to the day after the account's newest transaction |
 
-- **Choosing.** A Connect Accounts window lists every unlinked feed account with its institution, name, last four digits and balance. Each can go to an existing Hasten account, a new account, or not be downloaded. It suggests an account whose last four digits, or whose balance on the same day, agree; names alone are too easily confused across many accounts. Nothing is linked without your choice.
+- **Choosing.** A Connect Accounts window lists every unlinked feed account with its institution, name, last four digits and balance. Each can go to an existing Hasten account, a new account, or not be downloaded. Nothing is linked without your choice, however strong the evidence. Names alone are too easily confused across many accounts, so the suggestion weighs, strongest first:
+  - **Recent transactions:** the feed account's last few weeks of items have the same amounts, on nearby dates, as entries in the Hasten account. This works even when names and balances don't help.
+  - **Last four digits:** SimpleFIN has no account-number field, so they come from the feed account's name, and agree if they appear in the Hasten account's name or number.
+  - **Balance:** the Hasten balance on the provider's balance date equals the provider's. Items still in transit can make them differ, so this only supports the others.
+  - **Institution:** only accounts that look like they belong to the same institution are suggested.
 - **Unlinked accounts** are not stored. When one is linked, the next download reaches back to its start date, up to the provider's limit (SimpleFIN: 90 days, fetched in requests of at most 45).
 - **Relinking.** A provider can issue new account IDs when an institution is reconnected. When a new feed account's institution, last four digits and balance agree with a linked one that has stopped reporting, the window offers to move the link. Items that come back under new transaction IDs are recognized by the matcher (the plan's phase 4) rather than entered twice.
 - Changes to links are logged and can be undone, like any other change.
