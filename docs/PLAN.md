@@ -232,7 +232,7 @@ Use one aggregation provider for all institutions. Start with SimpleFIN behind t
 
 Add the background sync, matching to your entries, OFX/QFX/CSV import, and statement reconciliation. Keep credentials in the OS credential store and out of logs and raw inbox records. Disconnecting must stop sync and remove local credentials while preserving local history. Explain that provider-side deletion is separate. Under the [SimpleFIN privacy policy](https://beta-bridge.simplefin.org/info/privacy), MX retains banking data indefinitely while connected and removes associated data within two weeks of account or connection deletion.
 
-Linking feed accounts to your accounts, and the Downloaded panel for accepting, matching and ignoring downloads, are proposed in the [database design](DATABASE.md#proposed-for-phase-4-linking-feed-accounts-and-handling-downloads) (decisions 9 and 10, awaiting approval).
+Linking feed accounts to your accounts, and the Downloaded panel for accepting, matching and ignoring downloads, are designed in the [database design](DATABASE.md#phase-4-linking-feed-accounts-and-handling-downloads) (decisions 9 and 10, approved). Candidate matches are narrowed to the same amount, or none entered, within the payee's or account's usual delay; everything else is hidden.
 
 Import only posted transactions, since SimpleFIN doesn't promise that a pending item keeps its ID. **Done when** one full statement cycle reconciles for every bank and card account.
 

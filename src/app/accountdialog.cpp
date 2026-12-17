@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "accountdialog.h"
+#include "dateedit.h"
+
+#include "core/database.h"
+#include "core/money.h"
+
+#include <QDate>
+#include <QDialogButtonBox>
+#include <QFormLayout>
+#include <QGroupBox>
+#include <QLabel>
+#include <QVBoxLayout>
+
+namespace {
+QString kindName(const std::string& kind, const std::string& tax)
+{
+    if (kind == "investment") {
+        if (tax == "tax_deferred")
+            return AccountDialog::tr("Investment, tax-deferred");
+        if (tax == "tax_free")
+            return AccountDialog::tr("Investment, tax-free");
+        return AccountDialog::tr("Investment, taxable");
+    }
+    if (kind == "bank")
+        return AccountDialog::tr("Bank");
+    if (kind == "cash")
+        return AccountDialog::tr("Cash");
+    if (kind == "credit_card")
+        return AccountDialog::tr("Credit card");
+    if (kind == "asset")
+        return AccountDialog::tr("Asset");
+    if (kind == "liability")
+        return AccountDialog::tr("Liability");
+    return QString::fromStdString(kind);
+}
+
+QString money(std::int64_t cents) { return QString::fromStdString(core::Money::fromCents(cents).toString()); }
+
+QString date(const std::string& iso)
+{
+    const auto day = QDate::fromString(QString::fromStdString(iso), Qt::ISODate);
+    return day.isValid() ? day.toString(DateEdit::format()) : QString::fromStdString(iso);
+}
+
+QLabel* value(const QString& text, const QString& name)
+{
+    auto* label = new QLabel(text);
+    label->setObjectName(name);
+    label->setTextFormat(Qt::PlainText);
+    label->setWordWrap(true);
+    label->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+    return label;
+}
+} // namespace
+
+AccountDialog::AccountDialog(core::Database& db, std::int64_t account, std::int64_t balance, QWidget* parent)
+    : QDialog(parent)
+{
+    auto about = db.prepare("SELECT name, kind, tax_treatment, description, closed FROM account WHERE id = ?1");
+    about.bind(1, account);
+    if (!about.step())
+        throw std::runtime_error("That account isn't in this ledger.");
+    const auto name = QString::fromStdString(about.text(0));
+    setWindowTitle(tr("%1 — Details").arg(name));
+    resize(460, 0);
+
+    auto* layout = new QVBoxLayout(this);
+    auto* general = new QGroupBox(tr("Account"));
+    auto* form = new QFormLayout(general);
+    form->addRow(tr("Name:"), value(name, QStringLiteral("detailName")));
+    form->addRow(tr("Type:"), value(kindName(about.text(1), about.text(2)), QStringLiteral("detailType")));
+    const auto description = QString::fromStdString(about.text(3));
+    form->addRow(tr("Description:"), value(description.isEmpty() ? tr("None") : description,
+                                          QStringLiteral("detailDescription")));
+    form->addRow(tr("Status:"), value(about.integer(4) ? tr("Closed") : tr("Open"), QStringLiteral("detailStatus")));
+    layout->addWidget(general);
+
+    auto* activity = new QGroupBox(tr("Activity"));
+    auto* facts = new QFormLayout(activity);
+    facts->addRow(tr("Balance today:"), value(money(balance), QStringLiteral("detailBalance")));
+    auto counts = db.prepare("SELECT count(*), min(date), max(date) FROM txn WHERE account_id = ?1");
+    counts.bind(1, account);
+    counts.step();
+    const auto count = counts.integer(0);
+    facts->addRow(tr("Transactions:"), value(QLocale().toString(static_cast<qlonglong>(count)),
+                                            QStringLiteral("detailCount")));
+    if (count > 0)
+        facts->addRow(tr("Dates:"), value(tr("%1 to %2").arg(date(counts.text(1)), date(counts.text(2))),
+                                         QStringLiteral("detailDates")));
+    auto reconciled = db.prepare("SELECT statement_date, ending_balance FROM reconciliation "
+                                 "WHERE account_id = ?1 ORDER BY statement_date DESC, id DESC LIMIT 1");
+    reconciled.bind(1, account);
+    facts->addRow(tr("Last reconciled:"),
+                  value(reconciled.step() ? tr("%1, ending balance %2").arg(date(reconciled.text(0)),
+                                                                            money(reconciled.integer(1)))
+                                          : tr("Never"),
+                        QStringLiteral("detailReconciled")));
+    layout->addWidget(activity);
+
+    auto* note = new QLabel(tr("Read-only for now. Editing details arrives with account editing."));
+    note->setWordWrap(true);
+    note->setEnabled(false);
+    layout->addWidget(note);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close);
+    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    layout->addWidget(buttons);
+}
