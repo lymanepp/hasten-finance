@@ -39,13 +39,13 @@ This much data is small for a modern database. `tests/speed_test` measures each 
 | Import everything from scratch | 1.5 s | 7 s* | 12 s | 10 s |
 | Newest 200 rows of the largest register | 2 ms | 2 ms | 20 ms | 100 ms |
 | Entire largest register with running balance | 6 ms | 6 ms | 70 ms | 100 ms |
-| Balances for every account, at market value | 17 ms | 16 ms | 179 ms | 100 ms |
+| Balances for every account, at market value | 13 ms | 16 ms | 130 ms | 100 ms |
 | Search payees and memos across all years | 2 ms | 1 ms | 24 ms | 100 ms |
 | Save an edit and update the account balance | 2 ms | 2 ms | 20 ms | 50 ms |
 | Save a transfer edit (both sides) | 2 ms | 2 ms | 19 ms | 50 ms |
 | Category totals by year, all history | 10 ms | 11 ms | 111 ms | 300 ms |
 
-These are median database times in a release build on Linux, leaving out screen drawing, measured on an idle machine on 2026-12-17. *The real import, which includes reading the QIF file, is from 2026-12-16 on a busy machine. Every operation is within budget on the reference-sized files and within twice its budget on the 10× copy, on Linux and on Windows 11, where times run up to 40% slower (the 10× import takes 17 s there). The closest to its limit is every account's balance at 10×, at 179 ms of 200 ms (183 ms on Windows). If it grows, the options are storing each line's account and date with it (kept in step by triggers), or totals kept per account and month.
+These are median database times in a release build on Linux, leaving out screen drawing, measured on an idle machine on 2026-12-17. *The real import, which includes reading the QIF file, is from 2026-12-16 on a busy machine. Every operation is within budget on the reference-sized files and within twice its budget on the 10× copy, on Linux and on Windows 11, where times run up to 40% slower (the 10× import takes 17 s there). Cash totals for every account read transactions and then lines straight through, like category totals; joining each line to its transaction took all-account balances to 196 ms of 200 on Windows. If they grow again, the options are storing each line's account and date with it (kept in step by triggers), or totals kept per account and month.
 
 ### Design rules that keep it fast
 
@@ -113,7 +113,9 @@ The data stays in a standard SQLite file with a one-click CSV export, so you are
 
 ## Phases
 
-Each phase ends with a test that passes or fails. The register prototype and the database design can both proceed during the feed trial. The importer starts once the database design is approved.
+A phase is never complete until its automated tests are written, registered in the test suite and passing. Record the test command and results with the phase review. Manual checks supplement the automated tests.
+
+The register prototype and the database design can both proceed during the feed trial. The importer starts once the database design is approved.
 
 ```mermaid
 flowchart TD
@@ -158,7 +160,7 @@ flowchart TD
 
 ### Phase 1: Database design and review
 
-**Status: complete on 2026-12-17.** The design is approved ([DATABASE.md](DATABASE.md)) and every speed budget passes, including the 10× copy on an idle machine.
+**Status: complete on 2026-12-17.** The [database design](DATABASE.md) was approved, and the automated verification below passes. That verification found that the edit history left out a reconciliation's completion time; migration 3 fixed it the same day.
 
 Settle the database before any permanent code depends on it, because it is the hardest part to change later. This phase can start during the feed trial. The register prototype uses a throwaway version of the database, and what it teaches feeds into the review.
 
@@ -182,6 +184,16 @@ Settle the database before any permanent code depends on it, because it is the h
 - [x] Try to break it: save unbalanced splits, orphaned transfers and half-finished edits, and confirm that the database refuses them. **Completed** in `tests/ledger_test.cpp`
 - [x] Get an independent review from someone, or a second AI model, that didn't write the design. **Completed:** [DESIGN_REVIEW.md](DESIGN_REVIEW.md)
 - [x] Fix the findings and record the approval. **Completed:** all eight findings fixed and tested (responses in [DESIGN_REVIEW.md](DESIGN_REVIEW.md)); the design was approved on 2026-12-17
+- [x] Preserve the original reconciliation completion time in the change log through a numbered migration. Verify the before and after images with `ledger_images`. **Completed:** migration 3 (`0003-reconciliation-history.sql`)
+- [x] Pass the database tests in debug, checked and release builds, including the release speed budgets. **Completed** on Linux and Windows 11
+
+**Automated verification**
+
+Run `tools/dev/run test debug`, `tools/dev/run test checked` and `tools/dev/run test release`. To repeat only the Phase 1 tests after a build, run `tools/dev/run ctest --test-dir build/debug -L phase1 --output-on-failure`. Use `build/checked` for AddressSanitizer and UndefinedBehaviorSanitizer or `build/release` for both speed tests.
+
+On 2026-12-17, before migration 3, the Linux runs passed 21 of 22 Phase 1 tests in debug and checked builds and 23 of 24 in release; only `ledger_images` failed. After it, every test passed: 31 of 31 in debug and checked builds with no sanitizer diagnostics, and 33 of 33 in release on Linux and on Windows 11 (`tools/dev/run-windows test`), speed budgets included.
+
+The database tests use synthetic records. [Ledger scenarios](../tests/database_test.cpp) cover the documented hard cases. [Integrity tests](../tests/ledger_integrity_test.cpp) compare generated trades with exact integer calculations, exercise accepted and rejected writes, check the search index and history, and compare a populated file with its upgrade and backup. [Recovery tests](../tests/ledger_crash.cmake) stop a writer before and after commit and reopen the file twice.
 
 **Done when** every decision is written down, every hard case has a correct result, the bad data is refused, the speed budgets are met, and the design is approved. After that, changes are made only through numbered, tested upgrades.
 

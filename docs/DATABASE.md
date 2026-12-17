@@ -97,6 +97,8 @@ Migration 1 was changed in place until the design was approved on 2026-12-17, wh
 
 **Telling Hasten files apart.** Migration 2 sets SQLite's `application_id` to `Hstn` (0x4873746e). A version 1 file, from before the mark, is recognized by its tables and views. Any other SQLite file, an empty file or one from a newer Hasten is refused before anything in it changes, even the journal mode.
 
+**Migration 3** adds a reconciliation's completion time to its edit history, so undoing a deleted reconciliation restores the original time. History written before the upgrade keeps its rows as they were.
+
 **Opening files safely** ([architecture review](ARCHITECTURE_REVIEW.md), findings 1 and 2):
 
 - **Checking** (`validate`, `report`) opens the file read-only and reads one consistent snapshot. It never upgrades, so a version 1 file can be checked as it is.
