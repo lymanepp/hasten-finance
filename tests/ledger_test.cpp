@@ -944,6 +944,95 @@ void testUndoConflicts()
     fs::remove(path);
 }
 
+// A ledger made by an early development build of version 6, which kept a
+// deleted row by one key column (row_id): opening it backs it up and
+// converts it, keeping its records (one of a price as covering the
+// security's every date) and its history.
+void testEarlySixUpgrade()
+{
+    namespace fs = std::filesystem;
+    const fs::path path = fs::temp_directory_path() / "hasten-early-six.hasten";
+    const auto clean = [&] {
+        for (const auto& entry : fs::directory_iterator(path.parent_path()))
+            if (entry.path().filename().string().rfind(path.filename().string(), 0) == 0)
+                fs::remove(entry.path());
+    };
+    clean();
+    const auto bulk = [](Ledger& ledger, const std::string& sql) {
+        ledger.write([&](Database& d) { d.exec(sql); }, Ledger::Mode::Bulk);
+    };
+    std::int64_t memoGroup = 0;
+    {
+        Database db(core::utf8Path(path));
+        Ledger ledger(db);
+        bulk(ledger, "INSERT INTO account (id, name, kind) VALUES (1, 'Checking', 'bank');"
+                     "INSERT INTO category (id, name, kind) VALUES (1, 'Food', 'expense');"
+                     "INSERT INTO security (id, name) VALUES (9, 'Fund');"
+                     "INSERT INTO price (security_id, date, price, source) VALUES (9, '2026-01-01', 1000000, 'manual');"
+                     "INSERT INTO txn (id, account_id, date, payee) VALUES (91, 1, '2026-01-05', 'Shop');"
+                     "INSERT INTO split (id, txn_id, seq, category_id, amount) VALUES (91, 91, 0, 1, -100);");
+        ledger.write([](Database& d) { d.exec("UPDATE price SET price = 1500000 WHERE security_id = 9"); });
+        ledger.write([](Database& d) { d.exec("UPDATE txn SET memo = 'after' WHERE id = 91"); });
+        memoGroup = core::nextUndo(db)->group;
+        // The early layout, with a record of a price and of another
+        // transaction deleted after both changes.
+        std::vector<std::string> triggers;
+        for (auto query = db.prepare("SELECT name FROM sqlite_schema WHERE type = 'trigger' AND name GLOB '*_outside_delete'");
+             query.step();)
+            triggers.push_back(query.text(0));
+        for (const auto& name : triggers)
+            db.exec("DROP TRIGGER " + name);
+        db.exec("DROP TABLE outside_delete;"
+                "CREATE TABLE outside_delete (table_name TEXT NOT NULL, row_id INTEGER NOT NULL, group_id INTEGER NOT NULL, "
+                "PRIMARY KEY (table_name, row_id)) STRICT, WITHOUT ROWID;"
+                "CREATE TRIGGER txn_outside_delete AFTER DELETE ON txn WHEN (SELECT logging = 0 AND indexing = 0 FROM "
+                "session_state) BEGIN INSERT OR REPLACE INTO outside_delete (table_name, row_id, group_id) SELECT 'txn', "
+                "OLD.id, group_id FROM session_state; END;"
+                "INSERT INTO outside_delete SELECT 'price', 9, group_id + 1 FROM session_state;"
+                "INSERT INTO outside_delete SELECT 'txn', 80, group_id + 1 FROM session_state;");
+        check(triggers.size() == 15, "a version 6 ledger has a deletion trigger per logged table");
+    }
+    {
+        Database db(core::utf8Path(path));
+        Ledger ledger(db);
+        check(fs::exists(fs::path(path.string() + ".before-upgrade-6")), "an early version 6 ledger is backed up first");
+        check(db.queryInt("SELECT count(*) FROM pragma_table_info('outside_delete') WHERE name = 'row_id'") == 0
+                  && db.queryInt("SELECT count(*) FROM sqlite_schema WHERE type = 'trigger' AND name GLOB '*_outside_delete'") == 15
+                  && db.queryInt("PRAGMA user_version") == 6,
+              "and converted to whole keys, every trigger in place");
+        check(db.queryInt("SELECT count(*) FROM outside_delete WHERE (table_name, row_key) IN "
+                          "(VALUES ('price', '[9,\"*\"]'), ('txn', '[80]'))") == 2,
+              "its records kept, a price's as covering every date");
+        check(core::nextUndo(db) && core::nextUndo(db)->group == memoGroup, "its history kept");
+        core::undo(ledger);
+        check(db.queryInt("SELECT count(*) FROM txn WHERE id = 91 AND memo = ''") == 1,
+              "a change to a row it has no record of undoes");
+        check([&] {
+                  try {
+                      core::undo(ledger);
+                  } catch (const std::exception&) {
+                      return db.queryInt("SELECT price FROM price WHERE security_id = 9") == 1500000;
+                  }
+                  return false;
+              }(),
+              "a price whose date the record lost is refused, changing nothing");
+        bulk(ledger, "DELETE FROM txn WHERE id = 91");
+        check(db.queryInt("SELECT count(*) FROM outside_delete WHERE table_name = 'txn' AND row_key = '[91]'") == 1,
+              "and the new triggers record by whole key");
+    }
+    {
+        Database db(core::utf8Path(path)); // Opened again: converted once.
+        Ledger ledger(db);
+        check(!fs::exists(fs::path(path.string() + ".before-upgrade-6-2")), "converted only once");
+        const auto id = core::saveEntry(ledger, core::Entry{0, 1, "2026-02-01", "", "Cafe", "",
+                                                            core::EntryLine{1, std::nullopt, "", -100}});
+        core::undo(ledger);
+        core::redo(ledger);
+        check(db.queryInt("SELECT count(*) FROM txn WHERE id = " + std::to_string(id)) == 1, "undo and redo work after");
+    }
+    clean();
+}
+
 // Payee autofill: what a payee recalls, and memorizing new ones.
 void testPayeeAutofill()
 {
@@ -1323,7 +1412,8 @@ int main()
                                      Test{"split entries", testSplitEntries},
                                      Test{"payee autofill", testPayeeAutofill},
                                      Test{"undo and redo", testUndoRedo},
-                                     Test{"undo conflicts", testUndoConflicts}}) {
+                                     Test{"undo conflicts", testUndoConflicts},
+                                     Test{"early version 6", testEarlySixUpgrade}}) {
         try {
             test();
         } catch (const std::exception& error) {

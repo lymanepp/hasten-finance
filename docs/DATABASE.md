@@ -110,6 +110,8 @@ Migration 1 was changed in place until the design was approved on 2026-12-17, wh
 
 **Migration 6** adds `outside_delete`: the rows a bulk write deleted, outside the edit history, and the write that did it. A row put back with the same ID may look just like the one an action changed and still be another, as a transaction with other lines; undo and redo of an older action are refused for it, until a replay of the history itself puts the row back. Rows are recorded by their whole primary key, so a price or a tag on a line is told from another on the same security or line. A bulk write is told from a replay by having indexing off too. Each connection turns on `recursive_triggers`, so a row an `INSERT OR REPLACE` removes is recorded (and logged) as deleted too.
 
+An early development build of version 6 kept each row by one key column (`row_id`). Opening such a ledger backs it up, as an upgrade does, and converts the table in place, keeping its records; one of a price or a tag, whose second key column is lost, covers every row with the first (`[9,"*"]`), so undo stays refused for them all.
+
 ### Opening files safely
 
 - **Checking** (`validate`, `report`) opens the file read-only and reads one consistent snapshot. It never upgrades, so a version 1 file can be checked as it is.

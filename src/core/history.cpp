@@ -264,8 +264,10 @@ void replay(Database& db, std::int64_t group,
     // key, from after the action.
     const auto deletedSince = [&](const std::string& table, const std::string& row, const char* sql) {
         const std::string name = identity(db, table, primaryKey(db, table), row);
-        auto query = db.prepare(std::string(sql) + " FROM outside_delete WHERE table_name = ?2 AND row_key = ?3 "
-                                "AND group_id > ?1");
+        // "*" in place of a second key column covers them all (a record an
+        // early version 6 kept; see schema.cpp).
+        auto query = db.prepare(std::string(sql) + " FROM outside_delete WHERE table_name = ?2 AND group_id > ?1 "
+                                "AND (row_key = ?3 OR row_key = json_array(json_extract(?3, '$[0]'), '*'))");
         query.bind(1, group).bind(2, table).bind(3, name.substr(table.size() + 1));
         return query.step();
     };

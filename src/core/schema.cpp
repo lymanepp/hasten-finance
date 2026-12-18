@@ -5,6 +5,7 @@
 
 #include <filesystem>
 #include <string>
+#include <vector>
 
 namespace core {
 
@@ -29,7 +30,12 @@ void openSchema(Database& db)
     if (db.inspecting())
         return; // Versions 1 and 2 have the same inspection queries.
     db.exec("PRAGMA journal_mode = WAL");
-    if (version == kSchemaVersion)
+    // A development build of version 6 kept a deleted row by one key column
+    // (row_id), not its whole key (row_key): the same version, so convert
+    // it in place, backed up first like an upgrade.
+    const bool earlySix = version == 6
+                          && db.queryInt("SELECT count(*) FROM pragma_table_info('outside_delete') WHERE name = 'row_id'") > 0;
+    if (version == kSchemaVersion && !earlySix)
         return;
 
     if (version > 0) {
@@ -51,6 +57,25 @@ void openSchema(Database& db)
     }
 
     Transaction transaction(db);
+    if (earlySix) {
+        // Its records of rows with a two-column key lost the second column:
+        // keep each as covering every row with that first one ("*").
+        db.exec("CREATE TEMP TABLE early_outside_delete AS SELECT table_name, CASE WHEN table_name IN "
+                "('price', 'split_tag', 'memorized_line_tag') THEN json_array(row_id, '*') ELSE json_array(row_id) END "
+                "AS row_key, group_id FROM outside_delete");
+        std::vector<std::string> triggers;
+        {
+            Statement query = db.prepare("SELECT name FROM sqlite_schema WHERE type = 'trigger' AND tbl_name <> "
+                                         "'outside_delete' AND name GLOB '*_outside_delete'");
+            while (query.step())
+                triggers.push_back(query.text(0));
+        }
+        for (const auto& name : triggers)
+            db.exec("DROP TRIGGER \"" + name + "\"");
+        db.exec("DROP TABLE outside_delete");
+        db.exec(sql::kMigrations[5].text);
+        db.exec("INSERT INTO outside_delete SELECT * FROM early_outside_delete; DROP TABLE early_outside_delete");
+    }
     for (int step = version; step < kSchemaVersion; ++step) {
         const sql::File& migration = sql::kMigrations[static_cast<std::size_t>(step)];
         try {
