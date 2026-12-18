@@ -83,3 +83,5 @@ Testing/
 .env
 .env.*
 __pycache__/
+
+.claude
