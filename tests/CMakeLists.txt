@@ -79,3 +79,7 @@ set_tests_properties(ledger schema PROPERTIES LABELS phase1)
 if(TEST speed)
     set_property(TEST speed speed_10x APPEND PROPERTY LABELS phase1)
 endif()
+
+add_executable(matcher_test matcher_test.cpp)
+target_link_libraries(matcher_test PRIVATE core project_options)
+add_test(NAME matcher COMMAND matcher_test)
