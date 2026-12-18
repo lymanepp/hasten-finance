@@ -3,7 +3,6 @@
 #include "core/import_file.h"
 
 #include <algorithm>
-#include <optional>
 #include <format>
 #include <string>
 #include <vector>
@@ -42,19 +41,20 @@ std::string dailyCopyDate(const std::string& name, const std::string& stem)
     return date;
 }
 
-// Which ledger a file is: its identity, "" for a ledger from before
-// identities (taken to be the ledger with its name), or nullopt for a file
-// that isn't a readable ledger, which is left alone.
-std::optional<std::string> identityOf(const std::filesystem::path& file)
+// Which ledger a file is: its identity, or empty when that can't be told,
+// for a file that isn't a ledger or a ledger from before identities. A file
+// whose ledger can't be told is never taken for this ledger's: it's left
+// alone, and today's copy takes another name.
+std::string identityOf(const std::filesystem::path& file)
 {
     try {
         Database db(utf8Path(file), Database::Mode::Inspect);
         if (!db.queryInt("SELECT count(*) FROM sqlite_schema WHERE name = 'ledger_identity'"))
-            return std::string();
+            return {};
         auto query = db.prepare("SELECT uuid FROM ledger_identity");
         return query.step() ? query.text(0) : std::string();
     } catch (const std::exception&) {
-        return std::nullopt;
+        return {};
     }
 }
 } // namespace
@@ -72,10 +72,7 @@ std::filesystem::path dailyBackup(Database& db, const std::filesystem::path& led
         auto query = db.prepare("SELECT uuid FROM ledger_identity");
         return query.step() ? query.text(0) : std::string();
     }();
-    const auto ours = [&](const fs::path& file) {
-        const auto identity = identityOf(file);
-        return identity && (identity->empty() || *identity == self);
-    };
+    const auto ours = [&](const fs::path& file) { return !self.empty() && identityOf(file) == self; };
 
     // Today's copy, unless this ledger has one: another ledger with the same
     // name takes the next free name.

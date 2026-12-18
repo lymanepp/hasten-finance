@@ -372,6 +372,61 @@ void testBackupIdentity()
     fs::remove_all(dir);
 }
 
+// Re-review: a file in Backups whose ledger can't be told, an unrelated
+// database or a copy from before identities, isn't this ledger's. It's
+// neither taken as today's copy nor rotated away; this ledger still keeps
+// ten restorable copies of its own.
+void testBackupUnidentified()
+{
+    namespace fs = std::filesystem;
+    using namespace std::chrono;
+    const fs::path dir = fs::temp_directory_path() / "hasten-backup-unidentified-test";
+    fs::remove_all(dir);
+    fs::create_directories(dir / "Backups");
+    const auto contents = [](const fs::path& file) {
+        std::ifstream in(file, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+    const fs::path unrelated = dir / "Backups" / "Home 2026-12-01.hasten";
+    const fs::path legacy = dir / "Backups" / "Home 2026-11-30.hasten";
+    {
+        Database other(core::utf8Path(unrelated));
+        other.exec("PRAGMA journal_mode = DELETE; CREATE TABLE notes (text TEXT); INSERT INTO notes VALUES ('mine');");
+    }
+    {
+        Database old(core::utf8Path(legacy));
+        Ledger ledger(old);
+        old.exec("PRAGMA journal_mode = DELETE; DROP TABLE ledger_identity; PRAGMA user_version = 3;");
+    }
+    const auto unrelatedBefore = contents(unrelated), legacyBefore = contents(legacy);
+    check(!unrelatedBefore.empty() && !legacyBefore.empty(), "the unidentified files are set up");
+
+    const fs::path home = dir / "Home.hasten";
+    std::vector<fs::path> made;
+    for (int day = 1; day <= 12; ++day) {
+        Database db(core::utf8Path(home));
+        Ledger ledger(db);
+        made.push_back(dailyBackup(db, home, 2026y / December / day));
+    }
+    check(!made.front().empty() && made.front() != unrelated,
+          "an unrelated database with today's name isn't taken as today's copy");
+    check(contents(unrelated) == unrelatedBefore, "an unrelated database survives rotation unchanged");
+    check(contents(legacy) == legacyBefore, "so does a copy from before identities");
+    int restorable = 0;
+    for (const auto& entry : fs::directory_iterator(dir / "Backups")) {
+        if (entry.path() == unrelated || entry.path() == legacy)
+            continue;
+        try {
+            Database copy(core::utf8Path(entry.path()), Database::Mode::Inspect);
+            Ledger opened(copy);
+            ++restorable;
+        } catch (const std::exception&) {
+        }
+    }
+    check(restorable == 10, "and the ledger keeps ten restorable copies of its own");
+    fs::remove_all(dir);
+}
+
 // docs/PHASE_3B_STEPS_1_3_REVIEW.md, steps 2 and 3: what the register must
 // never lose or break on the other side of a transfer. Each finding has its
 // own ledger, so one failing doesn't hide another.
@@ -562,6 +617,9 @@ void testTransferAmountLimits()
               "changing a transfer to the smallest amount is refused, leaving both sides");
         core::deleteEntry(ledger, entry.id);
     }
+    // Nor can an ordinary line have it: it couldn't be shown as a payment.
+    core::Entry plain{0, 1, "2024-09-01", "", "Huge", "", core::EntryLine{1, std::nullopt, "", min}};
+    check(refused([&] { core::saveEntry(ledger, plain); }), "a category line of the smallest amount is refused");
     check(ledger.violations().empty(), "the ledger is clean afterwards");
 }
 
@@ -571,6 +629,7 @@ int main()
     testEntries();
     testEntryTransfers();
     testBackupIdentity();
+    testBackupUnidentified();
     // Each finding of the steps 1-3 review is reported on its own, even if
     // another throws.
     using Test = std::pair<const char*, void (*)()>;

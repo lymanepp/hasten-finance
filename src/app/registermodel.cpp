@@ -6,10 +6,20 @@
 #include "core/money.h"
 
 #include <algorithm>
+#include <limits>
 #include <stdexcept>
 
 namespace {
 QString money(qint64 cents) { return QString::fromStdString(core::Money::fromCents(cents).toString()); }
+// A payment's size, without negating it: a total read from the ledger can
+// be the smallest amount there is, which has no opposite.
+QString payment(qint64 cents)
+{
+    QString text = money(cents);
+    if (text.startsWith(u'-'))
+        text.remove(0, 1);
+    return text;
+}
 } // namespace
 
 void RegisterModel::load(core::Ledger& ledger, qint64 account)
@@ -240,7 +250,7 @@ QVariant RegisterModel::data(const QModelIndex& index, int role) const
         if (!item)
             return {};
         return item->cleared == 2 ? QStringLiteral("R") : item->cleared == 1 ? QStringLiteral("c") : QString{};
-    case Payment: return hasAmount && cents < 0 ? money(-cents) : QString{};
+    case Payment: return hasAmount && cents < 0 ? payment(cents) : QString{};
     case Deposit: return hasAmount && cents > 0 ? money(cents) : QString{};
     case Amount: return hasAmount ? money(cents) : QString{};
     case Balance: return item && !drafted ? item->balance : QString{};
@@ -319,7 +329,10 @@ bool RegisterModel::setData(const QModelIndex& index, const QVariant& value, int
             parsed = 0;
         } else {
             const auto money = core::Money::parse(text.toStdString());
-            if (!money || (column != Amount && money->cents() < 0))
+            // The smallest amount there is has no opposite, so it couldn't be
+            // shown as a payment, or be a transfer's other side.
+            if (!money || (column != Amount && money->cents() < 0)
+                || money->cents() == std::numeric_limits<std::int64_t>::min())
                 return false;
             parsed = money->cents();
         }
