@@ -41,7 +41,8 @@ protected:
         if (!edit)
             edit = qobject_cast<QLineEdit*>(object->property("categoryField").value<QObject*>());
         const QString typed = key->text();
-        if (!edit || typed.size() != 1 || !typed.front().isLower()
+        // A letter with no capital of its own, such as ĸ, is typed as it is.
+        if (!edit || typed.size() != 1 || !typed.front().isLower() || typed.toUpper() == typed
             || (key->modifiers() & ~(Qt::ShiftModifier | Qt::KeypadModifier)) != Qt::NoModifier)
             return false;
         const int at = edit->hasSelectedText() ? edit->selectionStart() : edit->cursorPosition();

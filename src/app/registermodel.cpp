@@ -228,7 +228,7 @@ bool RegisterModel::matches(int row, const QString& text) const
         amount.remove(QLatin1Char(','));
         return !plain.isEmpty() && amount.contains(plain);
     };
-    if (has(item.date) || has(item.payee) || has(item.category) || has(item.memo) || hasAmount(item.amount)
+    if (has(item.date) || has(shownDate(item.date)) || has(item.payee) || has(item.category) || has(item.memo) || hasAmount(item.amount)
         || has(item.num))
         return true;
     return std::any_of(item.parts.begin(), item.parts.end(), [&](const Part& part) {
@@ -616,6 +616,76 @@ void RegisterModel::resolve(const QString& text, core::EntryLine& part) const
     }
 }
 
+qint64 RegisterModel::transferTarget(const QString& text) const
+{
+    QString name = text.trimmed();
+    const bool bracketed = name.startsWith(QLatin1Char('[')) && name.endsWith(QLatin1Char(']'));
+    if (bracketed)
+        name = name.mid(1, name.size() - 2);
+    else if (categoryIds_.contains(categoryPath(name).toCaseFolded()))
+        return 0; // A category wins when names collide.
+    const auto found = accountIds_.constFind(name.trimmed().toCaseFolded());
+    return found == accountIds_.constEnd() ? 0 : *found;
+}
+
+QStringList RegisterModel::partnerWarnings(const Draft& draft, const Row& item) const
+{
+    QStringList result;
+    for (const Part& part : item.parts) {
+        if (!part.partner || !part.transfer)
+            continue;
+        auto query = ledger_->database().prepare(
+            "SELECT t.cleared, t.date, t.payee, a.name FROM split s JOIN txn t ON t.id = s.txn_id "
+            "JOIN account a ON a.id = t.account_id WHERE s.id = ?1");
+        query.bind(1, static_cast<std::int64_t>(part.partner));
+        if (!query.step())
+            continue;
+        const bool reconciled = query.integer(0) == 2;
+        const QString where = QString::fromStdString(query.text(3));
+        // This line as the write leaves it: gone, or its amount and category.
+        bool kept = true;
+        qint64 cents = part.cents;
+        QString category = part.category;
+        if (draft.lines) {
+            const auto line = std::find_if(draft.lines->begin(), draft.lines->end(),
+                                           [&](const SplitLine& each) { return each.split == part.split; });
+            kept = line != draft.lines->end();
+            if (kept) {
+                cents = line->cents;
+                category = line->category;
+            }
+        } else if (!item.isSplit()) {
+            cents = draft.cents;
+            category = draft.category;
+        }
+        const qint64 target = kept ? transferTarget(category) : 0;
+        const bool moved = kept && target && target != part.destination;
+        const bool removed = !kept || !target;
+        const bool changed = removed || moved || cents != part.cents
+                             // A date or payee the sides shared follows, unless the other
+                             // side is one line of a split or an investment action: it keeps
+                             // its own payee, and a date change there is refused.
+                             || (!part.partnerFixed && draft.date != item.date
+                                 && QString::fromStdString(query.text(1)) == item.date)
+                             || (!part.partnerFixed && draft.payee != item.payee
+                                 && QString::fromStdString(query.text(2)) == item.payee);
+        if (!changed)
+            continue;
+        if (reconciled)
+            result << tr("The other side of this transfer, in %1, has been reconciled: changing it can make the "
+                         "statement it was reconciled against no longer add up.").arg(where);
+        if (moved) {
+            auto name = ledger_->database().prepare("SELECT name FROM account WHERE id = ?1");
+            name.bind(1, static_cast<std::int64_t>(target));
+            result << tr("This moves the other side of the transfer from %1 to %2.")
+                          .arg(where, name.step() ? QString::fromStdString(name.text(0)) : QString());
+        }
+        else if (removed)
+            result << tr("This deletes the other side of the transfer, in %1.").arg(where);
+    }
+    return result;
+}
+
 QStringList RegisterModel::warnings() const
 {
     QStringList result;
@@ -634,6 +704,10 @@ QStringList RegisterModel::warnings() const
         else if (date > today.addMonths(3))
             result << tr("The date, %1, is more than three months ahead.").arg(date.toString(DateEdit::format()));
     }
+    // The other sides of transfers the write changes: a reconciled one, one
+    // moved to another account, or one deleted. A memo is this side's own.
+    if (item)
+        result << partnerWarnings(draft, *item);
     // A check number: digits only. Words such as ATM or EFT repeat.
     const QString num = draft.num.trimmed();
     static const QRegularExpression digits(QStringLiteral("^[0-9]+$"));
