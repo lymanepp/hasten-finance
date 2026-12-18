@@ -120,7 +120,7 @@ Linking feed accounts to your accounts, and the Downloaded panel for accepting, 
 Complete and test each step before the next; independent steps may run in parallel.
 
 - [x] 1. **Description cleanup and capitals** (`core/description`), the first two items below. Tested in [tests/description_test.cpp](../tests/description_test.cpp).
-- [ ] 2. **Migration 7:** `feed_link`, `feed_ignore` and renaming rules (decisions 6, 9 and 10), logged for undo; downloads follow links and start dates.
+- [x] 2. **Migration 7:** `feed_link`, `feed_ignore` and renaming rules (decisions 6, 9 and 10), logged for undo; downloads follow links and start dates. [Link tests](../tests/ledger_integrity_test.cpp) cover constraints, the upgrade, undo and outside changes; [feed tests](../tests/feed_test.cpp) cover links and start dates.
 - [ ] 3. **SimpleFIN adapter:** credentials in the OS store, fetch on a worker, and the Connect Accounts window.
 - [ ] 4. **Renaming rules and the matcher** in the core, tested on generated fixtures and checked privately against the trial data.
 - [ ] 5. **Downloaded panel:** accept, match, ignore, accept all and unmatch; the list of renaming rules.
