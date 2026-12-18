@@ -69,8 +69,8 @@ struct FeedConnection {
 std::optional<FeedConnection> latestFeedConnection(Database& db);
 
 // A connection for a claim about to be made: `kind`'s ID with the random
-// part, and a credential name no other connection of the ledger uses. Not
-// stored until addFeedConnection.
+// part, and a credential name unique across ledgers. The connection is
+// stored by addFeedConnection.
 FeedConnection newFeedConnection(Database& db, const std::string& kind, const std::string& random);
 
 // Records the connection, undoably. `when` is its creation time (UTC).
@@ -117,6 +117,7 @@ struct LinkChoice {
     std::string newName;        // New; empty means externalName
 };
 
+// If provided, the cached batch seeds newly linked accounts in the same write.
 // Links the chosen feed accounts, creating the new accounts, and remembers
 // the ignored ones, as one undoable change. A linked account's ignore, if
 // it had one, is removed in the same change. Skips (decide later) write
@@ -126,7 +127,7 @@ struct LinkChoice {
 // feed account is already linked or chosen twice, an account is missing or
 // a new name is taken. Returns the number linked (ignored ones aren't counted).
 std::size_t linkFeedAccounts(Ledger& ledger, const std::string& provider, const std::vector<LinkChoice>& choices,
-                             Date today, Date reach);
+                             Date today, Date reach, const FeedBatch* cached = nullptr);
 
 // Of the provider's account IDs, those neither linked nor ignored: the new
 // accounts the person has yet to decide about. In the order given, without

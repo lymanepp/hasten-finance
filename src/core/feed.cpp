@@ -145,15 +145,12 @@ std::optional<FeedConnection> latestFeedConnection(Database& db)
     return FeedConnection{query.text(0), query.text(1), query.text(2)};
 }
 
-FeedConnection newFeedConnection(Database& db, const std::string& kind, const std::string& random)
+FeedConnection newFeedConnection(Database&, const std::string& kind, const std::string& random)
 {
     if (kind != kSimpleFinProvider)
         throw std::invalid_argument("Unknown kind of feed connection: " + kind);
     FeedConnection connection{simpleFinConnectionId(random), kind, kSimpleFinCredential};
-    auto used = db.prepare("SELECT 1 FROM feed_connection WHERE credential_name = ?1");
-    used.bind(1, connection.credentialName);
-    if (used.step())
-        connection.credentialName += "/" + connection.id;
+    connection.credentialName += "/" + connection.id;
     return connection;
 }
 
@@ -165,21 +162,32 @@ void addFeedConnection(Ledger& ledger, const FeedConnection& connection, std::ch
     });
 }
 
+namespace {
+// Inside the caller's transaction. Saving cached rows during linking must
+// not advance the connection's last-download time.
+std::size_t storeLinked(Database& db, const FeedBatch& batch)
+{
+    const auto added = storeItems(db, batch);
+    auto balance = db.prepare("INSERT INTO feed_balance(provider, external_account_id, balance_date, balance) VALUES (?1, ?2, ?3, ?4) "
+                              "ON CONFLICT(provider, external_account_id, balance_date) DO UPDATE SET balance = excluded.balance");
+    const auto linked = linkedExternalIds(db, batch.provider);
+    for (const auto& account : batch.accounts) {
+        if (account.balance && validIso(account.balanceDate) && linked.count(account.externalId))
+            balance.bind(1, batch.provider).bind(2, account.externalId).bind(3, account.balanceDate).bind(4, account.balance->cents()).run();
+    }
+    return added;
+}
+} // namespace
+
 StoreResult storeDownload(Database& db, const FeedBatch& batch, std::chrono::system_clock::time_point when)
 {
     StoreResult result;
     Transaction transaction(db);
     requireConnection(db, batch.provider);
-    result.added = storeItems(db, batch);
-    auto balance = db.prepare("INSERT INTO feed_balance(provider, external_account_id, balance_date, balance) VALUES (?1, ?2, ?3, ?4) "
-                              "ON CONFLICT(provider, external_account_id, balance_date) DO UPDATE SET balance = excluded.balance");
-    const auto linked = linkedExternalIds(db, batch.provider);
+    result.added = storeLinked(db, batch);
     std::vector<std::string> ids;
-    for (const auto& account : batch.accounts) {
+    for (const auto& account : batch.accounts)
         ids.push_back(account.externalId);
-        if (account.balance && validIso(account.balanceDate) && linked.count(account.externalId))
-            balance.bind(1, batch.provider).bind(2, account.externalId).bind(3, account.balanceDate).bind(4, account.balance->cents()).run();
-    }
     db.prepare("INSERT INTO feed_sync(provider, last_download) VALUES (?1, ?2) "
                "ON CONFLICT(provider) DO UPDATE SET last_download = excluded.last_download")
         .bind(1, batch.provider).bind(2, isoUtc(when)).run();
@@ -243,7 +251,7 @@ std::set<std::int64_t> linkedAccountIds(Database& db, const std::string& provide
 }
 
 std::size_t linkFeedAccounts(Ledger& ledger, const std::string& provider, const std::vector<LinkChoice>& choices,
-                             Date today, Date reach)
+                             Date today, Date reach, const FeedBatch* cached)
 {
     std::size_t linked = 0;
     if (std::none_of(choices.begin(), choices.end(), [](const LinkChoice& c) { return c.kind != LinkChoice::Kind::Skip; }))
@@ -311,6 +319,15 @@ std::size_t linkFeedAccounts(Ledger& ledger, const std::string& provider, const 
             }
             insertLink.bind(1, provider).bind(2, choice.externalId).bind(3, account).bind(4, start).run();
             ++linked;
+        }
+        if (cached && linked) {
+            if (cached->provider != provider)
+                throw std::invalid_argument("The download belongs to a different connection.");
+            FeedBatch initial{provider, {}};
+            for (const auto& account : cached->accounts)
+                if (!feeds.contains(account.externalId) && chosenFeeds.contains(account.externalId))
+                    initial.accounts.push_back(account);
+            storeLinked(db, initial);
         }
     });
     return linked;

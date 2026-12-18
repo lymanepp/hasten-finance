@@ -24,6 +24,8 @@ public:
     // `batch` is what the provider reported; its items serve the suggestions.
     ConnectAccountsDialog(core::Ledger& ledger, core::FeedBatch batch, QWidget* parent);
 
+    bool linkedAccounts() const { return linked_; }
+
     // Whether the provider has accounts the person hasn't decided about.
     static std::size_t newCount(core::Ledger& ledger, const core::FeedBatch& batch);
 
@@ -38,6 +40,7 @@ private:
     void fill();
     void remember();
 
+    bool linked_ = false;
     core::Ledger& ledger_;
     core::FeedBatch batch_;
     QCheckBox* showIgnored_;

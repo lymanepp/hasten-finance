@@ -192,7 +192,7 @@ void ConnectAccountsDialog::accept()
         choices.push_back(std::move(choice));
     }
     try {
-        core::linkFeedAccounts(ledger_, batch_.provider, choices, todayDate(), reachDate());
+        linked_ = core::linkFeedAccounts(ledger_, batch_.provider, choices, todayDate(), reachDate(), &batch_) != 0;
     } catch (const std::exception& error) {
         QMessageBox box(QMessageBox::Warning, tr("Can't link these accounts"), QString::fromUtf8(error.what()), QMessageBox::Ok, this);
         box.setObjectName(QStringLiteral("linkRefused"));
