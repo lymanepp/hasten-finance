@@ -13,6 +13,8 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <map>
+#include <limits>
 #include <iostream>
 #include <string>
 
@@ -307,11 +309,282 @@ void testEntryTransfers()
     check(ledger.violations().empty(), "the ledger is clean afterwards");
 }
 
+// docs/PHASE_3B_STEPS_1_3_REVIEW.md, step 1: two ledgers with the same name,
+// and a ledger replaced at the same path, each get their own backups; each
+// ledger keeps its newest ten.
+void testBackupIdentity()
+{
+    namespace fs = std::filesystem;
+    using namespace std::chrono;
+    const fs::path dir = fs::temp_directory_path() / "hasten-backup-identity-test";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    const fs::path backups = dir / "Backups";
+    // A ledger with one account, named to tell its copies apart.
+    const auto make = [](const fs::path& path, const std::string& marker) {
+        fs::remove(path);
+        Database db(core::utf8Path(path));
+        Ledger ledger(db);
+        ledger.write([&](Database& d) {
+            d.prepare("INSERT INTO account (name, kind) VALUES (?1, 'bank')").bind(1, marker).run();
+        });
+    };
+    const auto backup = [](const fs::path& path, year_month_day day) {
+        Database db(core::utf8Path(path));
+        Ledger ledger(db);
+        return dailyBackup(db, path, day);
+    };
+    const auto holds = [](const fs::path& copy) {
+        if (copy.empty() || !fs::exists(copy))
+            return std::string("(no copy)");
+        Database db(core::utf8Path(copy), Database::Mode::Inspect);
+        auto query = db.prepare("SELECT group_concat(name) FROM account");
+        return query.step() ? query.text(0) : std::string{};
+    };
+
+    // Two ledgers named alike in one folder.
+    make(dir / "Home.hasten", "first");
+    make(dir / "Home.db", "second");
+    const auto a = backup(dir / "Home.hasten", 2026y / December / 1);
+    const auto b = backup(dir / "Home.db", 2026y / December / 1);
+    check(!a.empty() && !b.empty() && a != b, "two ledgers with the same name each get today's backup");
+    check(holds(a) == "first" && holds(b) == "second", "and each backup holds its own ledger");
+    check(backup(dir / "Home.hasten", 2026y / December / 1).empty()
+              && backup(dir / "Home.db", 2026y / December / 1).empty(),
+          "a second open the same day still makes no copy");
+
+    // A new ledger in place of the first, the same day.
+    make(dir / "Home.hasten", "replacement");
+    const auto c = backup(dir / "Home.hasten", 2026y / December / 1);
+    check(!c.empty() && holds(c) == "replacement", "a ledger replaced at the same path gets its own backup");
+    check(holds(a) == "first", "leaving the old ledger's backup as it was");
+
+    // Each keeps its own newest ten.
+    for (int day = 2; day <= 14; ++day) {
+        backup(dir / "Home.hasten", 2026y / December / day);
+        backup(dir / "Home.db", 2026y / December / day);
+    }
+    std::map<std::string, int> kept;
+    for (const auto& entry : fs::directory_iterator(backups))
+        ++kept[holds(entry.path())];
+    check(kept["replacement"] == 10 && kept["second"] == 10,
+          "each ledger keeps its newest ten copies, whatever the other has");
+    fs::remove_all(dir);
+}
+
+// docs/PHASE_3B_STEPS_1_3_REVIEW.md, steps 2 and 3: what the register must
+// never lose or break on the other side of a transfer. Each finding has its
+// own ledger, so one failing doesn't hide another.
+namespace review {
+bool refused(const std::function<void()>& act)
+{
+    try {
+        act();
+    } catch (const std::exception&) {
+        return true;
+    }
+    return false;
+}
+
+// Everything about a transaction that could be lost: its account, date,
+// payee, number, memo, cleared state, lines, tags and download match.
+std::string dump(Database& db, std::int64_t txn)
+{
+    auto query = db.prepare(
+        "SELECT t.account_id || '|' || t.date || '|' || t.payee || '|' || t.num || '|' || t.memo || '|' || t.cleared "
+        "|| '|' || (SELECT group_concat(ifnull(category_id, '-') || ':' || ifnull(transfer_account_id, '-') || ':' "
+        "|| ifnull(partner_id, '-') || ':' || memo || ':' || amount, ',') FROM split WHERE txn_id = t.id) "
+        "|| '|' || (SELECT count(*) FROM split_tag JOIN split ON split.id = split_id WHERE txn_id = t.id) "
+        "|| '|' || (SELECT count(*) FROM feed_match WHERE txn_id = t.id) FROM txn t WHERE t.id = ?1");
+    query.bind(1, txn);
+    return query.step() ? query.text(0) : std::string("(gone)");
+}
+
+// A transfer from checking (50) to the card (51), whose card side is
+// reconciled, numbered, has its own memo, payee and date, is tagged, and
+// is matched to a download; and a savings account to move it to.
+void seedTransfer(Ledger& ledger)
+{
+    setUp(ledger);
+    ledger.write([](Database& d) {
+        d.exec("INSERT INTO account (id, name, kind) VALUES (4, 'Savings', 'bank');"
+               "INSERT INTO tag (id, name) VALUES (1, 'Trip');"
+               "INSERT INTO txn (id, account_id, date, payee) VALUES (50, 1, '2024-07-01', 'Pay card');"
+               "INSERT INTO txn (id, account_id, date, payee, num, memo, cleared) "
+               "  VALUES (51, 2, '2024-07-02', 'PAYMENT THANK YOU', '77', 'statement', 2);"
+               "INSERT INTO split (id, txn_id, seq, transfer_account_id, partner_id, amount) VALUES "
+               "  (50, 50, 0, 2, 51, -9000), (51, 51, 0, 1, 50, 9000);"
+               "INSERT INTO split_tag VALUES (51, 1);"
+               "INSERT INTO feed_item (id, account_id, provider, provider_txn_id, posted, amount, raw) "
+               "  VALUES (1, 2, 'test', 'x1', '2024-07-02', 9000, '{}');"
+               "INSERT INTO feed_match VALUES (1, 51);");
+    });
+}
+} // namespace review
+
+// High: changing a transfer's account mustn't discard the other side's data.
+void testTransferStatementRecord()
+{
+    using review::dump, review::refused;
+    Database db(":memory:");
+    Ledger ledger(db);
+    review::seedTransfer(ledger);
+    const auto card = dump(db, 51), checking = dump(db, 50);
+    // Redirecting it to savings, making it a category, or deleting it would
+    // lose the card side's statement record: refused, both unchanged.
+    core::Entry entry{50, 1, "2024-07-01", "", "Pay card", "", core::EntryLine{std::nullopt, 4, "", -9000}};
+    check(refused([&] { core::saveEntry(ledger, entry); }) && dump(db, 51) == card && dump(db, 50) == checking,
+          "a transfer whose other side is reconciled and matched isn't redirected");
+    entry.line = core::EntryLine{1, std::nullopt, "", -9000};
+    check(refused([&] { core::saveEntry(ledger, entry); }) && dump(db, 51) == card && dump(db, 50) == checking,
+          "nor made a category");
+    check(refused([&] { core::deleteEntry(ledger, 50); }) && dump(db, 51) == card && dump(db, 50) == checking,
+          "nor deleted");
+    // Only cleared is enough, and so is only a download match.
+    ledger.write([](Database& d) { d.exec("UPDATE txn SET cleared = 1 WHERE id = 51; DELETE FROM feed_match;"); });
+    check(refused([&] { core::deleteEntry(ledger, 50); }), "a cleared other side keeps the transfer");
+    ledger.write([](Database& d) { d.exec("UPDATE txn SET cleared = 0 WHERE id = 51; INSERT INTO feed_match VALUES (1, 51);"); });
+    check(refused([&] { core::deleteEntry(ledger, 50); }), "so does a matched one");
+    // With no statement record on the other side, a redirect moves it,
+    // keeping its number, memo, payee, date and tags; it is never given a
+    // download match in its new account.
+    ledger.write([](Database& d) { d.exec("DELETE FROM feed_match;"); });
+    entry.line = core::EntryLine{std::nullopt, 4, "", -9500};
+    core::saveEntry(ledger, entry);
+    check(dump(db, 51) == "4|2024-07-02|PAYMENT THANK YOU|77|statement|0|-:1:50::9500|1|0",
+          "a redirect moves the other side, keeping its own details");
+    check(ledger.violations().empty(), "the ledger is clean afterwards");
+}
+
+// High: a date-only or payee-only edit changes only that field on the other
+// side, and only where the two sides agreed. Checked after reopening.
+void testTransferPropagation()
+{
+    namespace fs = std::filesystem;
+    const fs::path path = fs::temp_directory_path() / "hasten-review-propagation.hasten";
+    fs::remove(path);
+    core::Entry entry{50, 1, "2024-07-01", "", "Pay card", "", std::nullopt};
+    const auto other = [](Database& db) {
+        auto query = db.prepare("SELECT date || ' ' || payee FROM txn WHERE id = 51");
+        return query.step() ? query.text(0) : std::string();
+    };
+    {
+        Database db(core::utf8Path(path));
+        Ledger ledger(db);
+        review::seedTransfer(ledger);
+        entry.date = "2024-07-03";
+        core::saveEntry(ledger, entry);
+        check(other(db) == "2024-07-02 PAYMENT THANK YOU", "a date change leaves the other side's own date and payee");
+        entry.payee = "Card payment";
+        core::saveEntry(ledger, entry);
+        check(other(db) == "2024-07-02 PAYMENT THANK YOU", "a payee change leaves the other side's own payee and date");
+        // Where the sides agree, the field changed follows, and only it.
+        ledger.write([](Database& d) { d.exec("UPDATE txn SET date = '2024-07-03', payee = 'Card payment' WHERE id = 51;"); });
+        entry.date = "2024-07-04";
+        core::saveEntry(ledger, entry);
+        check(other(db) == "2024-07-04 Card payment", "a date change follows where the dates agreed");
+        ledger.write([](Database& d) { d.exec("UPDATE txn SET date = '2024-07-05' WHERE id = 51;"); });
+        entry.payee = "Card bill";
+        core::saveEntry(ledger, entry);
+        check(other(db) == "2024-07-05 Card bill", "a payee change follows, leaving a date that differs");
+    }
+    {
+        Database db(core::utf8Path(path));
+        Ledger ledger(db);
+        check(other(db) == "2024-07-05 Card bill", "after reopening: the other side's date and payee");
+        check(db.queryInt("SELECT count(*) FROM txn WHERE id = 50 AND date = '2024-07-04' AND payee = 'Card bill'") == 1,
+              "after reopening: this side's");
+    }
+    fs::remove(path);
+}
+
+// Medium: an imported opening balance, a transfer to its own account, takes
+// a memo change; a new transfer to its own account is still refused.
+void testOpeningBalanceMemo()
+{
+    namespace fs = std::filesystem;
+    using review::refused;
+    const fs::path path = fs::temp_directory_path() / "hasten-review-opening.hasten";
+    fs::remove(path);
+    {
+        Database db(core::utf8Path(path));
+        Ledger ledger(db);
+        setUp(ledger);
+        ledger.write([](Database& d) {
+            d.exec("INSERT INTO txn (id, account_id, date, payee) VALUES (60, 1, '2024-01-01', 'Opening Balance');"
+                   "INSERT INTO split (id, txn_id, seq, transfer_account_id, amount) VALUES (60, 60, 0, 1, 100000);");
+        });
+        core::Entry opening{60, 1, "2024-01-01", "", "Opening Balance", "from Quicken",
+                            core::EntryLine{std::nullopt, 1, "", 100000}};
+        check(!refused([&] { core::saveEntry(ledger, opening); }), "an opening balance's memo can change");
+        core::Entry self{0, 1, "2024-08-01", "", "Myself", "", core::EntryLine{std::nullopt, 1, "", 100}};
+        check(refused([&] { core::saveEntry(ledger, self); }), "a new transfer to its own account is still refused");
+        core::Entry made{0, 1, "2024-08-01", "", "Other", "", core::EntryLine{1, std::nullopt, "", 100}};
+        made.id = core::saveEntry(ledger, made);
+        made.line = core::EntryLine{std::nullopt, 1, "", 100};
+        check(refused([&] { core::saveEntry(ledger, made); }), "and nor is changing a line into one");
+    }
+    {
+        Database db(core::utf8Path(path));
+        Ledger ledger(db);
+        check(db.queryInt("SELECT count(*) FROM txn WHERE id = 60 AND memo = 'from Quicken'") == 1
+                  && db.queryInt("SELECT amount FROM split WHERE id = 60") == 100000
+                  && db.queryInt("SELECT transfer_account_id FROM split WHERE id = 60") == 1,
+              "after reopening: the opening balance's memo, amount and account");
+    }
+    fs::remove(path);
+}
+
+// Medium: an amount whose opposite can't be stored is refused before any
+// change; the largest that can, and its neighbors, are accepted. (The
+// overflow itself shows under the sanitizers, in the checked build.)
+void testTransferAmountLimits()
+{
+    using review::dump, review::refused;
+    Database db(":memory:");
+    Ledger ledger(db);
+    setUp(ledger);
+    constexpr auto min = std::numeric_limits<std::int64_t>::min();
+    constexpr auto max = std::numeric_limits<std::int64_t>::max();
+    core::Entry entry{0, 1, "2024-09-01", "", "Huge", "", core::EntryLine{std::nullopt, 2, "", min}};
+    check(refused([&] { core::saveEntry(ledger, entry); }) && db.queryInt("SELECT count(*) FROM txn") == 0,
+          "a new transfer of the smallest amount is refused, with nothing saved");
+    for (const auto amount : {min + 1, max, max - 1}) {
+        entry.id = 0;
+        entry.line->amount = amount;
+        entry.id = core::saveEntry(ledger, entry);
+        check(db.queryInt("SELECT p.amount = -s.amount FROM split s JOIN split p ON p.id = s.partner_id "
+                          "WHERE s.txn_id = " + std::to_string(entry.id)) == 1,
+              "a transfer at the limit of what can be stored has its exact opposite");
+        const auto before = dump(db, entry.id);
+        entry.line->amount = min;
+        check(refused([&] { core::saveEntry(ledger, entry); }) && dump(db, entry.id) == before,
+              "changing a transfer to the smallest amount is refused, leaving both sides");
+        core::deleteEntry(ledger, entry.id);
+    }
+    check(ledger.violations().empty(), "the ledger is clean afterwards");
+}
+
 int main()
 {
     testDailyBackup();
     testEntries();
     testEntryTransfers();
+    testBackupIdentity();
+    // Each finding of the steps 1-3 review is reported on its own, even if
+    // another throws.
+    using Test = std::pair<const char*, void (*)()>;
+    for (const auto& [name, test] : {Test{"statement record", testTransferStatementRecord},
+                                     Test{"propagation", testTransferPropagation},
+                                     Test{"opening balance memo", testOpeningBalanceMemo},
+                                     Test{"amount limits", testTransferAmountLimits}}) {
+        try {
+            test();
+        } catch (const std::exception& error) {
+            ++failures;
+            std::cerr << "FAILED: review test " << name << " threw: " << error.what() << '\n';
+        }
+    }
     {
         Database db(":memory:");
         Ledger ledger(db);

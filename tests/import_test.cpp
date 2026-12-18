@@ -457,6 +457,8 @@ std::string ledgerContents(core::Database& db)
         while (c.step()) {
             if (table == "import_file" && (c.text(0) == "imported_at" || c.text(0) == "name"))
                 continue;
+            if (table == "ledger_identity" && c.text(0) == "uuid")
+                continue; // Every ledger gets its own.
             columns += (count++ ? ", " : "") + ("quote(\"" + c.text(0) + "\")");
         }
         if (count == 0)
