@@ -49,7 +49,10 @@ constexpr double kPayeeMismatch = 6;
 constexpr double kNoAmountPenalty = 3;
 constexpr double kUnmatched = 30;
 constexpr double kForbidden = 1e6;
-constexpr std::size_t kMaxComponentItems = 150; // Bigger groups are never auto-suggested
+constexpr std::size_t kMaxComponentItems = 150;
+constexpr std::size_t kMaxComponentCandidates = 150;
+constexpr std::size_t kMaxSensitivityItems = 50;
+constexpr double kTieTolerance = 1e-8;
 
 int dayNumber(const std::string& date)
 {
@@ -392,14 +395,15 @@ std::vector<ItemSuggestion> suggestMatches(Database& db, std::int64_t accountId)
     std::vector<double> delta(items.size(), 0);
     for (const auto& [root, members] : components) {
         std::vector<int> cols; // txn indices of the component
+        std::unordered_map<int, std::size_t> position;
         for (int i : members)
             for (const Edge& e : prepared[i].edges)
-                if (std::find(cols.begin(), cols.end(), e.txn) == cols.end())
+                if (position.emplace(e.txn, cols.size()).second)
                     cols.push_back(e.txn);
         if (cols.empty())
             continue;
         const int n = static_cast<int>(members.size());
-        if (members.size() > kMaxComponentItems) {
+        if (members.size() > kMaxComponentItems || cols.size() > kMaxComponentCandidates) {
             // Too many to solve exactly: take the cheapest edges greedily, and
             // leave every one of them for review (delta stays 0).
             std::unordered_set<int> used;
@@ -421,7 +425,7 @@ std::vector<ItemSuggestion> suggestMatches(Database& db, std::int64_t accountId)
             for (int d = 0; d < n; ++d)
                 matrix[r][k + d] = kUnmatched;
             for (const Edge& e : prepared[members[r]].edges)
-                matrix[r][std::find(cols.begin(), cols.end(), e.txn) - cols.begin()] = e.cost;
+                matrix[r][position.at(e.txn)] = e.cost;
         }
         double total = 0;
         const std::vector<int> column = hungarian(matrix, total);
@@ -430,6 +434,17 @@ std::vector<ItemSuggestion> suggestMatches(Database& db, std::int64_t accountId)
                 continue;
             chosen[members[r]] = cols[column[r]];
             const double saved = matrix[r][column[r]];
+            // Interchangeable entries require human review. A forbidden-edge
+            // solve for each member of a tie adds no usable confidence.
+            const int selected = cols[column[r]];
+            const auto& edges = prepared[members[r]].edges;
+            const bool tied = std::any_of(edges.begin(), edges.end(), [&](const Edge& edge) {
+                return edge.txn != selected && txns[edge.txn].cents == txns[selected].cents &&
+                       txns[edge.txn].key == txns[selected].key && std::abs(edge.cost - saved) <= kTieTolerance;
+            });
+            // Bound repeated sensitivity solves even for large, untied sets.
+            if (tied || members.size() > kMaxSensitivityItems)
+                continue;
             matrix[r][column[r]] = kForbidden;
             double other = 0;
             hungarian(matrix, other);
