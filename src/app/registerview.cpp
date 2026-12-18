@@ -155,7 +155,10 @@ void RegisterView::layoutColumns()
         setColumnWidth(RegisterModel::Payee, std::max(leastPayee, spare));
     } else {
         const double share = std::clamp(settings.value(QStringLiteral("payeeShare"), 0.55).toDouble(), 0.15, 0.85);
-        const int payee = std::max(leastPayee, int(spare * share));
+        // Payee leaves Memo its least, where both fit.
+        int payee = std::max(leastPayee, int(spare * share));
+        if (spare >= leastPayee + leastMemo)
+            payee = std::min(payee, spare - leastMemo);
         setColumnWidth(RegisterModel::Payee, payee);
         setColumnWidth(RegisterModel::Memo, std::max(leastMemo, spare - payee));
     }

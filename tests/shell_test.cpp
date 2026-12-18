@@ -41,6 +41,8 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <QScopeGuard>
+#include <array>
+#include <map>
 #include <QTimer>
 #include <QTreeWidget>
 
@@ -1599,8 +1601,16 @@ private slots:
                           "INSERT INTO split(id,txn_id,seq,category_id,amount) VALUES (1,1,0,1,-100);");
             }, core::Ledger::Mode::Bulk);
         }
+        // US English, so the system's format isn't ISO wherever this runs.
+        const QLocale before;
+        QLocale::setDefault(QLocale(QLocale::English, QLocale::UnitedStates));
+        const auto back = qScopeGuard([before] {
+            QLocale::setDefault(before);
+            DateEdit::reload();
+        });
         const QDate day(2026, 3, 4);
         const QString system = day.toString(DateEdit::formatFor(QLocale()));
+        QCOMPARE(system, QStringLiteral("3/4/2026"));
         const QString iso = QStringLiteral("2026-03-04");
         const auto check = [&](MainWindow& window, const QString& shown) {
             auto* table = window.findChild<QTableView*>();
@@ -1623,8 +1633,13 @@ private slots:
             QVERIFY(window.openLedger(path));
             QVERIFY(window.findChild<QAction*>(QStringLiteral("systemDates"))->isChecked());
             check(window, system);
+            // Search finds a date as shown, and as ISO, in either format.
+            auto* model = static_cast<RegisterModel*>(window.findChild<QTableView*>()->model());
+            QVERIFY(model->matches(0, system));
+            QVERIFY(model->matches(0, iso));
             window.findChild<QAction*>(QStringLiteral("isoDates"))->trigger();
             QCOMPARE(DateEdit::format(), QStringLiteral("yyyy-MM-dd"));
+            QVERIFY(model->matches(0, iso));
             window.findChild<QTableView*>()->setCurrentIndex({});
             check(window, iso);
         }
@@ -1672,6 +1687,11 @@ private slots:
                     sum += table->columnWidth(column);
             return sum;
         };
+        // Widest to narrowest: the register scrolls only once Payee, Memo and
+        // Category are as narrow as they go (as at 960), which depends on
+        // the font; at 1920 everything fits.
+        std::map<int, std::array<int, 3>> flexible;
+        std::map<int, bool> scrolled;
         for (const int width : {1920, 1280, 960}) {
             MainWindow window;
             open(window, width);
@@ -1682,17 +1702,21 @@ private slots:
             QVERIFY2(payee >= least, qPrintable(QStringLiteral("%1: payee %2 < %3").arg(width).arg(payee).arg(least)));
             QVERIFY2(memo > table->fontMetrics().horizontalAdvance(QStringLiteral("Memo")),
                      qPrintable(QStringLiteral("%1: memo %2").arg(width).arg(memo)));
-            if (total(table) <= table->viewport()->width() + 1) // It fits: no spare left over, none missing.
+            scrolled[width] = total(table) > table->viewport()->width() + 1;
+            if (!scrolled[width]) // It fits: no spare left over.
                 QVERIFY2(std::abs(total(table) - table->viewport()->width()) <= 1,
                          qPrintable(QStringLiteral("%1: %2 of %3").arg(width).arg(total(table)).arg(table->viewport()->width())));
-            if (width >= 1280)
-                QVERIFY2(!table->horizontalScrollBar()->isVisible(), qPrintable(QString::number(width)));
+            flexible[width] = {payee, memo, widthOf(table, RegisterModel::Category)};
         }
+        QVERIFY(!scrolled[1920]);
+        for (const int width : {1920, 1280})
+            if (scrolled[width])
+                QVERIFY2(flexible[width] == flexible[960], qPrintable(QStringLiteral("%1 scrolls before its least").arg(width)));
         // The user widens Category and Payee: kept, in a new window too.
         int category = 0, payeeShare = 0;
         {
             MainWindow window;
-            open(window, 1280);
+            open(window, 1920); // Wide enough for the least widths in any font.
             auto* table = window.findChild<QTableView*>();
             category = widthOf(table, RegisterModel::Category) + 40;
             table->horizontalHeader()->resizeSection(RegisterModel::Category, category);
@@ -1705,7 +1729,7 @@ private slots:
         }
         {
             MainWindow window;
-            open(window, 1280);
+            open(window, 1920); // Wide enough for the least widths in any font.
             auto* table = window.findChild<QTableView*>();
             QCOMPARE(widthOf(table, RegisterModel::Category), category);
             QVERIFY(std::abs(widthOf(table, RegisterModel::Payee) - payeeShare) <= 2);
@@ -1715,6 +1739,15 @@ private slots:
             QVERIFY(std::abs(total(table) - table->viewport()->width()) <= 1);
             QSettings().remove(QStringLiteral("hiddenColumns"));
             static_cast<RegisterView*>(table)->applyColumns();
+            // A Payee share of 85% in a narrow window still leaves Memo its
+            // least, and the columns fit.
+            QSettings().setValue(QStringLiteral("payeeShare"), 0.85);
+            window.resize(1600, 700); // Narrower, though the least widths still fit.
+            QTRY_VERIFY2(std::abs(total(table) - table->viewport()->width()) <= 1,
+                         qPrintable(QStringLiteral("%1 of %2").arg(total(table)).arg(table->viewport()->width())));
+            QVERIFY2(widthOf(table, RegisterModel::Memo)
+                         >= table->fontMetrics().horizontalAdvance(QStringLiteral("Memo text")),
+                     qPrintable(QString::number(widthOf(table, RegisterModel::Memo))));
             // Reset: as at first.
             std::unique_ptr<QMenu> menu(static_cast<RegisterView*>(table)->columnMenu());
             auto* reset = menu->findChild<QAction*>(QStringLiteral("resetWidths"));
@@ -1723,6 +1756,152 @@ private slots:
             QVERIFY(widthOf(table, RegisterModel::Category) < category);
             QVERIFY(!QSettings().contains(QStringLiteral("columnWidths")));
         }
+    }
+
+    // The step 7 review: the other sides of transfers. Changing a transfer
+    // whose other side is reconciled warns, naming that account; so does
+    // moving the other side to another account, or deleting it, in a simple
+    // row or a split's line. Cancel keeps both sides and the draft; Record
+    // changes both. A memo is this side's own: no warning.
+    void transferWarnings()
+    {
+        answerWarnings_ = false;
+        const auto restore = qScopeGuard([this] { answerWarnings_ = true; });
+        QTemporaryDir settings, dir;
+        QVERIFY(settings.isValid() && dir.isValid());
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+        const auto path = dir.filePath(QStringLiteral("Transfers.hasten"));
+        const std::string today = QDate::currentDate().toString(Qt::ISODate).toStdString();
+        qint64 simple = 0, split = 0;
+        {
+            core::Database db(path.toStdString());
+            core::Ledger ledger(db);
+            ledger.write([](core::Database& file) {
+                file.exec("INSERT INTO account(id,name,kind) VALUES (1,'Home','bank'),(2,'Savings','bank'),(3,'Other','bank');"
+                          "INSERT INTO category(id,name,kind) VALUES (1,'Groceries','expense');");
+            }, core::Ledger::Mode::Bulk);
+            simple = core::saveEntry(ledger, core::Entry{0, 1, today, "", "Move", "", core::EntryLine{std::nullopt, 2, "", -100}});
+            core::Entry entry{0, 1, today, "", "Mixed", "", std::nullopt};
+            entry.lines = std::vector<core::EntryLine>{core::EntryLine{std::nullopt, 2, "", -300},
+                                                       core::EntryLine{1, std::nullopt, "", -50}};
+            split = core::saveEntry(ledger, entry);
+            ledger.write([](core::Database& file) { file.exec("UPDATE txn SET cleared = 2 WHERE account_id = 2"); },
+                         core::Ledger::Mode::Bulk); // Reconciled in Savings only.
+        }
+        MainWindow window;
+        window.show();
+        QVERIFY(QTest::qWaitForWindowActive(&window));
+        QVERIFY(window.openLedger(path));
+        auto* table = window.findChild<QTableView*>();
+        auto* model = static_cast<RegisterModel*>(table->model());
+        QCOMPARE(window.findChild<QLabel*>(QStringLiteral("registerTitle"))->text(), QStringLiteral("Home"));
+        const int row = model->findTransaction(simple);
+        QVERIFY(row >= 0);
+        const auto warned = [&] { return model->warnings().join(QStringLiteral(" | ")); };
+        const auto value = [&](const std::string& sql) {
+            core::Database db(path.toStdString(), core::Database::Mode::Inspect);
+            return db.queryInt(sql);
+        };
+        const auto partner = [&](qint64 txn) {
+            return "(SELECT p.txn_id FROM split s JOIN split p ON p.id = s.partner_id WHERE s.txn_id = "
+                   + std::to_string(txn) + " AND s.transfer_account_id IS NOT NULL)";
+        };
+
+        // A memo: this side's own.
+        QVERIFY(model->setData(model->index(row, RegisterModel::Memo), QStringLiteral("note")));
+        QVERIFY2(warned().isEmpty(), qPrintable(warned()));
+        model->discard();
+        // The amount: the reconciled other side in Savings changes.
+        QVERIFY(model->setData(model->index(row, RegisterModel::Payment), QStringLiteral("25")));
+        QVERIFY2(warned().contains(QStringLiteral("in Savings, has been reconciled")), qPrintable(warned()));
+        model->discard();
+        // The payee, where both sides agree: so does the other side's.
+        QVERIFY(model->setData(model->index(row, RegisterModel::Payee), QStringLiteral("Moved")));
+        QVERIFY2(warned().contains(QStringLiteral("in Savings, has been reconciled")), qPrintable(warned()));
+        model->discard();
+
+        // The box, by Enter: Cancel keeps both sides and the draft; Record
+        // changes both.
+        const auto enterAnswering = [&](const QString& button) {
+            QString asked;
+            QTimer poll;
+            poll.setInterval(5);
+            QObject::connect(&poll, &QTimer::timeout, [&] {
+                if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()); box && asked.isEmpty()) {
+                    asked = box->text();
+                    for (auto* each : box->buttons())
+                        if (each->text().remove(QLatin1Char('&')) == button)
+                            each->click();
+                }
+            });
+            poll.start();
+            window.activateWindow();
+            (void)QTest::qWaitForWindowActive(&window);
+            QTest::keyClick(QApplication::focusWidget() ? QApplication::focusWidget() : table, Qt::Key_Return);
+            (void)QTest::qWaitFor([&] { return !asked.isEmpty(); }, 3000); // Said below if not.
+            return asked.isEmpty() ? QStringLiteral("(no box appeared)") : asked;
+        };
+        table->setCurrentIndex(model->index(row, RegisterModel::Payment));
+        QTest::keyClick(table, Qt::Key_F2);
+        QTRY_VERIFY(qobject_cast<QLineEdit*>(QApplication::focusWidget()));
+        auto* field = qobject_cast<QLineEdit*>(QApplication::focusWidget());
+        field->selectAll();
+        QTest::keyClicks(field, QStringLiteral("25"));
+        QString asked = enterAnswering(QStringLiteral("Cancel"));
+        QVERIFY2(asked.contains(QStringLiteral("in Savings, has been reconciled")), qPrintable(asked));
+        QTRY_COMPARE(model->draftRow(), row);
+        QCOMPARE(value("SELECT amount FROM split WHERE txn_id = " + partner(simple)), 100);
+        asked = enterAnswering(QStringLiteral("Record"));
+        QTRY_COMPARE(value("SELECT amount FROM split WHERE txn_id = " + partner(simple)), 2500);
+        QCOMPARE(value("SELECT amount FROM split WHERE txn_id = " + std::to_string(simple)), -2500);
+
+        // Moving the other side, both uncleared, to Other: says from where
+        // to where. Cancel leaves it in Savings; Record moves it.
+        {
+            core::Database db(path.toStdString());
+            core::Ledger ledger(db);
+            ledger.write([](core::Database& file) { file.exec("UPDATE txn SET cleared = 0"); }, core::Ledger::Mode::Bulk);
+        }
+        window.openLedger(path);
+        const int moving = model->findTransaction(simple);
+        QVERIFY(model->setData(model->index(moving, RegisterModel::Category), QStringLiteral("Other")));
+        QVERIFY2(warned() == QStringLiteral("This moves the other side of the transfer from Savings to Other."),
+                 qPrintable(warned()));
+        model->discard();
+        QVERIFY(model->setData(model->index(moving, RegisterModel::Category), QStringLiteral("Groceries")));
+        QVERIFY2(warned() == QStringLiteral("This deletes the other side of the transfer, in Savings."), qPrintable(warned()));
+        model->discard();
+        window.activateWindow(); // The offscreen platform drops activation after a box; not needed below.
+        (void)QTest::qWaitForWindowActive(&window);
+        table->setCurrentIndex(model->index(moving, RegisterModel::Category));
+        if (!table->indexWidget(table->currentIndex()))
+            QTest::keyClick(table, Qt::Key_F2);
+        QTRY_VERIFY(qobject_cast<QLineEdit*>(table->indexWidget(table->currentIndex())));
+        field = qobject_cast<QLineEdit*>(table->indexWidget(table->currentIndex()));
+        field->setFocus();
+        field->setText(QStringLiteral("[Other]"));
+        asked = enterAnswering(QStringLiteral("Cancel"));
+        QVERIFY2(asked.contains(QStringLiteral("from Savings to Other")), qPrintable(asked));
+        QCOMPARE(value("SELECT account_id FROM txn WHERE id = " + partner(simple)), 2);
+        asked = enterAnswering(QStringLiteral("Record"));
+        QTRY_COMPARE(value("SELECT account_id FROM txn WHERE id = " + partner(simple)), 3);
+
+        // A split's transfer line moved in the Split window.
+        const int mixed = model->findTransaction(split);
+        std::vector<RegisterModel::SplitLine> lines;
+        for (const auto& part : model->line(mixed).parts)
+            lines.push_back({part.split, part.category, part.memo, part.cents, part.partnerFixed, part.unpaired});
+        QCOMPARE(lines.front().category, QStringLiteral("[Savings]"));
+        lines.front().category = QStringLiteral("[Other]");
+        model->setSplitLines(mixed, lines);
+        QVERIFY2(warned() == QStringLiteral("This moves the other side of the transfer from Savings to Other."),
+                 qPrintable(warned()));
+        // Its memo alone: none.
+        lines.front().category = QStringLiteral("[Savings]");
+        lines.front().memo = QStringLiteral("note");
+        model->setSplitLines(mixed, lines);
+        QVERIFY2(warned().isEmpty(), qPrintable(warned()));
+        model->discard();
     }
 
     // Payees and categories get a capital first letter as typed, and each
@@ -1767,6 +1946,37 @@ private slots:
         QCOMPARE(typeInto(RegisterModel::Category, QStringLiteral("gro")).left(3), QStringLiteral("Gro"));
         // Other fields are as typed.
         QCOMPARE(typeInto(RegisterModel::Memo, QStringLiteral("note")), QStringLiteral("note"));
+        // A letter with no capital of its own (ĸ) is typed once, as it is:
+        // counted as it reaches each field, at the start and after ":".
+        struct Count : QObject {
+            int presses = 0;
+            bool eventFilter(QObject*, QEvent* event) override
+            {
+                if (event->type() == QEvent::KeyPress)
+                    ++presses;
+                return presses > 20; // Stops a runaway rather than hanging.
+            }
+        };
+        for (const auto& [column, before] : {std::pair{int(RegisterModel::Payee), QString()},
+                                             std::pair{int(RegisterModel::Category), QString()},
+                                             std::pair{int(RegisterModel::Category), QStringLiteral("Dining:")}}) {
+            table->setCurrentIndex(model->index(model->transactions(), column));
+            auto* field = qobject_cast<QLineEdit*>(table->indexWidget(table->currentIndex()));
+            if (!field) {
+                QTest::keyClick(table, Qt::Key_F2);
+                field = qobject_cast<QLineEdit*>(table->indexWidget(table->currentIndex()));
+            }
+            QVERIFY(field);
+            field->setText(before);
+            field->end(false);
+            Count count;
+            field->installEventFilter(&count); // Installed last: sees each press first.
+            QKeyEvent press(QEvent::KeyPress, 0, Qt::NoModifier, QString(QChar(0x0138)));
+            QApplication::sendEvent(field, &press);
+            field->removeEventFilter(&count);
+            QCOMPARE(count.presses, 1);
+            QCOMPARE(field->text(), before + QChar(0x0138));
+        }
         model->discard();
     }
 
@@ -1887,7 +2097,7 @@ private slots:
         });
         watch.start();
         table->setCurrentIndex(model->index(model->findTransaction(2), RegisterModel::Payee));
-        QAction* remove = nullptr;
+        QAction* remove = nullptr; // Triggered directly: no need for the window to be active again.
         for (auto* action : window.findChildren<QAction*>())
             if (action->text() == QStringLiteral("&Delete Transaction"))
                 remove = action;

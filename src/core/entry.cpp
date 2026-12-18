@@ -64,8 +64,7 @@ std::runtime_error fixedPartner(Database& db, const Line& line)
 // A line's other side, when it carries a record of the other account's
 // statement: cleared or reconciled there, or matched to a download. Moving
 // or removing it from here would lose that record, so it's refused, and
-// changed in that account instead. (The warning that lets it go ahead
-// comes with the register's other warnings.)
+// changed in that account instead. There's no override.
 void checkStatementRecord(Database& db, const Line& line)
 {
     auto query = db.prepare("SELECT cleared, EXISTS (SELECT 1 FROM feed_match WHERE txn_id = ?1) FROM txn WHERE id = ?1");
