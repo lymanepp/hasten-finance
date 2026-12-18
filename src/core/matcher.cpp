@@ -230,7 +230,7 @@ std::vector<ItemSuggestion> suggestMatches(Database& db, std::int64_t accountId)
         }
     }
     int accountLow = -kDefaultAfter, accountHigh = kDefaultBefore;
-    if (!accountGaps.empty()) {
+    if (accountGaps.size() >= 5) {
         accountLow = *std::min_element(accountGaps.begin(), accountGaps.end()) - kWindowMargin;
         accountHigh = *std::max_element(accountGaps.begin(), accountGaps.end()) + kWindowMargin;
     }

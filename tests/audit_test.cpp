@@ -298,6 +298,24 @@ void strictParser()
     CHECK(batch.messages.back().find("Units") != std::string::npos);
 }
 
+void accountWindow()
+{
+    Book b;
+    b.learn();
+    b.db.exec("INSERT INTO txn(id,account_id,date,payee) VALUES(2,1,'2026-02-04','Water');"
+              "INSERT INTO split(txn_id,seq,amount) VALUES(2,0,-2500);"
+              "INSERT INTO feed_item(account_id,provider,provider_txn_id,posted,amount,description,raw) "
+              "VALUES(1,'p','water','2026-02-15',-2500,'WATER','r')");
+    for (int i = 1; i <= 5; ++i) {
+        CHECK(core::suggestMatches(b.db, 1).at(0).candidates.empty() == (i == 5));
+        b.db.exec("INSERT INTO txn(account_id,date,payee) VALUES(1,'2026-02-01','Cafe');"
+                  "INSERT INTO split(txn_id,seq,amount) VALUES(last_insert_rowid(),0,-1000)");
+        b.db.prepare("INSERT INTO feed_item(account_id,provider,provider_txn_id,posted,amount,description,raw) "
+                     "VALUES(1,'p',?1,'2026-02-01',-1000,'Cafe','raw')").bind(1, "more" + std::to_string(i)).run();
+        b.db.exec("INSERT INTO feed_match VALUES(last_insert_rowid(),(SELECT max(id) FROM txn))");
+    }
+}
+
 } // namespace
 
 int main()
@@ -319,5 +337,6 @@ int main()
     run("keptAccount", keptAccount);
     run("reconciledReplay", reconciledReplay);
     run("strictParser", strictParser);
+    run("accountWindow", accountWindow);
     return failures;
 }
