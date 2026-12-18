@@ -57,7 +57,8 @@ bool validIso(const std::string& iso)
 
 namespace {
 std::string isoUtc(std::chrono::system_clock::time_point when);
-std::size_t storeItems(Database& db, const FeedBatch& batch, std::chrono::system_clock::time_point when = std::chrono::system_clock::now());
+std::size_t storeItems(Database& db, const FeedBatch& batch,
+                       std::chrono::system_clock::time_point when = std::chrono::system_clock::now(), StoreResult* stats = nullptr);
 }
 
 std::size_t storeFeed(Database& db, const FeedBatch& batch)
@@ -70,7 +71,7 @@ std::size_t storeFeed(Database& db, const FeedBatch& batch)
 
 namespace {
 // Inside the caller's transaction.
-std::size_t storeItems(Database& db, const FeedBatch& batch, std::chrono::system_clock::time_point when)
+std::size_t storeItems(Database& db, const FeedBatch& batch, std::chrono::system_clock::time_point when, StoreResult* stats)
 {
     if (batch.provider.empty())
         throw std::invalid_argument("Missing feed provider");
@@ -117,6 +118,8 @@ std::size_t storeItems(Database& db, const FeedBatch& batch, std::chrono::system
             insert.run();
             if (db.changes() != 0) {
                 ++added;
+                if (stats)
+                    ++stats->byAccount[accountId];
             } else {
                 bindItem(conflict);
                 conflict.bind(9, received).run();
@@ -144,7 +147,7 @@ std::string isoUtc(std::chrono::system_clock::time_point when)
 
 void requireConnection(Database& db, const std::string& provider)
 {
-    auto query = db.prepare("SELECT 1 FROM feed_connection WHERE id = ?1");
+    auto query = db.prepare("SELECT 1 FROM feed_connection WHERE id = ?1 AND disconnected IS NULL");
     query.bind(1, provider);
     if (!query.step())
         throw std::invalid_argument("The ledger has no connection to download through: connect again.");
@@ -153,10 +156,49 @@ void requireConnection(Database& db, const std::string& provider)
 
 std::optional<FeedConnection> latestFeedConnection(Database& db)
 {
-    auto query = db.prepare("SELECT id, kind, credential_name FROM feed_connection ORDER BY created DESC, rowid DESC LIMIT 1");
+    auto query = db.prepare("SELECT id, kind, credential_name FROM feed_connection WHERE disconnected IS NULL ORDER BY created DESC, rowid DESC LIMIT 1");
     if (!query.step())
         return std::nullopt;
     return FeedConnection{query.text(0), query.text(1), query.text(2)};
+}
+
+std::vector<FeedRequest> feedRequests(Database& db, Date today)
+{
+    using namespace std::chrono;
+    const sys_days end(today);
+    const auto reach = end - days{kSimpleFinReachDays - 1};
+    std::vector<FeedRequest> requests;
+    auto q = db.prepare("SELECT c.id,c.kind,c.credential_name,max(f.posted),min(l.start_date) "
+                        "FROM feed_connection c LEFT JOIN feed_link l ON l.provider=c.id "
+                        "LEFT JOIN feed_item f ON f.provider=c.id AND f.account_id=l.account_id "
+                        "WHERE c.disconnected IS NULL GROUP BY c.id ORDER BY c.created DESC,c.rowid DESC");
+    while (q.step()) {
+        auto start = end - days{kSimpleFinWindowDays - 1};
+        if (!q.isNull(3))
+            start = dayOf(q.text(3)) - days{7};
+        else if (!q.isNull(4))
+            start = dayOf(q.text(4));
+        requests.push_back({{q.text(0), q.text(1), q.text(2)}, Date{std::clamp(start, reach, end)}, today});
+    }
+    return requests;
+}
+
+void disconnectFeed(Ledger& ledger, const FeedConnection& connection,
+                    const std::function<void(const FeedConnection&)>& removeCredential)
+{
+    ledger.write([&](Database& db) {
+        db.prepare("UPDATE feed_connection SET disconnected=strftime('%Y-%m-%dT%H:%M:%SZ','now') "
+                   "WHERE id=?1 AND credential_name=?2 AND disconnected IS NULL")
+            .bind(1, connection.id).bind(2, connection.credentialName).run();
+        if (db.changes() != 1)
+            throw FeedError("This connection is no longer active.");
+        // Neither disconnect nor the original claim can be replayed once
+        // the credential is gone. Leave unrelated history accessible.
+        db.prepare("INSERT OR REPLACE INTO undo_state(group_id,state) "
+                   "SELECT DISTINCT group_id,'abandoned' FROM change_log WHERE table_name='feed_connection' "
+                   "AND json_extract(after,'$.id')=?1").bind(1, connection.id).run();
+        removeCredential(connection); // failure rolls back the marker and history
+    });
 }
 
 FeedConnection newFeedConnection(Database&, const std::string& kind, const std::string& random)
@@ -180,9 +222,9 @@ namespace {
 // Inside the caller's transaction. Saving cached rows during linking must
 // not advance the connection's last-download time.
 std::size_t storeLinked(Database& db, const FeedBatch& batch,
-                        std::chrono::system_clock::time_point when = std::chrono::system_clock::now())
+                        std::chrono::system_clock::time_point when = std::chrono::system_clock::now(), StoreResult* stats = nullptr)
 {
-    const auto added = storeItems(db, batch, when);
+    const auto added = storeItems(db, batch, when, stats);
     auto balance = db.prepare("INSERT INTO feed_balance(provider, external_account_id, balance_date, balance) VALUES (?1, ?2, ?3, ?4) "
                               "ON CONFLICT(provider, external_account_id, balance_date) DO UPDATE SET balance = excluded.balance");
     const auto linked = linkedExternalIds(db, batch.provider);
@@ -199,7 +241,7 @@ StoreResult storeDownload(Database& db, const FeedBatch& batch, std::chrono::sys
     StoreResult result;
     Transaction transaction(db);
     requireConnection(db, batch.provider);
-    result.added = storeLinked(db, batch, when);
+    result.added = storeLinked(db, batch, when, &result);
     std::vector<std::string> ids;
     for (const auto& account : batch.accounts)
         ids.push_back(account.externalId);

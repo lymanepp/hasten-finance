@@ -27,6 +27,8 @@
 #include "core/qif.h"
 #include "core/qif_import.h"
 #include "core/validate.h"
+#include "feedclient/sync.h"
+#include <QCoreApplication>
 #include "files.h"
 #include "report.h"
 
@@ -201,7 +203,8 @@ int validateCommand(const std::string& qifPath, const std::string& dbPath, const
 
 int usage()
 {
-    std::cerr << "Usage: hasten-tool qif-stats <file.qif> [--problems]\n"
+    std::cerr << "Usage: hasten-tool fetch <file.hasten>\n"
+                 "       hasten-tool qif-stats <file.qif> [--problems]\n"
                  "       hasten-tool import <file.qif> <new.hasten>\n"
                  "       hasten-tool validate <file.qif> <file.hasten> [--balances <report.csv>]\n"
                  "                            [--portfolio <report.txt>] [--details]\n"
@@ -216,6 +219,13 @@ int main(int argc, char* argv[])
 {
     try {
         const std::string command = argc > 1 ? argv[1] : "";
+        if (command == "fetch" && argc == 3) {
+            QCoreApplication app(argc, argv);
+            if (feedclient::backgroundFetch(app.arguments().at(2)))
+                return 0;
+            std::cerr << "Fetch failed. Check the ledger and its inbox log.\n";
+            return 1;
+        }
         if (command == "qif-stats" && argc >= 3)
             return qifStats(argv[2], argc > 3 && std::string(argv[3]) == "--problems");
         if (command == "import" && argc == 4)

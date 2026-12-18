@@ -22,6 +22,8 @@
 #include <QActionGroup>
 #include <QApplication>
 #include <QCloseEvent>
+#include <QCheckBox>
+#include <QTimeEdit>
 #include <QDate>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -48,6 +50,7 @@
 #include <QShortcut>
 #include <QStatusBar>
 #include <QTableView>
+#include <QTimer>
 #include <QToolBar>
 #include <QToolButton>
 #include <QTreeWidget>
@@ -127,8 +130,10 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
     connectFeed_->setObjectName(QStringLiteral("connectSimpleFin"));
     downloadFeed_ = file->addAction(tr("&Download Now"), this, [this] { downloadNow(false); });
     downloadFeed_->setObjectName(QStringLiteral("downloadNow"));
-    reviewFeed_ = file->addAction(tr("Connect &Accounts…"), this, &MainWindow::reviewNewAccounts);
+    reviewFeed_ = file->addAction(tr("Connect &Accounts…"), this, [this] { reviewNewAccounts(); });
     reviewFeed_->setObjectName(QStringLiteral("connectAccounts"));
+    disconnect_ = file->addAction(tr("&Disconnect…"), this, &MainWindow::disconnectFeed);
+    disconnect_->setObjectName(QStringLiteral("disconnectFeed"));
     recentStart_ = file->addSeparator();
     recentEnd_ = file->addSeparator();
     auto* exit = file->addAction(tr("E&xit"), this, &QWidget::close);
@@ -251,16 +256,14 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
     feedReview_ = new QPushButton(tr("Review…"));
     feedReview_->setObjectName(QStringLiteral("feedReview"));
     feedReview_->setFlat(true);
-    connect(feedReview_, &QPushButton::clicked, this, &MainWindow::reviewNewAccounts);
+    connect(feedReview_, &QPushButton::clicked, this, [this] { reviewNewAccounts(); });
     notice->addWidget(feedNoticeText_);
     notice->addWidget(feedReview_);
     statusBar()->addPermanentWidget(feedNotice_);
     feedNotice_->hide();
     if (!feed_.download) {
         // The real thing: SimpleFIN, with its access kept in the system's credential store.
-        feed_.download = [](const core::FeedConnection& connection, core::Date first, core::Date last) {
-            return feedclient::SimpleFinClient(feedclient::platformCredentialStore(connection.credentialName), connection.id).download(first, last);
-        };
+        feed_.download = feedclient::fetchSimpleFin;
         feed_.claim = [](const core::FeedConnection& connection, const std::string& token) {
             const auto store = feedclient::platformCredentialStore(connection.credentialName);
             feedclient::SimpleFinClient::claim(token, *store);
@@ -340,6 +343,8 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
     table_->addAction(split_);
     table_->addAction(transfer_);
     table_->addAction(remove_);
+    schedule_ = view->addAction(tr("Background downloads…"), this, &MainWindow::backgroundPreference);
+    schedule_->setObjectName(QStringLiteral("backgroundDownloads"));
     auto* keys = view->addMenu(tr("Keyboard shortcuts"));
     auto* group = new QActionGroup(this);
     const auto configure = [this](bool windows) {
@@ -645,9 +650,21 @@ bool MainWindow::openLedger(const QString& path)
         } else {
             showVisit({active_});
         }
-        lastDownload_ = {};
-        downloadedFrom_ = {};
+        cached_.clear();
         updateFeed();
+        std::vector<std::string> catchup;
+        if (!demo) {
+            try {
+                auto summary = feedclient::drainInbox(*db_, path_);
+                if (!summary.deliveries.empty() || !summary.errors.empty())
+                    showDownloads(summary, true);
+                catchup = feedclient::staleConnections(*db_, QDateTime::currentDateTimeUtc());
+            } catch (const std::exception&) {
+                statusBar()->showMessage(tr("Could not read the download inbox. Files were kept."));
+            }
+        }
+        if (!catchup.empty())
+            QTimer::singleShot(0, this, [this, catchup = std::move(catchup)] { downloadNow(false, false, catchup); });
         if (!backupProblem.isEmpty())
             QMessageBox::warning(this, tr("Backup"), backupProblem);
         return true;
@@ -1150,14 +1167,20 @@ void MainWindow::updateFeed()
         downloadFeed_->setEnabled(ready && !feedBusy_);
     if (reviewFeed_)
         reviewFeed_->setEnabled(ready && !feedBusy_);
+    if (schedule_)
+        schedule_->setEnabled(ready && !feedBusy_);
     std::size_t fresh = 0;
-    if (ready && !lastDownload_.accounts.empty()) {
+    bool active = false;
+    if (ready) {
         try {
-            fresh = ConnectAccountsDialog::newCount(*ledger_, lastDownload_);
+            active = core::latestFeedConnection(*db_).has_value();
+            for (const auto& [id, entry] : cached_)
+                fresh += ConnectAccountsDialog::newCount(*ledger_, entry.batch);
         } catch (const std::exception&) {
             fresh = 0;
         }
     }
+    disconnect_->setEnabled(active && !feedBusy_);
     feedNotice_->setVisible(fresh > 0);
     feedNoticeText_->setText(tr("SimpleFIN has %n new account(s).", nullptr, static_cast<int>(fresh)));
 }
@@ -1200,8 +1223,6 @@ void MainWindow::connectSimpleFin()
         if (error->isEmpty()) {
             try {
                 core::addFeedConnection(*ledger_, connection);
-                lastDownload_ = {};
-                downloadedFrom_ = {};
             } catch (const std::exception& failure) {
                 *error = QString::fromUtf8(failure.what());
                 // This job still owns the session until the blocking OS
@@ -1234,116 +1255,134 @@ void MainWindow::connectSimpleFin()
             return;
         }
         statusBar()->showMessage(tr("Connected to SimpleFIN."), 5000);
-        downloadNow(true); // Then the person chooses what each account is
+        downloadNow(true, false, {connection.id}); // Then the person chooses what each account is
     });
     thread->setParent(this);
     thread->start();
 }
 
-// Fetch on a worker, then store and look for new accounts here: the worker
-// never touches the ledger.
-void MainWindow::downloadNow(bool thenReview, bool older)
+// Hold a request snapshot only. No network worker touches the open ledger.
+void MainWindow::downloadNow(bool thenReview, bool older, const std::vector<std::string>& only)
 {
     if (!ledger_ || path_.isEmpty() || feedBusy_)
         return;
-    const auto day = QDate::currentDate();
-    const auto until = older ? downloadedFrom_.addDays(-1) : day;
-    const core::Date last = std::chrono::year{until.year()} / until.month() / until.day();
-    QDate from;
-    core::Date first = last;
-    core::FeedConnection connection;
+    std::vector<core::FeedRequest> requests;
     try {
-        const auto latest = core::latestFeedConnection(*db_);
-        if (!latest) {
+        const auto today = QDate::currentDate();
+        requests = core::feedRequests(*db_, feedclient::dateOf(today));
+        if (!only.empty())
+            std::erase_if(requests, [&](const auto& r) {
+                return std::find(only.begin(), only.end(), r.connection.id) == only.end();
+            });
+        if (requests.empty()) {
             QMessageBox::information(this, tr("Download"), tr("Connect to SimpleFIN first (File → Connect to SimpleFIN)."));
             return;
         }
-        connection = *latest;
-        // From the earliest link's start (the provider caps the reach), else a recent stretch to see the accounts.
-        if (older && connection.id != lastDownload_.provider)
-            return;
-        auto start = db_->prepare("SELECT min(start_date) FROM feed_link WHERE provider=?1");
-        start.bind(1, connection.id);
-        const auto earliest = start.step() && !start.isNull(0) ? QDate::fromString(QString::fromStdString(start.text(0)), Qt::ISODate) : QDate();
-        from = earliest.isValid() ? earliest : day.addDays(1 - core::kSimpleFinWindowDays);
-        from = std::max(from, day.addDays(1 - core::kSimpleFinReachDays));
-        if (from > until)
-            return;
-        first = std::chrono::year{from.year()} / from.month() / from.day();
-    } catch (const std::exception& failure) {
-        QMessageBox::warning(this, tr("Download"), QString::fromUtf8(failure.what()));
+        if (older) {
+            auto start = db_->prepare("SELECT min(start_date) FROM feed_link WHERE provider=?1");
+            start.bind(1, only.front());
+            if (!start.step() || start.isNull(0))
+                return;
+            auto& request = requests.front();
+            request.first = feedclient::dateOf(std::max(today.addDays(1 - core::kSimpleFinReachDays),
+                QDate::fromString(QString::fromStdString(start.text(0)), Qt::ISODate)));
+            request.last = core::Date{std::chrono::sys_days{cached_.at(only.front()).first} - std::chrono::days{1}};
+            if (request.first > request.last)
+                return;
+        }
+    } catch (const std::exception& e) {
+        QMessageBox::warning(this, tr("Download"), QString::fromUtf8(e.what()));
         return;
     }
     feedBusy_ = true;
     updateFeed();
     statusBar()->showMessage(tr("Downloading from SimpleFIN…"));
-    struct Outcome {
-        std::optional<feedclient::FeedDownload> download;
-        QString error;
-    };
-    auto outcome = std::make_shared<Outcome>();
-    const auto fetch = feed_.download;
-    auto* thread = QThread::create([outcome, fetch, connection, first, last] {
-        try {
-            outcome->download = fetch(connection, first, last);
-        } catch (const std::exception& failure) {
-            outcome->error = QString::fromUtf8(failure.what());
-        }
+    auto result = std::make_shared<feedclient::Summary>();
+    auto* thread = QThread::create([result, requests, fetch = feed_.download] {
+        result->errors = feedclient::fetchEach(requests, fetch, [&](const auto& request, auto download) {
+            result->deliveries.push_back({std::move(download.batch), request.first, {}});
+        });
     });
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
-    connect(thread, &QThread::finished, this, [this, outcome, thenReview, older, from, connection] {
+    connect(thread, &QThread::finished, this, [this, result, thenReview, older, only] {
         feedBusy_ = false;
-        QString problem = outcome->error;
-        if (problem.isEmpty() && outcome->download && db_) {
+        std::erase_if(result->deliveries, [&](auto& delivery) {
             try {
-                const auto& batch = outcome->download->batch;
-                if (batch.provider != connection.id)
-                    throw core::FeedError("This download belongs to another connection.");
-                auto combined = older ? core::mergeBatches({batch, lastDownload_}) : batch;
-                const auto stored = core::storeDownload(*db_, combined);
-                lastDownload_ = std::move(combined);
-                downloadedFrom_ = from;
-                refreshDownloads();
-                statusBar()->showMessage(tr("Downloaded %n new transaction(s).", nullptr, static_cast<int>(stored.added)), 8000);
-                QStringList notices;
-                for (const auto& message : batch.messages)
-                    notices << QString::fromStdString(message);
-                if (!notices.isEmpty())
-                    statusBar()->showMessage(notices.join(QStringLiteral(" • ")), 15000);
-                else if (batch.accounts.empty())
-                    statusBar()->showMessage(tr("SimpleFIN returned no accounts."), 8000);
-            } catch (const std::exception& failure) {
-                problem = QString::fromUtf8(failure.what());
+                auto& batch = delivery.batch;
+                if (older)
+                    batch = core::mergeBatches({batch, cached_.at(only.front()).batch});
+                delivery.stored = core::storeDownload(*db_, batch);
+                return false;
+            } catch (const std::exception&) {
+                result->errors << tr("A download could not be stored.");
+                return true;
             }
-        }
-        updateFeed();
-        if (!problem.isEmpty()) {
-            statusBar()->clearMessage();
-            QMessageBox::warning(this, tr("Download from SimpleFIN"), problem);
-            return;
-        }
-        if (thenReview && !lastDownload_.accounts.empty())
-            reviewNewAccounts();
+        });
+        const bool success = !result->deliveries.empty();
+        showDownloads(*result, false);
+        if (thenReview && success)
+            reviewNewAccounts(only.size() == 1 ? only.front() : std::string{});
     });
     thread->setParent(this);
     thread->start();
 }
 
-void MainWindow::reviewNewAccounts()
+void MainWindow::showDownloads(feedclient::Summary& summary, bool startup)
+{
+    QString message = summary.message(*db_);
+    bool empty = true;
+    for (auto& delivery : summary.deliveries) {
+        const auto id = delivery.batch.provider;
+        empty = empty && delivery.batch.accounts.empty();
+        if (startup && cached_.contains(id)) {
+            const auto& previous = cached_.at(id);
+            delivery.batch = core::mergeBatches({previous.batch, delivery.batch});
+            delivery.first = std::min(previous.first, delivery.first);
+        }
+        cached_[id] = std::move(delivery);
+    }
+    refreshDownloads();
+    updateFeed();
+    if (!startup && summary.deliveries.empty() && !summary.errors.empty()) {
+        statusBar()->clearMessage();
+        QMessageBox::warning(this, tr("Download from SimpleFIN"), message);
+        return;
+    }
+    if (!startup && message.isEmpty())
+        message = empty ? tr("SimpleFIN returned no accounts.") : tr("No new downloads.");
+    if (!message.isEmpty())
+        statusBar()->showMessage(message, 15000);
+}
+
+void MainWindow::reviewNewAccounts(const std::string& only)
 {
     if (!ledger_ || path_.isEmpty() || feedBusy_)
         return;
-    if (!downloadedFrom_.isValid()) {
-        downloadNow(true); // The window needs to know what the provider reports
+    if (cached_.empty()) {
+        downloadNow(true);
         return;
     }
-    if (lastDownload_.accounts.empty()) {
-        statusBar()->showMessage(tr("No accounts to link. Use Download Now to check again."), 8000);
+    QStringList names;
+    for (const auto& [id, entry] : cached_) {
+        if (!entry.batch.accounts.empty() && (only.empty() || id == only))
+            names << QString::fromStdString(id);
+    }
+    if (names.empty()) {
+        const bool hasNotice = std::any_of(cached_.begin(), cached_.end(), [](const auto& item) {
+            return !item.second.batch.messages.empty();
+        });
+        if (!hasNotice)
+            statusBar()->showMessage(tr("No accounts to link. Use Download Now to check again."), 8000);
         return;
     }
-    auto* dialog = new ConnectAccountsDialog(*ledger_, lastDownload_, this);
+    const auto choice = names.size() == 1 ? names.front() :
+        QInputDialog::getItem(this, tr("Connect Accounts"), tr("Connection"), names, 0, false);
+    if (choice.isEmpty())
+        return;
+    const auto id = choice.toStdString();
+    auto* dialog = new ConnectAccountsDialog(*ledger_, cached_.at(id).batch, this);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
-    connect(dialog, &QDialog::accepted, this, [this, dialog] {
+    connect(dialog, &QDialog::accepted, this, [this, dialog, id] {
         try {
             accountRows_ = accountRowsOf(*db_);
             fillAccounts();
@@ -1353,12 +1392,114 @@ void MainWindow::reviewNewAccounts()
                 refreshDownloads();
             updateHistory();
             if (dialog->linkedAccounts())
-                downloadNow(false, true);
+                downloadNow(false, true, {id});
         } catch (const std::exception& error) {
             statusBar()->showMessage(QString::fromUtf8(error.what()));
         }
     });
     dialog->open();
+}
+
+void MainWindow::backgroundPreference()
+{
+    if (path_.isEmpty() || blockedByFeed())
+        return;
+    const auto job = feedclient::dailySchedule(path_, {});
+    QSettings settings;
+    const QString key = QStringLiteral("daily/") + job.name;
+    const QTime saved = settings.value(key).toTime();
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Background downloads"));
+    QFormLayout form(&dialog);
+    QCheckBox enabled(tr("Download in the background daily at"));
+    enabled.setChecked(saved.isValid());
+    QTimeEdit time(saved.isValid() ? saved : QTime(6, 0));
+    time.setDisplayFormat(QStringLiteral("HH:mm"));
+    time.setEnabled(enabled.isChecked());
+    connect(&enabled, &QCheckBox::toggled, &time, &QTimeEdit::setEnabled);
+    form.addRow(&enabled, &time);
+    QLabel info(feedclient::dailySchedule(path_, saved).description());
+    info.setTextFormat(Qt::PlainText);
+    info.setWordWrap(true);
+    form.addRow(&info);
+    QFile lastRun(feedclient::inboxPath(path_) + QStringLiteral("/log.txt"));
+    if (lastRun.open(QIODevice::ReadOnly)) {
+        auto lines = QString::fromUtf8(lastRun.readAll()).split(u'\n', Qt::SkipEmptyParts);
+        if (!lines.isEmpty()) {
+            QLabel result(tr("Last background run: %1").arg(lines.back()));
+            result.setTextFormat(Qt::PlainText);
+            result.setWordWrap(true);
+            form.addRow(&result);
+        }
+    }
+    QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    connect(&buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(&buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    form.addRow(&buttons);
+    if (!dialog.exec() || (!enabled.isChecked() && !saved.isValid()))
+        return;
+    const auto next = feedclient::dailySchedule(path_, enabled.isChecked() ? time.time() : QTime());
+    try {
+        feedclient::registerSchedule(next, feed_.schedule);
+        if (next.time.isValid())
+            settings.setValue(key, next.time);
+        else
+            settings.remove(key);
+        statusBar()->showMessage(next.description().section(u'\n', 0, 0), 15000);
+    } catch (const std::exception& e) {
+        QMessageBox::warning(this, tr("Background downloads"), QString::fromUtf8(e.what()));
+    }
+}
+
+void MainWindow::disconnectFeed()
+{
+    if (blockedByFeed() || path_.isEmpty() || !table_->settle())
+        return;
+    const auto active = core::feedRequests(*db_, feedclient::dateOf(QDate::currentDate()));
+    QStringList names;
+    for (const auto& r : active)
+        names << QString::fromStdString(r.connection.id);
+    if (names.isEmpty())
+        return;
+    const auto choice = QInputDialog::getItem(this, tr("Disconnect"), tr("SimpleFIN connection"), names, 0, false);
+    if (choice.isEmpty())
+        return;
+    const auto connection = active.at(static_cast<std::size_t>(names.indexOf(choice))).connection;
+    QMessageBox confirm(QMessageBox::Question, tr("Disconnect"),
+        tr("Disconnect %1? This removes the local credential and stops downloads. Your history, links and matches stay. "
+           "This cannot be undone. Reconnecting requires a new setup token.<br><br>"
+           "The provider keeps data until you delete the connection on its site. MX removes associated data within "
+           "two weeks of deletion. <a href=\"https://beta-bridge.simplefin.org/info/privacy\">SimpleFIN privacy policy</a>")
+           .arg(choice.toHtmlEscaped()), QMessageBox::Yes | QMessageBox::No, this);
+    confirm.setTextFormat(Qt::RichText);
+    confirm.setDefaultButton(QMessageBox::No);
+    if (confirm.exec() != QMessageBox::Yes)
+        return;
+    feedBusy_ = true;
+    updateFeed();
+    auto failed = std::make_shared<bool>(false);
+    auto* thread = QThread::create([failed, connection, path = path_, forget = feed_.forget] {
+        try {
+            core::Database db(path.toStdString());
+            core::Ledger ledger(db);
+            core::disconnectFeed(ledger, connection, forget);
+        } catch (const std::exception&) {
+            *failed = true;
+        }
+    });
+    thread->setParent(this);
+    connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+    connect(thread, &QThread::finished, this, [this, connection, failed] {
+        feedBusy_ = false;
+        if (*failed)
+            QMessageBox::warning(this, tr("Disconnect"), tr("Could not disconnect. Check the credential store and try again."));
+        else {
+            cached_.erase(connection.id);
+            statusBar()->showMessage(tr("Disconnected. Local history was kept."), 8000);
+        }
+        updateHistory();
+    });
+    thread->start();
 }
 
 void MainWindow::showAbout()

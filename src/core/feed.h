@@ -5,6 +5,8 @@
 #include "core/money.h"
 
 #include <chrono>
+#include <functional>
+#include <map>
 #include <cstdint>
 #include <optional>
 #include <set>
@@ -65,7 +67,18 @@ struct FeedConnection {
     std::string credentialName;
 };
 
-// The newest connection, if the ledger has one.
+struct FeedRequest {
+    FeedConnection connection;
+    Date first;
+    Date last;
+};
+
+// Active connections only, newest first. Snapshot these before network I/O.
+std::vector<FeedRequest> feedRequests(Database& db, Date today);
+void disconnectFeed(Ledger& ledger, const FeedConnection& connection,
+                    const std::function<void(const FeedConnection&)>& removeCredential);
+
+// The newest active connection, if the ledger has one.
 std::optional<FeedConnection> latestFeedConnection(Database& db);
 
 // A connection for a claim about to be made: `kind`'s ID with the random
@@ -86,6 +99,7 @@ std::size_t storeFeed(Database& db, const FeedBatch& batch);
 // What storing a download did.
 struct StoreResult {
     std::size_t added = 0;
+    std::map<std::int64_t, std::size_t> byAccount;
     std::vector<std::string> newAccounts; // IDs of feed accounts neither linked nor ignored
 };
 

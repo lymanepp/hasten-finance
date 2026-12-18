@@ -2,7 +2,7 @@
 # only, never Widgets, so a command without a window can use it too.
 find_package(Qt6 6.12 REQUIRED COMPONENTS Core Network)
 
-set(feedclient_sources simplefinclient.cpp simplefinclient.h credentialstore.h)
+set(feedclient_sources schedule.cpp schedule.h sync.cpp sync.h simplefinclient.cpp simplefinclient.h credentialstore.h)
 set(credential_backend none)
 if(WIN32)
     set(credential_backend win)

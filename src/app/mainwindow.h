@@ -3,7 +3,8 @@
 
 #include "core/feed.h"
 #include "downloadpanel.h"
-#include "feedclient/simplefinclient.h"
+#include "feedclient/sync.h"
+#include "feedclient/schedule.h"
 
 #include <QMainWindow>
 #include <QDate>
@@ -34,6 +35,7 @@ struct FeedServices {
     std::function<void(const core::FeedConnection& connection, const std::string& setupToken)> claim;
     // Roll back a successful claim when saving its ledger row fails.
     std::function<void(const core::FeedConnection&)> forget = {};
+    feedclient::Run schedule = {};
 };
 
 class MainWindow final : public QMainWindow {
@@ -100,12 +102,15 @@ private:
     // notice about new accounts; the notice is a label in the status bar, never a box.
     void connectSimpleFin();
     bool blockedByFeed();
-    void downloadNow(bool thenReview, bool older = false);
-    QDate downloadedFrom_; // Invalid until a successful fetch, even an empty one.
-    void reviewNewAccounts();
+    void downloadNow(bool thenReview, bool older = false, const std::vector<std::string>& only = {});
+    void reviewNewAccounts(const std::string& only = {});
+    void showDownloads(feedclient::Summary& summary, bool startup);
+    void backgroundPreference();
+    void disconnectFeed();
+    QAction *disconnect_ = nullptr, *schedule_ = nullptr;
+    std::map<std::string, feedclient::Delivery> cached_;
     void updateFeed();
     FeedServices feed_;
-    core::FeedBatch lastDownload_; // What the provider last reported
     QAction *connectFeed_ = nullptr, *downloadFeed_ = nullptr, *reviewFeed_ = nullptr;
     QWidget* feedNotice_ = nullptr;
     QLabel* feedNoticeText_ = nullptr;

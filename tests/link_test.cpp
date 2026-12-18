@@ -233,7 +233,7 @@ int main()
             CHECK(db.queryInt("PRAGMA user_version") == core::kSchemaVersion && core::kSchemaVersion >= 8);
             CHECK(db.queryInt("SELECT count(*) FROM feed_link") == 1 && db.queryInt("SELECT count(*) FROM feed_account_ignore") == 0);
             CHECK(fs::exists(path + ".before-upgrade-7"));
-            CHECK(db.queryInt("SELECT count(*) FROM pragma_table_info('feed_connection')") == 4 && db.queryInt("SELECT count(*) FROM feed_connection") == 0);
+            CHECK(db.queryInt("SELECT count(*) FROM pragma_table_info('feed_connection')") == 5 && db.queryInt("SELECT count(*) FROM feed_connection") == 0);
             connections(db);
             CHECK(core::linkFeedAccounts(ledger, "simplefin", {ignore("z")}, today, reach) == 0);
             CHECK(db.queryInt("SELECT count(*) FROM change_log WHERE table_name='feed_account_ignore'") == 1);
@@ -415,7 +415,7 @@ int main()
     {
         core::Database db(":memory:");
         core::Ledger ledger(db);
-        db.exec("INSERT INTO feed_connection VALUES('p','simplefin','Hasten/SimpleFIN','2026-01-01T00:00:00Z')");
+        db.exec("INSERT INTO feed_connection(id,kind,credential_name,created) VALUES('p','simplefin','Hasten/SimpleFIN','2026-01-01T00:00:00Z')");
         CHECK(core::latestFeedConnection(db)->credentialName == "Hasten/SimpleFIN");
         core::FeedBatch cache{"p", {{"x", "Checking", {
             {"1", "2026-01-01", core::Money::fromCents(1), "Early", "r"},

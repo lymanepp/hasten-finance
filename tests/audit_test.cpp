@@ -27,7 +27,7 @@ struct Book {
     Book()
     {
         db.exec("INSERT INTO account(id,name,kind) VALUES(1,'Home','bank'),(2,'Savings','bank');"
-                "INSERT INTO feed_connection VALUES('p','simplefin','test','2026-01-01T00:00:00Z');"
+                "INSERT INTO feed_connection(id,kind,credential_name,created) VALUES('p','simplefin','test','2026-01-01T00:00:00Z');"
                 "INSERT INTO feed_link VALUES('p','A',1,'2026-01-01')");
         core::storeDownload(db, batch);
     }
@@ -152,7 +152,7 @@ void overlap()
         Book b;
         b.learn();
         if (!scenario) {
-            b.db.exec("INSERT INTO feed_connection VALUES('q','simplefin','second','2026-01-02T00:00:00Z');"
+            b.db.exec("INSERT INTO feed_connection(id,kind,credential_name,created) VALUES('q','simplefin','second','2026-01-02T00:00:00Z');"
                       "INSERT INTO feed_link VALUES('q','A',1,'2026-01-01')");
             b.batch.provider = "q";
         } else {
@@ -221,7 +221,7 @@ void keptAccount()
     {
         core::Database db(path.string());
         core::Ledger l(db);
-        db.exec("INSERT INTO feed_connection VALUES('p','simplefin','test','2026-01-01T00:00:00Z')");
+        db.exec("INSERT INTO feed_connection(id,kind,credential_name,created) VALUES('p','simplefin','test','2026-01-01T00:00:00Z')");
         core::linkFeedAccounts(l, "p", {{"A","Home",core::LinkChoice::Kind::New,0,{}}}, today, 2026y/January/1, &b.batch);
         b.batch.accounts.front().items.front().transactionId = "later";
         core::storeDownload(db, b.batch);

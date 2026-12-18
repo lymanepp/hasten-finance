@@ -28,7 +28,7 @@ A Quicken conversion builds a separate ledger. The user reviews validation resul
 
 ### Planned network access
 
-Use replaceable providers for [posted bank transactions](PLAN.md#phase-4-feeds-and-reconciliation) and [end-of-day prices](INVESTMENTS.md). Keep keys and access URLs in the OS credential store. Perform network work outside ledger transactions. Keep downloaded bank records separate from user entries until matched or accepted.
+Use replaceable providers for [posted bank transactions](PLAN.md#phase-4-feeds-and-reconciliation) and [end-of-day prices](INVESTMENTS.md). Keep keys and access URLs in the OS credential store. Perform network work outside ledger transactions. Keep downloaded bank records separate from user entries until matched or accepted. The background `hasten-tool fetch` command opens the ledger read-only, fetches each active connection from its newest stored date with a seven-day overlap, and writes raw responses to owner-only inbox files beside the ledger. Hasten imports those files when it opens the ledger; each file is removed only after the database commit. Logs contain timestamps, hashed connection labels, counts and generic errors, never URLs or bank data. Daily scheduling is optional and current-user only: an interactive Windows task or a systemd user timer, without enabling lingering. A locked credential store produces a safe log entry and no response file. Opening a ledger catches up connections whose last successful download is more than 24 hours old. Disconnect removes the local credential and marks the connection inactive while retaining ledger history; provider-side deletion remains a separate user action.
 
 ## Name and open-source rules
 

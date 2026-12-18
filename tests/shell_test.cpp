@@ -117,7 +117,7 @@ private slots:
         MainWindow window;
         window.show();
         QCOMPARE(menuItems(window), (QStringList{"&New…", "&Open…", "|", "&Import…", "|", "Connect to &SimpleFIN…", "&Download Now",
-                                              "Connect &Accounts…", "|", "E&xit"}));
+                                              "Connect &Accounts…", "&Disconnect…", "|", "E&xit"}));
         QVERIFY(!window.findChild<QAction*>(QStringLiteral("importTransactions"))->isEnabled());
         QVERIFY(window.findChild<QAction*>(QStringLiteral("newLedger"))->shortcut().isEmpty());
         QCOMPARE(window.findChild<QAction*>(QStringLiteral("openLedger"))->shortcut(), QKeySequence(QKeySequence::Open));
@@ -139,7 +139,7 @@ private slots:
         // Recent ledgers appear without ".hasten", the open one ticked, the
         // full path as a tip.
         QCOMPARE(menuItems(window),
-                 (QStringList{"&New…", "&Open…", "|", "&Import…", "|", "Connect to &SimpleFIN…", "&Download Now", "Connect &Accounts…", "|", "&1 Fresh start ✓", "|", "E&xit"}));
+                 (QStringList{"&New…", "&Open…", "|", "&Import…", "|", "Connect to &SimpleFIN…", "&Download Now", "Connect &Accounts…", "&Disconnect…", "|", "&1 Fresh start ✓", "|", "E&xit"}));
         QCOMPARE(recent(window, 0)->toolTip(), QDir::toNativeSeparators(QFileInfo(fresh).canonicalFilePath()));
 
         // A name already used in that folder is refused; the file is untouched.
@@ -155,18 +155,18 @@ private slots:
         // Two files with one name show their folders. "&" shows as itself.
         QVERIFY(create(window, QStringLiteral("Mom & Dad"), folder));
         QVERIFY(create(window, QStringLiteral("Mom & Dad"), dir.filePath(QStringLiteral("Archive"))));
-        QCOMPARE(menuItems(window).mid(9, 3), (QStringList{"&1 Mom && Dad (Archive) ✓", "&2 Mom && Dad (Family)",
+        QCOMPARE(menuItems(window).mid(10, 3), (QStringList{"&1 Mom && Dad (Archive) ✓", "&2 Mom && Dad (Family)",
                                                            "&3 Fresh start"}));
         // Choosing one opens it and moves it to the top.
         recent(window, 2)->trigger();
         QVERIFY(window.windowTitle().contains(QStringLiteral("Fresh start.hasten")));
-        QCOMPARE(menuItems(window).mid(9, 3), (QStringList{"&1 Fresh start ✓", "&2 Mom && Dad (Archive)",
+        QCOMPARE(menuItems(window).mid(10, 3), (QStringList{"&1 Fresh start ✓", "&2 Mom && Dad (Archive)",
                                                            "&3 Mom && Dad (Family)"}));
         // Two with one name in folders that share a name too show as much
         // of the folder as tells them apart.
         QVERIFY(create(window, QStringLiteral("Mom & Dad"), dir.filePath(QStringLiteral("Old/Family"))));
         const auto native = [](const char* text) { return QDir::toNativeSeparators(QString::fromUtf8(text)); };
-        QCOMPARE(menuItems(window).mid(9, 4),
+        QCOMPARE(menuItems(window).mid(10, 4),
                  (QStringList{"&1 Mom && Dad (" + native("Old/Family") + ") ✓", "&2 Fresh start",
                               "&3 Mom && Dad (Archive)", "&4 Mom && Dad (" + native("Ledgers/Family") + ")"}));
         // A ledger that can't be opened isn't ticked: the open one stays ticked.
@@ -184,16 +184,16 @@ private slots:
         });
         recent(window, 2)->trigger();
         QVERIFY(!warning.isEmpty());
-        QCOMPARE(menuItems(window).mid(9, 4),
+        QCOMPARE(menuItems(window).mid(10, 4),
                  (QStringList{"&1 Mom && Dad (" + native("Old/Family") + ") ✓", "&2 Fresh start",
                               "&3 Mom && Dad (Archive)", "&4 Mom && Dad (" + native("Ledgers/Family") + ")"}));
         QVERIFY(!recent(window, 2)->isChecked() && recent(window, 0)->isChecked());
         // At most nine.
         for (int i = 0; i < 10; ++i)
             QVERIFY(create(window, QStringLiteral("Year %1").arg(2015 + i), folder));
-        QCOMPARE(menuItems(window).mid(9, 10).filter(QRegularExpression(QStringLiteral("^&\\d "))).size(), 9);
-        QCOMPARE(menuItems(window)[9], QStringLiteral("&1 Year 2024 ✓"));
-        QCOMPARE(menuItems(window)[17], QStringLiteral("&9 Year 2016"));
+        QCOMPARE(menuItems(window).mid(10, 10).filter(QRegularExpression(QStringLiteral("^&\\d "))).size(), 9);
+        QCOMPARE(menuItems(window)[10], QStringLiteral("&1 Year 2024 ✓"));
+        QCOMPARE(menuItems(window)[18], QStringLiteral("&9 Year 2016"));
 
         // A missing ledger offers to leave the list.
         QVERIFY(QFile::remove(QDir(folder).filePath(QStringLiteral("Year 2020.hasten"))));
@@ -208,7 +208,7 @@ private slots:
         QVERIFY2(question.contains(QStringLiteral("Year 2020.hasten")), qPrintable(question));
         QVERIFY(window.windowTitle().contains(QStringLiteral("Year 2024.hasten")));
         QVERIFY(!menuItems(window).join(u'\n').contains(QStringLiteral("Year 2020")));
-        QCOMPARE(menuItems(window)[9], QStringLiteral("&1 Year 2024 ✓"));
+        QCOMPARE(menuItems(window)[10], QStringLiteral("&1 Year 2024 ✓"));
 
         // The next launch reopens the most recent ledger. This window lets it
         // go first, as quitting would.
@@ -3353,7 +3353,8 @@ private slots:
         core::Database db(path.toStdString());
         core::Ledger ledger(db);
         db.exec("INSERT INTO account(id,name,kind) VALUES (1,'Checking','bank'),(2,'Savings','bank');"
-                "INSERT INTO feed_connection VALUES ('simplefin','simplefin','Hasten/SimpleFIN','2026-01-01T00:00:00Z')");
+                "INSERT INTO feed_connection(id,kind,credential_name,created) VALUES ('simplefin','simplefin','Hasten/SimpleFIN','2026-01-01T00:00:00Z');"
+                "INSERT INTO feed_sync VALUES ('simplefin',strftime('%Y-%m-%dT%H:%M:%SZ','now'))");
         core::FeedBatch batch{"simplefin", {{"a", "Everyday x1111", {}, "Some Bank", core::Money::fromCents(1000), ""},
                                             {"b", "Rainy day x2222", {}, "Some Bank", core::Money::fromCents(2000), ""},
                                             {"c", "Card x3333", {}, "Some Bank", core::Money::fromCents(-300), ""}},
@@ -3598,7 +3599,8 @@ private slots:
         const auto path = dir.filePath(QStringLiteral("Empty.hasten"));
         core::Database db(path.toStdString());
         core::Ledger ledger(db);
-        db.exec("INSERT INTO feed_connection VALUES('p','simplefin','Hasten/SimpleFIN','2026-01-01T00:00:00Z')");
+        db.exec("INSERT INTO feed_connection(id,kind,credential_name,created) VALUES('p','simplefin','Hasten/SimpleFIN','2026-01-01T00:00:00Z');"
+                "INSERT INTO feed_sync VALUES('p',strftime('%Y-%m-%dT%H:%M:%SZ','now'))");
         std::atomic<int> calls{0};
         MainWindow window;
         window.setFeedServices({[&](const auto& c, core::Date, core::Date) {
@@ -3635,13 +3637,88 @@ private slots:
         QVERIFY(window.close());
     }
 
+    void downloadAllConnections()
+    {
+        QTemporaryDir dir;
+        const auto path = dir.filePath(QStringLiteral("AllFeeds.hasten"));
+        {
+            core::Database db(path.toStdString());
+            core::Ledger ledger(db);
+            db.exec("INSERT INTO feed_connection(id,kind,credential_name,created) VALUES"
+                    "('one','simplefin','c1','2026-01-01T00:00:00Z'),"
+                    "('two','simplefin','c2','2026-01-02T00:00:00Z'),"
+                    "('three','simplefin','c3','2026-01-03T00:00:00Z');"
+                    "INSERT INTO feed_sync SELECT id,strftime('%Y-%m-%dT%H:%M:%SZ','now') FROM feed_connection");
+        }
+        QStringList calls;
+        MainWindow window;
+        window.setFeedServices({[&](const auto& c, core::Date, core::Date) {
+            calls << QString::fromStdString(c.id);
+            if (c.id == "two")
+                throw core::FeedError("fake network error");
+            feedclient::FeedDownload download;
+            download.batch.provider = c.id;
+            return download;
+        }, {}});
+        QVERIFY(window.openLedger(path));
+        auto* action = window.findChild<QAction*>(QStringLiteral("downloadNow"));
+        action->trigger();
+        QTRY_VERIFY(action->isEnabled());
+        QCOMPARE(calls, (QStringList{"three", "two", "one"}));
+        QVERIFY(window.statusBar()->currentMessage().contains(QStringLiteral("couldn't be reached")));
+        QVERIFY(!QApplication::activeModalWidget());
+        QVERIFY(window.close());
+    }
+
+    void startupCatchup()
+    {
+        QTemporaryDir dir;
+        QStringList called;
+        const auto prepare = [&](const QString& name, const QString& age) {
+            const auto path = dir.filePath(name);
+            core::Database db(path.toStdString());
+            core::Ledger ledger(db);
+            db.exec("INSERT INTO feed_connection(id,kind,credential_name,created) VALUES('p','simplefin','cred','2026-01-01T00:00:00Z');"
+                    "INSERT INTO feed_sync VALUES('p',strftime('%Y-%m-%dT%H:%M:%SZ','now','" + age.toStdString() + "'))");
+            return path;
+        };
+        MainWindow window;
+        window.setFeedServices({[&](const auto& c, core::Date, core::Date) {
+            called << QString::fromStdString(c.id);
+            feedclient::FeedDownload download;
+            download.batch.provider = c.id;
+            return download;
+        }, {}});
+        const auto fresh = prepare(QStringLiteral("Fresh.hasten"), "-23 hours");
+        QVERIFY(window.openLedger(fresh));
+        QTest::qWait(100);
+        QVERIFY(called.isEmpty());
+        QVERIFY(window.close());
+        const auto stale = prepare(QStringLiteral("Stale.hasten"), "-25 hours");
+        MainWindow next;
+        next.setFeedServices({[&](const auto& c, core::Date, core::Date) {
+            called << QString::fromStdString(c.id);
+            feedclient::FeedDownload download;
+            download.batch.provider = c.id;
+            return download;
+        }, {}});
+        QVERIFY(next.openLedger(stale));
+        const auto* action = next.findChild<QAction*>(QStringLiteral("downloadNow"));
+        QTRY_COMPARE(called.size(), 1);
+        QTRY_VERIFY(action->isEnabled());
+        QTest::qWait(100);
+        QCOMPARE(called.size(), 1);
+        QVERIFY(next.close());
+    }
+
     void firstDownload()
     {
         QTemporaryDir dir;
         const auto path = dir.filePath(QStringLiteral("First.hasten"));
         core::Database db(path.toStdString());
         core::Ledger ledger(db);
-        db.exec("INSERT INTO feed_connection VALUES('p','simplefin','Hasten/SimpleFIN','2026-01-01T00:00:00Z');"
+        db.exec("INSERT INTO feed_connection(id,kind,credential_name,created) VALUES('p','simplefin','Hasten/SimpleFIN','2026-01-01T00:00:00Z');"
+                "INSERT INTO feed_sync VALUES('p',strftime('%Y-%m-%dT%H:%M:%SZ','now'));"
                 "INSERT INTO account(id,name,kind) VALUES(1,'Home','bank');"
                 "INSERT INTO txn(id,account_id,date,payee) VALUES(1,1,date('now','localtime','-70 days'),'Shop');"
                 "INSERT INTO split(txn_id,seq,amount) VALUES(1,0,-300)");
@@ -3896,8 +3973,9 @@ private slots:
             core::Database db(path.toStdString());
             core::Ledger ledger(db);
             db.exec("INSERT INTO account(id,name,kind) VALUES (1,'Checking','bank')");
-            db.exec("INSERT INTO feed_connection VALUES ('simplefin','simplefin','Hasten/SimpleFIN','2026-01-01T00:00:00Z');"
-                    "INSERT INTO feed_link VALUES ('simplefin','a',1,'2026-01-01')");
+            db.exec("INSERT INTO feed_connection(id,kind,credential_name,created) VALUES ('simplefin','simplefin','Hasten/SimpleFIN','2026-01-01T00:00:00Z');"
+                    "INSERT INTO feed_link VALUES ('simplefin','a',1,'2026-01-01');"
+                    "INSERT INTO feed_sync VALUES ('simplefin',strftime('%Y-%m-%dT%H:%M:%SZ','now'))");
         }
         QString unexpected;
         QTimer watch;
