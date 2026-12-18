@@ -9,7 +9,7 @@ namespace core {
 namespace {
 
 // The tables the edit history logs, the only ones a replay may change.
-const char* const kLogged[] = {"account", "category", "feed_account_ignore", "feed_ignore", "feed_link", "feed_match",
+const char* const kLogged[] = {"account", "category", "feed_account_ignore", "feed_connection", "feed_ignore", "feed_link", "feed_match",
                                "invest", "memorized_line", "memorized_line_tag",
                                "memorized_payee", "price", "reconciliation", "rename_rule", "review", "security",
                                "split", "split_tag", "tag", "txn"};
@@ -250,6 +250,8 @@ std::string described(const std::string& table)
         return "an ignored feed account";
     if (table == "feed_link")
         return "a feed account link";
+    if (table == "feed_connection")
+        return "a feed connection";
     if (table == "feed_ignore")
         return "an ignored download";
     if (table == "rename_rule")

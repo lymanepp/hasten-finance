@@ -51,6 +51,13 @@ CREATE TABLE feed_balance (
     PRIMARY KEY (provider, external_account_id, balance_date)
 ) STRICT, WITHOUT ROWID;
 
+CREATE TABLE feed_connection (
+    id TEXT PRIMARY KEY CHECK (id <> ''),
+    kind TEXT NOT NULL CHECK (kind IN ('simplefin')),
+    credential_name TEXT NOT NULL CHECK (credential_name <> ''),
+    created TEXT NOT NULL CHECK (created GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z')
+) STRICT;
+
 CREATE TABLE feed_ignore (
     feed_item_id INTEGER PRIMARY KEY REFERENCES feed_item (id) ON DELETE CASCADE
 ) STRICT;
@@ -465,6 +472,37 @@ WHEN (SELECT logging = 0 AND indexing = 0 FROM session_state)
 BEGIN
     INSERT OR REPLACE INTO outside_delete (table_name, row_key, group_id)
     SELECT 'feed_account_ignore', json_array(OLD.provider, OLD.external_account_id), group_id FROM session_state;
+END;
+
+CREATE TRIGGER feed_connection_log_delete AFTER DELETE ON feed_connection
+WHEN (SELECT logging FROM session_state) = 1
+BEGIN
+    INSERT INTO change_log (group_id, table_name, row_id, action, before, after)
+    SELECT group_id, 'feed_connection', OLD.rowid, 'delete', json_object('id', OLD.id, 'kind', OLD.kind, 'credential_name', OLD.credential_name, 'created', OLD.created), NULL
+    FROM session_state;
+END;
+
+CREATE TRIGGER feed_connection_log_insert AFTER INSERT ON feed_connection
+WHEN (SELECT logging FROM session_state) = 1
+BEGIN
+    INSERT INTO change_log (group_id, table_name, row_id, action, before, after)
+    SELECT group_id, 'feed_connection', NEW.rowid, 'insert', NULL, json_object('id', NEW.id, 'kind', NEW.kind, 'credential_name', NEW.credential_name, 'created', NEW.created)
+    FROM session_state;
+END;
+
+CREATE TRIGGER feed_connection_log_update AFTER UPDATE ON feed_connection
+WHEN (SELECT logging FROM session_state) = 1
+BEGIN
+    INSERT INTO change_log (group_id, table_name, row_id, action, before, after)
+    SELECT group_id, 'feed_connection', NEW.rowid, 'update', json_object('id', OLD.id, 'kind', OLD.kind, 'credential_name', OLD.credential_name, 'created', OLD.created), json_object('id', NEW.id, 'kind', NEW.kind, 'credential_name', NEW.credential_name, 'created', NEW.created)
+    FROM session_state;
+END;
+
+CREATE TRIGGER feed_connection_outside_delete AFTER DELETE ON feed_connection
+WHEN (SELECT logging = 0 AND indexing = 0 FROM session_state)
+BEGIN
+    INSERT OR REPLACE INTO outside_delete (table_name, row_key, group_id)
+    SELECT 'feed_connection', json_array(OLD.id), group_id FROM session_state;
 END;
 
 CREATE TRIGGER feed_ignore_log_delete AFTER DELETE ON feed_ignore

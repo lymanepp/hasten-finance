@@ -3350,7 +3350,8 @@ private slots:
         core::createLedger(QFileInfo(path).filesystemAbsoluteFilePath());
         core::Database db(path.toStdString());
         core::Ledger ledger(db);
-        db.exec("INSERT INTO account(id,name,kind) VALUES (1,'Checking','bank'),(2,'Savings','bank')");
+        db.exec("INSERT INTO account(id,name,kind) VALUES (1,'Checking','bank'),(2,'Savings','bank');"
+                "INSERT INTO feed_connection VALUES ('simplefin','simplefin','Hasten/SimpleFIN','2026-01-01T00:00:00Z')");
         core::FeedBatch batch{"simplefin", {{"a", "Everyday x1111", {}, "Some Bank", core::Money::fromCents(1000), ""},
                                             {"b", "Rainy day x2222", {}, "Some Bank", core::Money::fromCents(2000), ""},
                                             {"c", "Card x3333", {}, "Some Bank", core::Money::fromCents(-300), ""}},
@@ -3502,7 +3503,8 @@ private slots:
             core::Database db(path.toStdString());
             core::Ledger ledger(db);
             db.exec("INSERT INTO account(id,name,kind) VALUES (1,'Checking','bank')");
-            db.exec("INSERT INTO feed_link VALUES ('simplefin','a',1,'2026-01-01')");
+            db.exec("INSERT INTO feed_connection VALUES ('simplefin','simplefin','Hasten/SimpleFIN','2026-01-01T00:00:00Z');"
+                    "INSERT INTO feed_link VALUES ('simplefin','a',1,'2026-01-01')");
         }
         QString unexpected;
         QTimer watch;
@@ -3515,16 +3517,16 @@ private slots:
         watch.start(5);
         std::atomic<int> downloads = 0;
         MainWindow window;
-        window.setFeedServices({[&](core::Date, core::Date) {
+        window.setFeedServices({[&](const core::FeedConnection& connection, core::Date, core::Date) {
                                     ++downloads;
                                     feedclient::FeedDownload result;
-                                    result.batch = {"simplefin",
+                                    result.batch = {connection.id,
                                                     {{"a", "Linked x1", {{"1", "2026-02-01", core::Money::fromCents(-5), "Cafe", "{}"}}, "Bank", {}, ""},
                                                      {"b", "Brand new x2", {}, "Bank", {}, ""}},
                                                     {}};
                                     return result;
                                 },
-                                [](const std::string&) {}});
+                                [](const core::FeedConnection&, const std::string&) {}});
         window.show();
         auto* notice = window.findChild<QWidget*>(QStringLiteral("feedNotice"));
         auto* download = window.findChild<QAction*>(QStringLiteral("downloadNow"));
@@ -3564,8 +3566,8 @@ private slots:
         // A failed download says so and stores nothing.
         QVERIFY2(unexpected.isEmpty(), qPrintable(unexpected));
         watch.stop();
-        window.setFeedServices({[](core::Date, core::Date) -> feedclient::FeedDownload { throw core::FeedError("SimpleFIN couldn't be reached."); },
-                                [](const std::string&) {}});
+        window.setFeedServices({[](const core::FeedConnection&, core::Date, core::Date) -> feedclient::FeedDownload { throw core::FeedError("SimpleFIN couldn't be reached."); },
+                                [](const core::FeedConnection&, const std::string&) {}});
         QString failure;
         QTimer failed;
         failed.callOnTimeout([&] {
@@ -3583,20 +3585,27 @@ private slots:
         QCOMPARE(check.queryInt("SELECT count(*) FROM feed_account_ignore"), 1);
     }
 
-    // File → Connect to SimpleFIN keeps nothing itself: the claim goes to the credential store.
+    // File → Connect to SimpleFIN: the secret goes to the credential store (a fake here) and the connection to
+    // the ledger; Download Now reads it from there. The app's settings hold none of it.
     void connectToSimpleFin()
     {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
         const auto path = dir.filePath(QStringLiteral("Claim.hasten"));
         core::createLedger(QFileInfo(path).filesystemAbsoluteFilePath());
-        std::string claimed;
+        std::string claimed, claimedAs, downloadedVia;
+        std::vector<std::string> names;
         MainWindow window;
-        window.setFeedServices({[](core::Date, core::Date) { return feedclient::FeedDownload{}; },
-                                [&](const std::string& token) {
+        window.setFeedServices({[&](const core::FeedConnection& connection, core::Date, core::Date) {
+                                    downloadedVia = connection.id + "|" + connection.credentialName;
+                                    return feedclient::FeedDownload{{}, {connection.id, {{"z", "Z x9999", {}, "Bank", {}, ""}}, {}}};
+                                },
+                                [&](const core::FeedConnection& connection, const std::string& token) {
                                     if (token == "bad")
                                         throw core::FeedError("That isn't a SimpleFIN setup token.");
                                     claimed = token;
+                                    claimedAs = connection.credentialName;
+                                    names.push_back(connection.credentialName);
                                 }});
         window.show();
         QVERIFY(window.openLedger(path));
@@ -3618,15 +3627,42 @@ private slots:
         });
         failed.start(5);
         auto* connect = window.findChild<QAction*>(QStringLiteral("connectSimpleFin"));
-        QVERIFY(connect);
+        auto* download = window.findChild<QAction*>(QStringLiteral("downloadNow"));
+        QVERIFY(connect && download);
+        const auto rows = [&] {
+            core::Database check(path.toStdString(), core::Database::Mode::Inspect);
+            return check.queryInt("SELECT count(*) FROM feed_connection");
+        };
+        // Nothing to download through yet.
+        download->trigger();
+        QTRY_VERIFY(failure.contains(QStringLiteral("Connect to SimpleFIN first")));
+        failure.clear();
         answerInput(QStringLiteral("bad"));
         connect->trigger();
         QTRY_VERIFY(failure.contains(QStringLiteral("setup token")));
         QVERIFY(claimed.empty());
+        QCOMPARE(rows(), qint64(0));
         answerInput(QStringLiteral("  good-token \n"));
         connect->trigger();
         QTRY_COMPARE(claimed, std::string("good-token"));
-        QTRY_VERIFY(!window.findChild<QWidget*>(QStringLiteral("feedNotice"))->isVisible());
+        QTRY_COMPARE(rows(), qint64(1));
+        QTRY_VERIFY(!downloadedVia.empty()); // The claim goes on to download through the new connection
+        QCOMPARE(claimedAs, std::string("Hasten/SimpleFIN"));
+        {
+            core::Database check(path.toStdString(), core::Database::Mode::Inspect);
+            const auto connection = core::latestFeedConnection(check);
+            QVERIFY(connection && connection->id.rfind("simplefin:", 0) == 0);
+            QCOMPARE(downloadedVia, connection->id + "|Hasten/SimpleFIN");
+        }
+        QTRY_VERIFY(download->isEnabled());
+        // A second claim gets a credential name of its own.
+        answerInput(QStringLiteral("again"));
+        connect->trigger();
+        QTRY_COMPARE(rows(), qint64(2));
+        QCOMPARE(names.size(), std::size_t(2));
+        QVERIFY(names[1].rfind("Hasten/SimpleFIN/simplefin:", 0) == 0);
+        QTRY_VERIFY(download->isEnabled());
+        QVERIFY(!QSettings().allKeys().filter(QStringLiteral("simplefin"), Qt::CaseInsensitive).size());
         QVERIFY(window.openLedger({}));
     }
 

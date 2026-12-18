@@ -977,7 +977,7 @@ void testEarlySixUpgrade()
         // The early layout, with a record of a price and of another
         // transaction deleted after both changes: a version 6 file, before
         // migration 7's tables.
-        db.exec("DROP TABLE feed_sync; DROP TABLE feed_balance; DROP TABLE feed_account_ignore; DROP TABLE feed_link; DROP TABLE feed_ignore; DROP TABLE rename_rule; PRAGMA user_version = 6");
+        db.exec("DROP TABLE feed_connection; DROP TABLE feed_sync; DROP TABLE feed_balance; DROP TABLE feed_account_ignore; DROP TABLE feed_link; DROP TABLE feed_ignore; DROP TABLE rename_rule; PRAGMA user_version = 6");
         std::vector<std::string> triggers;
         for (auto query = db.prepare("SELECT name FROM sqlite_schema WHERE type = 'trigger' AND name GLOB '*_outside_delete'");
              query.step();)
@@ -999,7 +999,7 @@ void testEarlySixUpgrade()
         Ledger ledger(db);
         check(fs::exists(fs::path(path.string() + ".before-upgrade-6")), "an early version 6 ledger is backed up first");
         check(db.queryInt("SELECT count(*) FROM pragma_table_info('outside_delete') WHERE name = 'row_id'") == 0
-                  && db.queryInt("SELECT count(*) FROM sqlite_schema WHERE type = 'trigger' AND name GLOB '*_outside_delete'") == 19
+                  && db.queryInt("SELECT count(*) FROM sqlite_schema WHERE type = 'trigger' AND name GLOB '*_outside_delete'") == 20
                   && db.queryInt("PRAGMA user_version") == core::kSchemaVersion,
               "and converted to whole keys, every trigger in place");
         check(db.queryInt("SELECT count(*) FROM outside_delete WHERE (table_name, row_key) IN "

@@ -57,6 +57,26 @@ public:
     virtual FeedBatch fetchPosted(Date first, Date last) = 0; // Inclusive
 };
 
+// A connection to a feed provider, as the ledger keeps it (decision 9). The
+// secret is in the credential store under `credentialName`, never here.
+struct FeedConnection {
+    std::string id; // The `provider` of everything it downloads
+    std::string kind; // "simplefin"
+    std::string credentialName;
+};
+
+// The newest connection, if the ledger has one.
+std::optional<FeedConnection> latestFeedConnection(Database& db);
+
+// A connection for a claim about to be made: `kind`'s ID with the random
+// part, and a credential name no other connection of the ledger uses. Not
+// stored until addFeedConnection.
+FeedConnection newFeedConnection(Database& db, const std::string& kind, const std::string& random);
+
+// Records the connection, undoably. `when` is its creation time (UTC).
+void addFeedConnection(Ledger& ledger, const FeedConnection& connection,
+                       std::chrono::system_clock::time_point when = std::chrono::system_clock::now());
+
 // Stores the batch's items for the accounts linked in feed_link under the
 // batch's provider; unlinked accounts stay out, and so do items posted
 // before the link's start date. Returns newly stored items. Matching to
@@ -78,7 +98,8 @@ struct StoreResult {
 // replaces it), and the time of this download (`when`, UTC), all in one
 // transaction with the items. These are downloaded data, never in the edit
 // history, and storing never creates a transaction: that is for the person
-// to accept or match.
+// to accept or match. Throws std::invalid_argument, storing nothing, if the
+// batch's provider isn't a connection of the ledger.
 StoreResult storeDownload(Database& db, const FeedBatch& batch,
                           std::chrono::system_clock::time_point when = std::chrono::system_clock::now());
 
@@ -101,7 +122,7 @@ struct LinkChoice {
 // it had one, is removed in the same change. Skips (decide later) write
 // nothing and leave the account new; if every choice is a skip, nothing is
 // written at all. Throws std::invalid_argument, with nothing changed and
-// a message to show, when a Hasten account would take two feed accounts, a
+// a message to show, when the provider isn't a connection of the ledger, a Hasten account would take two feed accounts, a
 // feed account is already linked or chosen twice, an account is missing or
 // a new name is taken. Returns the number linked (ignored ones aren't counted).
 std::size_t linkFeedAccounts(Ledger& ledger, const std::string& provider, const std::vector<LinkChoice>& choices,

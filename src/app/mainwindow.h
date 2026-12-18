@@ -27,9 +27,9 @@ namespace core { class Database; class Ledger; }
 // runs them on a worker thread.
 struct FeedServices {
     // Posted transactions from first to last, inclusive.
-    std::function<feedclient::FeedDownload(core::Date first, core::Date last)> download;
-    // Exchanges a setup token for access, which is kept in the credential store.
-    std::function<void(const std::string& setupToken)> claim;
+    std::function<feedclient::FeedDownload(const core::FeedConnection& connection, core::Date first, core::Date last)> download;
+    // Exchanges a setup token for access, which is kept in the credential store under the connection's credential name.
+    std::function<void(const core::FeedConnection& connection, const std::string& setupToken)> claim;
 };
 
 class MainWindow final : public QMainWindow {

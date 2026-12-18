@@ -239,13 +239,13 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
     feedNotice_->hide();
     if (!feed_.download) {
         // The real thing: SimpleFIN, with its access kept in the system's credential store.
-        const std::shared_ptr<core::CredentialStore> store = feedclient::platformCredentialStore(core::kSimpleFinCredential);
-        feed_.download = [store](core::Date first, core::Date last) {
-            // The connection's ID is made when its token is claimed, and kept in the settings (not secret).
-            const std::string connection = QSettings().value(QStringLiteral("simplefinConnection")).toString().toStdString();
-            return feedclient::SimpleFinClient(store, connection).download(first, last);
+        feed_.download = [](const core::FeedConnection& connection, core::Date first, core::Date last) {
+            return feedclient::SimpleFinClient(feedclient::platformCredentialStore(connection.credentialName), connection.id).download(first, last);
         };
-        feed_.claim = [store](const std::string& token) { feedclient::SimpleFinClient::claim(token, *store); };
+        feed_.claim = [](const core::FeedConnection& connection, const std::string& token) {
+            const auto store = feedclient::platformCredentialStore(connection.credentialName);
+            feedclient::SimpleFinClient::claim(token, *store);
+        };
     }
     updateFeed();
     connect(findText_, &QLineEdit::textEdited, this, [this] { find(1, true); });
@@ -1061,33 +1061,45 @@ void MainWindow::connectSimpleFin()
                                                    "and what it returns is kept in the system's credential store, "
                                                    "never in your ledger."),
                                                 QLineEdit::Password, {}, &ok).trimmed();
-    if (!ok || token.isEmpty() || feedBusy_)
+    if (!ok || token.isEmpty() || feedBusy_ || !ledger_ || path_.isEmpty())
         return;
+    // A new claim is a new connection, with an ID and a credential name of its own.
+    core::FeedConnection connection;
+    try {
+        connection = core::newFeedConnection(*db_, core::kSimpleFinProvider, QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString());
+    } catch (const std::exception& failure) {
+        QMessageBox::warning(this, tr("Connect to SimpleFIN"), QString::fromUtf8(failure.what()));
+        return;
+    }
     feedBusy_ = true;
     updateFeed();
     statusBar()->showMessage(tr("Connecting to SimpleFIN…"));
     auto error = std::make_shared<QString>();
     const auto claim = feed_.claim;
     const std::string secret = token.toStdString();
-    auto* thread = QThread::create([error, claim, secret] {
+    auto* thread = QThread::create([error, claim, connection, secret] {
         try {
-            claim(secret);
+            claim(connection, secret);
         } catch (const std::exception& failure) {
             *error = QString::fromUtf8(failure.what());
         }
     });
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
-    connect(thread, &QThread::finished, this, [this, error] {
+    connect(thread, &QThread::finished, this, [this, error, connection] {
         feedBusy_ = false;
+        if (error->isEmpty() && ledger_) {
+            try {
+                core::addFeedConnection(*ledger_, connection);
+            } catch (const std::exception& failure) {
+                *error = QString::fromUtf8(failure.what());
+            }
+        }
         if (!error->isEmpty()) {
             statusBar()->clearMessage();
             updateFeed();
             QMessageBox::warning(this, tr("Connect to SimpleFIN"), *error);
             return;
         }
-        // A new claim is a new connection, with an ID of its own.
-        QSettings().setValue(QStringLiteral("simplefinConnection"),
-                             QString::fromStdString(core::simpleFinConnectionId(QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString())));
         statusBar()->showMessage(tr("Connected to SimpleFIN."), 5000);
         downloadNow(true); // Then the person chooses what each account is
     });
@@ -1104,7 +1116,14 @@ void MainWindow::downloadNow(bool thenReview)
     const auto day = QDate::currentDate();
     const core::Date last = std::chrono::year{day.year()} / day.month() / day.day();
     core::Date first = last;
+    core::FeedConnection connection;
     try {
+        const auto latest = core::latestFeedConnection(*db_);
+        if (!latest) {
+            QMessageBox::information(this, tr("Download"), tr("Connect to SimpleFIN first (File → Connect to SimpleFIN)."));
+            return;
+        }
+        connection = *latest;
         // From the earliest link's start (the provider caps the reach), else a recent stretch to see the accounts.
         auto start = db_->prepare("SELECT min(start_date) FROM feed_link");
         const auto earliest = start.step() && !start.isNull(0) ? QDate::fromString(QString::fromStdString(start.text(0)), Qt::ISODate) : QDate();
@@ -1123,9 +1142,9 @@ void MainWindow::downloadNow(bool thenReview)
     };
     auto outcome = std::make_shared<Outcome>();
     const auto fetch = feed_.download;
-    auto* thread = QThread::create([outcome, fetch, first, last] {
+    auto* thread = QThread::create([outcome, fetch, connection, first, last] {
         try {
-            outcome->download = fetch(first, last);
+            outcome->download = fetch(connection, first, last);
         } catch (const std::exception& failure) {
             outcome->error = QString::fromUtf8(failure.what());
         }

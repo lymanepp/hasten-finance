@@ -18,10 +18,10 @@ namespace core {
 // The kind of provider. A connection's own ID, the `provider` value stored
 // with its items, links, ignores and balances, is this and a colon and a
 // random part made when the connection is claimed: "simplefin:3f2a…". It is
-// kept in the app's settings, never derived from the access URL, so two
+// kept in the ledger (feed_connection), never derived from the access URL, so two
 // connections whose accounts reuse an external ID stay apart.
 inline constexpr const char* kSimpleFinProvider = "simplefin";
-inline constexpr const char* kSimpleFinCredential = "Hasten/SimpleFIN"; // The credential's name
+inline constexpr const char* kSimpleFinCredential = "Hasten/SimpleFIN"; // The first connection's credential name
 inline constexpr const char* kSimpleFinUserAgent = "hasten-feed/0.1";   // A bare default is turned away by SimpleFIN's firewall
 inline constexpr int kSimpleFinReachDays = 90;  // A request reaches back at most this far
 inline constexpr int kSimpleFinWindowDays = 45; // and covers at most this many days

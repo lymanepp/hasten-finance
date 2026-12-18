@@ -4,6 +4,7 @@
 #include "core/balances.h"
 #include "core/database.h"
 #include "core/ledger.h"
+#include "core/simplefin.h"
 
 #include <algorithm>
 #include <cctype>
@@ -112,10 +113,63 @@ std::size_t storeItems(Database& db, const FeedBatch& batch)
 }
 } // namespace
 
+namespace {
+std::string isoUtc(std::chrono::system_clock::time_point when)
+{
+    const std::time_t seconds = std::chrono::system_clock::to_time_t(when);
+    std::tm utc{};
+#ifdef _WIN32
+    gmtime_s(&utc, &seconds);
+#else
+    gmtime_r(&seconds, &utc);
+#endif
+    char text[32];
+    std::strftime(text, sizeof text, "%Y-%m-%dT%H:%M:%SZ", &utc);
+    return text;
+}
+
+void requireConnection(Database& db, const std::string& provider)
+{
+    auto query = db.prepare("SELECT 1 FROM feed_connection WHERE id = ?1");
+    query.bind(1, provider);
+    if (!query.step())
+        throw std::invalid_argument("The ledger has no connection to download through: connect again.");
+}
+} // namespace
+
+std::optional<FeedConnection> latestFeedConnection(Database& db)
+{
+    auto query = db.prepare("SELECT id, kind, credential_name FROM feed_connection ORDER BY created DESC, rowid DESC LIMIT 1");
+    if (!query.step())
+        return std::nullopt;
+    return FeedConnection{query.text(0), query.text(1), query.text(2)};
+}
+
+FeedConnection newFeedConnection(Database& db, const std::string& kind, const std::string& random)
+{
+    if (kind != kSimpleFinProvider)
+        throw std::invalid_argument("Unknown kind of feed connection: " + kind);
+    FeedConnection connection{simpleFinConnectionId(random), kind, kSimpleFinCredential};
+    auto used = db.prepare("SELECT 1 FROM feed_connection WHERE credential_name = ?1");
+    used.bind(1, connection.credentialName);
+    if (used.step())
+        connection.credentialName += "/" + connection.id;
+    return connection;
+}
+
+void addFeedConnection(Ledger& ledger, const FeedConnection& connection, std::chrono::system_clock::time_point when)
+{
+    ledger.write([&](Database& db) {
+        db.prepare("INSERT INTO feed_connection (id, kind, credential_name, created) VALUES (?1, ?2, ?3, ?4)")
+            .bind(1, connection.id).bind(2, connection.kind).bind(3, connection.credentialName).bind(4, isoUtc(when)).run();
+    });
+}
+
 StoreResult storeDownload(Database& db, const FeedBatch& batch, std::chrono::system_clock::time_point when)
 {
     StoreResult result;
     Transaction transaction(db);
+    requireConnection(db, batch.provider);
     result.added = storeItems(db, batch);
     auto balance = db.prepare("INSERT INTO feed_balance(provider, external_account_id, balance_date, balance) VALUES (?1, ?2, ?3, ?4) "
                               "ON CONFLICT(provider, external_account_id, balance_date) DO UPDATE SET balance = excluded.balance");
@@ -126,18 +180,9 @@ StoreResult storeDownload(Database& db, const FeedBatch& batch, std::chrono::sys
         if (account.balance && validIso(account.balanceDate) && linked.count(account.externalId))
             balance.bind(1, batch.provider).bind(2, account.externalId).bind(3, account.balanceDate).bind(4, account.balance->cents()).run();
     }
-    const std::time_t seconds = std::chrono::system_clock::to_time_t(when);
-    std::tm utc{};
-#ifdef _WIN32
-    gmtime_s(&utc, &seconds);
-#else
-    gmtime_r(&seconds, &utc);
-#endif
-    char stamp[24];
-    std::strftime(stamp, sizeof stamp, "%Y-%m-%dT%H:%M:%SZ", &utc);
     db.prepare("INSERT INTO feed_sync(provider, last_download) VALUES (?1, ?2) "
                "ON CONFLICT(provider) DO UPDATE SET last_download = excluded.last_download")
-        .bind(1, batch.provider).bind(2, std::string(stamp)).run();
+        .bind(1, batch.provider).bind(2, isoUtc(when)).run();
     result.newAccounts = newFeedAccounts(db, batch.provider, ids);
     transaction.commit();
     return result;
@@ -205,6 +250,7 @@ std::size_t linkFeedAccounts(Ledger& ledger, const std::string& provider, const 
         return 0;
     ledger.write([&](Database& db) {
         linked = 0; // The write may be retried by no one, but a clean count costs nothing.
+        requireConnection(db, provider);
         const auto taken = linkedAccountIds(db, provider);
         const auto feeds = linkedExternalIds(db, provider);
         std::set<std::string> chosenFeeds;

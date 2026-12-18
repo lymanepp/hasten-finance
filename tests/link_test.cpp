@@ -47,6 +47,17 @@ void entry(core::Database& db, int account, const char* date, int cents)
     db.exec("INSERT INTO txn(account_id,date,payee) VALUES (" + std::to_string(account) + ",'" + date + "','x');"
             "INSERT INTO split(txn_id,seq,amount) VALUES (last_insert_rowid(),0," + std::to_string(cents) + ")");
 }
+
+// The connections the tests download through.
+void connections(core::Database& db)
+{
+    db.exec("INSERT INTO feed_connection (id, kind, credential_name, created) VALUES "
+            "('simplefin','simplefin','Hasten/SimpleFIN','2026-01-01T00:00:00Z'),"
+            "('other','simplefin','Hasten/SimpleFIN/other','2026-01-01T00:00:00Z'),"
+            "('simplefin:test','simplefin','Hasten/SimpleFIN/t','2026-01-01T00:00:00Z'),"
+            "('simplefin:1111-aaaa','simplefin','Hasten/SimpleFIN/1','2026-01-01T00:00:00Z'),"
+            "('simplefin:2222-bbbb','simplefin','Hasten/SimpleFIN/2','2026-01-01T00:00:00Z')");
+}
 } // namespace
 
 int main()
@@ -62,6 +73,7 @@ int main()
     {
         core::Database db(":memory:");
         core::Ledger ledger(db);
+        connections(db);
         db.exec("INSERT INTO account(id,name,kind) VALUES (1,'Checking','bank'),(2,'Savings','bank'),(3,'Brokerage','investment')");
         entry(db, 1, "2026-03-20", -500);
         entry(db, 1, "2026-03-25", -700);
@@ -108,6 +120,7 @@ int main()
     {
         core::Database db(":memory:");
         core::Ledger ledger(db);
+        connections(db);
         db.exec("INSERT INTO account(id,name,kind) VALUES (1,'Checking','bank'),(2,'Savings','bank')");
         core::linkFeedAccounts(ledger, "simplefin", {existing("a", 1)}, today, reach);
         const auto before = db.queryInt("SELECT count(*) FROM change_log");
@@ -136,6 +149,7 @@ int main()
     {
         core::Database db(":memory:");
         core::Ledger ledger(db);
+        connections(db);
         db.exec("INSERT INTO account(id,name,kind) VALUES (1,'A','bank'),(2,'B','bank'),(3,'C','bank')");
         entry(db, 1, "2025-06-01", 1); // Before the reach: the reach wins
         entry(db, 2, "2026-04-15", 1); // After today: today wins
@@ -148,6 +162,7 @@ int main()
     {
         core::Database db(":memory:");
         core::Ledger ledger(db);
+        connections(db);
         db.exec("INSERT INTO account(id,name,kind) VALUES (1,'Checking','bank')");
         const std::vector<std::string> ids{"a", "b", "c", "b", "", "d"};
         CHECK(core::newFeedAccounts(db, "simplefin", ids) == (std::vector<std::string>{"a", "b", "c", "d"}));
@@ -217,6 +232,8 @@ int main()
             CHECK(db.queryInt("PRAGMA user_version") == core::kSchemaVersion && core::kSchemaVersion >= 8);
             CHECK(db.queryInt("SELECT count(*) FROM feed_link") == 1 && db.queryInt("SELECT count(*) FROM feed_account_ignore") == 0);
             CHECK(fs::exists(path + ".before-upgrade-7"));
+            CHECK(db.queryInt("SELECT count(*) FROM pragma_table_info('feed_connection')") == 4 && db.queryInt("SELECT count(*) FROM feed_connection") == 0);
+            connections(db);
             CHECK(core::linkFeedAccounts(ledger, "simplefin", {ignore("z")}, today, reach) == 0);
             CHECK(db.queryInt("SELECT count(*) FROM change_log WHERE table_name='feed_account_ignore'") == 1);
         }
@@ -227,6 +244,7 @@ int main()
     {
         core::Database db(":memory:");
         core::Ledger ledger(db);
+        connections(db);
         db.exec("INSERT INTO account(id,name,kind) VALUES (1,'Everyday','bank'),(2,'Reserve','bank'),(3,'Example Bank Savings 4242','bank'),"
                 "(4,'Old','bank'),(5,'Brokerage','investment')");
         db.exec("UPDATE account SET closed = 1 WHERE id = 4");
@@ -282,6 +300,7 @@ int main()
     {
         core::Database db(":memory:");
         core::Ledger ledger(db);
+        connections(db);
         db.exec("INSERT INTO account(id,name,kind) VALUES (1,'Checking','bank')");
         const std::vector<std::string> saved{
             R"json({"accounts": [{"id": "a", "name": "A", "transactions": [{"id": "1", "posted": 1767225600, "amount": "-1.00", "description": "x"}]},
@@ -339,6 +358,7 @@ int main()
     {
         core::Database db(":memory:");
         core::Ledger ledger(db);
+        connections(db);
         db.exec("INSERT INTO account(id,name,kind) VALUES (1,'Checking','bank'),(2,'Savings','bank')");
         const auto first = core::simpleFinConnectionId("1111-aaaa"), second = core::simpleFinConnectionId("2222-bbbb");
         CHECK(first == "simplefin:1111-aaaa");
@@ -388,6 +408,36 @@ int main()
         }
         CHECK(thrown);
         CHECK(core::fetchWindowed(2026y / March / 31, 2026y / January / 1, good).accounts.empty()); // Reversed: nothing to fetch
+    }
+    // Connections: named, undoable, and the only providers a download or a link may use.
+    {
+        core::Database db(":memory:");
+        core::Ledger ledger(db);
+        db.exec("INSERT INTO account(id,name,kind) VALUES (1,'Checking','bank')");
+        CHECK(!core::latestFeedConnection(db));
+        const auto when = system_clock::time_point{} + hours{24 * 365 * 56}; // Some day in 2026
+        const auto first = core::newFeedConnection(db, "simplefin", "1111-aaaa");
+        CHECK(first.id == "simplefin:1111-aaaa" && first.credentialName == "Hasten/SimpleFIN");
+        core::addFeedConnection(ledger, first, when);
+        const auto second = core::newFeedConnection(db, "simplefin", "2222-bbbb");
+        CHECK(second.credentialName == "Hasten/SimpleFIN/simplefin:2222-bbbb");
+        core::addFeedConnection(ledger, second, when + hours{1});
+        const auto latest = core::latestFeedConnection(db);
+        CHECK(latest && latest->id == second.id && latest->credentialName == second.credentialName);
+        CHECK(db.queryInt("SELECT count(*) FROM change_log WHERE table_name = 'feed_connection'") == 2);
+        core::undo(ledger); // The newest claim
+        CHECK(db.queryInt("SELECT count(*) FROM feed_connection") == 1 && core::latestFeedConnection(db)->id == first.id);
+        core::redo(ledger);
+        CHECK(db.queryInt("SELECT count(*) FROM feed_connection") == 2 && core::latestFeedConnection(db)->id == second.id);
+        CHECK(refusal([&] { core::newFeedConnection(db, "other", "x"); }).size() > 0);
+
+        // An unknown connection is refused, and nothing is stored.
+        const core::FeedBatch stray{"simplefin:unknown", {{"a", "A", {{"1", "2026-03-30", core::Money::fromCents(-1), "d", "r"}}}}, {}};
+        CHECK(!refusal([&] { core::storeDownload(db, stray); }).empty());
+        CHECK(!refusal([&] { core::linkFeedAccounts(ledger, "simplefin:unknown", {existing("a", 1)}, today, reach); }).empty());
+        CHECK(db.queryInt("SELECT count(*) FROM feed_sync") == 0 && db.queryInt("SELECT count(*) FROM feed_link") == 0
+              && db.queryInt("SELECT count(*) FROM feed_account_ignore") == 0);
+        CHECK(core::linkFeedAccounts(ledger, first.id, {existing("a", 1)}, today, reach) == 1);
     }
     if (failures == 0)
         std::cout << "links ok\n";
