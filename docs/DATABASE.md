@@ -154,7 +154,9 @@ An early development build of version 6 kept each row by one key column (`row_id
   - **Last four digits:** SimpleFIN has no account-number field, so they come from the feed account's name, and agree if they appear in the Hasten account's name or number.
   - **Balance:** the Hasten balance on the provider's balance date equals the provider's. Items still in transit can make them differ, so this only supports the others.
   - **Institution:** only accounts that look like they belong to the same institution are suggested.
-- **Unlinked accounts** are not stored. When one is linked, the next download reaches back to its start date, up to the provider's limit (SimpleFIN: 90 days, fetched in requests of at most 45).
+- **New accounts.** After each download, a feed account that is neither linked nor ignored is new. Hasten tells you in the main window, without a modal box, that the provider has new accounts, and Review opens Connect Accounts with only those. Nothing is downloaded for an account until you choose. The same applies to every provider, and to the account in an OFX or QFX file.
+- **Ignoring.** "Don't download" is remembered in `feed_account_ignore` (provider and the provider's account ID; migration 8), so the account isn't offered again. Connect Accounts can show ignored accounts to link them later. Ignoring is undoable, like linking.
+- **Unlinked accounts' items** are not stored. When one is linked, the next download reaches back to its start date, up to the provider's limit (SimpleFIN: 90 days, fetched in requests of at most 45).
 - **Relinking.** A provider can issue new account IDs when an institution is reconnected. When a new feed account's institution, last four digits and balance agree with a linked one that has stopped reporting, the window offers to move the link. Items that come back under new transaction IDs are recognized by the matcher (the plan's phase 4) rather than entered twice.
 - Changes to links are logged and can be undone, like any other change.
 

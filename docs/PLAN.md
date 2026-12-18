@@ -127,7 +127,7 @@ Complete and test each step before the next; independent steps may run in parall
 - [ ] 6. **Transfer detection.**
 - [ ] 7. **OFX, QFX and CSV import.**
 - [ ] 8. **Statement reconciliation.**
-- [ ] 9. **Background sync and disconnect,** then the full statement cycle for every account.
+- [ ] 9. **Background sync and disconnect,** then the full statement cycle for every account. Sync runs on demand in the app and in the background on a schedule (Windows Task Scheduler, a systemd user timer), also while Hasten is closed. A background fetch never writes to the ledger: it saves each response in an inbox folder next to the ledger. At startup Hasten reads the inbox in, then shows one notice, without a modal box, with new downloads for linked accounts and any new accounts to link or ignore. It deletes each inbox file once it has been read. An on-demand sync uses the same fetch code.
 
 From the review of Quicken's preferences, fixed behavior with no setting:
 
