@@ -129,7 +129,7 @@ jobs:
               Format-Table
           }
 
-      - name: Verify Windows network deployment
+      - name: Verify Windows Qt deployment
         shell: pwsh
         run: |
           windeployqt --release --dir build/deploy build/src/app/hasten.exe
