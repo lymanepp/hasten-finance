@@ -14,11 +14,15 @@ class RegisterModel;
 // its eventFilter passes them to categoryKey() first.
 QLineEdit* makeCategoryField(QWidget* parent, const RegisterModel& model, QObject* keys);
 
+// The payee field, in the register: it completes over the payees used in
+// the last 12 months, and opens a short list of what matches as you type.
+QLineEdit* makePayeeField(QWidget* parent, const RegisterModel& model, QObject* keys);
+
 // In a category field, ":" accepts the completed name, as in Quicken:
 // "Char" showing "Charity" becomes "Charity:", so C, h, a, r, :, C, a
 // reaches "Charity:Cash Contrib". True when it took the key.
 bool categoryKey(QObject* object, QEvent* event);
 
-// Whether `object` is a category field's list of matches, which gets only
-// categoryKey(): the rest of its keys are its own.
+// Whether `object` is a category or payee field's list of matches, which
+// gets only categoryKey(): the rest of its keys are its own.
 bool isCategoryList(QObject* object);

@@ -164,13 +164,14 @@ SplitDialog::SplitDialog(const RegisterModel& model, int row, int selected, QWid
     qint64 total = 0;
     for (const auto& line : original_)
         total = (core::Money::fromCents(total) + core::Money::fromCents(line.cents)).cents();
-    // The amount to divide up: the register's, which is the lines' total
-    // unless an amount was typed there for a new transaction.
-    amount_ = total;
-    follows_ = amount_ == 0;
+    // The amount to divide up: the register's. It's the lines' total, unless
+    // a payee filled in lines without amounts and the amount was typed
+    // there. With none yet, it follows the lines.
+    amount_ = model.splitAmount(row);
+    follows_ = amount_ == 0 && total == 0;
     const QString payee = model.index(row, RegisterModel::Payee).data().toString();
     const QString date = model.index(row, RegisterModel::Date).data().toString();
-    build(tr("Split: %1, %2").arg(payee.isEmpty() ? tr("(no payee)") : payee, date), total > 0);
+    build(tr("Split: %1, %2").arg(payee.isEmpty() ? tr("(no payee)") : payee, date), (amount_ ? amount_ : total) > 0);
 
     table_->setItemDelegate(new LineDelegate(model, {[this] { tryAccept(); }, [this] { reject(); },
                                                      [this] { deleteLine(); }, [this] { choose(); }}, table_));

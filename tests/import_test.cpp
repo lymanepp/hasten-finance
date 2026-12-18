@@ -3,6 +3,7 @@
 // has each case found in a real 30-year Quicken export.
 #include "core/balances.h"
 #include "core/database.h"
+#include "core/entry.h"
 #include "core/ledger.h"
 #include "core/qif.h"
 #include "core/qif_import.h"
@@ -193,6 +194,21 @@ void testImport()
                       "WHERE p.payee = 'Paycheck' AND ((l.seq = 1 AND l.memo = 'Gross' AND l.category_id IS NOT NULL) "
                       "OR (l.seq = 2 AND l.transfer_account_id = (SELECT id FROM account WHERE name = '401k')))") == 2,
           "a split memorized payee keeps each line, with transfers linked to the account");
+    // Autofill recalls an imported memorized payee that has no transactions:
+    // its lines without amounts, and nothing for a category deleted from
+    // Quicken. One with transactions recalls the latest of them.
+    const auto checking = db.queryInt("SELECT id FROM account WHERE name = 'Checking'");
+    const auto paycheck = core::recallPayee(db, checking, "paycheck");
+    check(paycheck && paycheck->lines.size() == 2 && paycheck->lines[0].memo == "Gross" && paycheck->lines[0].category
+              && paycheck->lines[1].transfer == db.queryInt("SELECT id FROM account WHERE name = '401k'"),
+          "an imported split memorized payee is recalled, line by line");
+    const auto oldStore = core::recallPayee(db, checking, "Old Store");
+    check(oldStore && oldStore->lines.size() == 1 && !oldStore->lines[0].category && !oldStore->lines[0].transfer,
+          "a memorized payee's deleted category is recalled as none");
+    const auto corner = core::recallPayee(db, checking, "Corner Grocery");
+    check(corner && corner->lines.size() == 1
+              && corner->lines[0].category == db.queryInt("SELECT id FROM category WHERE name = 'Groceries'"),
+          "a payee with transactions recalls the latest");
     check(review("memorized_link_missing") == 2, "a memorized category and tag that no longer exist are listed");
     check(db.queryInt("SELECT count(*) FROM category WHERE name IN ('Retired', 'Gone')")
               + db.queryInt("SELECT count(*) FROM tag WHERE name = 'Gone'") == 0,

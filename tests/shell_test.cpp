@@ -1233,6 +1233,218 @@ private slots:
         QVERIFY(window->openLedger({}));
     }
 
+    // Payee autofill: the payee field completes from payees used in the last
+    // 12 months; leaving it in a new transaction fills the category and memo,
+    // or a split's lines, from the payee's most recent transaction or its
+    // memorized payee. Never the amount. New payees are memorized.
+    void payeeAutofill()
+    {
+        QTemporaryDir settings, dir;
+        QVERIFY(settings.isValid() && dir.isValid());
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+        const auto path = dir.filePath(QStringLiteral("Autofill.hasten"));
+        const auto ago = [](int days) { return QDate::currentDate().addDays(-days).toString(Qt::ISODate); };
+        {
+            core::Database db(path.toStdString());
+            core::Ledger ledger(db);
+            const std::string sql = QStringLiteral(R"(
+                INSERT INTO account(id,name,kind) VALUES (1,'Checking','bank'),(2,'Card','credit_card');
+                INSERT INTO category(id,name,kind) VALUES (1,'Groceries','expense'),(2,'Salary','income'),
+                  (3,'Taxes','expense'),(4,'Health','expense');
+                INSERT INTO txn(id,account_id,date,payee,memo) VALUES (1,1,'%1','Grocery Mart',''),(2,1,'%2','Grocery Mart',''),
+                  (3,1,'%3','Employer','june'),(4,2,'%3','Employer',''),(5,1,'%4','Old Diner','');
+                INSERT INTO split(id,txn_id,seq,category_id,transfer_account_id,partner_id,amount,memo) VALUES
+                  (1,1,0,1,NULL,NULL,-4000,'weekly'),(2,2,0,1,NULL,NULL,-2500,'produce'),
+                  (3,3,0,2,NULL,NULL,500000,'gross'),(4,3,1,3,NULL,NULL,-80000,'fed'),(5,3,2,NULL,2,6,-10000,'pay card'),
+                  (6,4,0,NULL,1,5,10000,''),(7,5,0,1,NULL,NULL,-900,'');
+                INSERT INTO memorized_payee(id,payee,memo) VALUES (1,'Dentist','checkup');
+                INSERT INTO memorized_line(memorized_id,seq,category_id,memo) VALUES (1,0,4,'cleaning');
+            )").arg(ago(60), ago(30), ago(20), ago(500)).toStdString();
+            ledger.write([&sql](core::Database& file) { file.exec(sql); });
+        }
+        const auto value = [&path](const std::string& sql) {
+            core::Database db(path.toStdString(), core::Database::Mode::Inspect);
+            auto query = db.prepare(sql);
+            return query.step() ? QString::fromStdString(query.text(0)) : QString{};
+        };
+        MainWindow window;
+        window.show();
+        QVERIFY(QTest::qWaitForWindowActive(&window));
+        QVERIFY(window.openLedger(path));
+        auto* table = window.findChild<QTableView*>();
+        auto* model = static_cast<RegisterModel*>(table->model());
+        const auto field = [] { return qobject_cast<QLineEdit*>(QApplication::focusWidget()); };
+        const auto keys = [&field]() -> QWidget* {
+            if (auto* popup = QApplication::activePopupWidget())
+                return popup;
+            return field();
+        };
+        const auto activate = [&window] {
+            if (!QApplication::activeWindow()) {
+                window.activateWindow();
+                QVERIFY(QTest::qWaitForWindowActive(&window));
+            }
+        };
+        // Typed one key at a time, each where a keyboard would send it.
+        const auto type = [&](const QString& text) {
+            activate();
+            QVERIFY(field());
+            field()->selectAll();
+            for (const QChar c : text)
+                QTest::keyClick(keys(), c.toLatin1());
+        };
+        const auto tab = [&] { QTest::keyClick(keys(), Qt::Key_Tab); };
+        const auto blank = [&](int column) { return model->index(model->transactions(), column).data().toString(); };
+        const auto toColumn = [&](int column) {
+            activate();
+            table->setCurrentIndex(model->index(model->draftRow() >= 0 ? model->draftRow() : model->transactions(), column));
+            if (!field())
+                QTest::keyClick(table, Qt::Key_F2);
+            QVERIFY(field());
+        };
+        const auto newTransaction = [&] {
+            activate();
+            QTest::keyClick(focused(table), Qt::Key_N, Qt::ControlModifier);
+            toColumn(RegisterModel::Payee);
+        };
+        const auto lines = [&](const char* payee) {
+            return value("SELECT t.memo || ': ' || group_concat(ifnull(c.name, ifnull('[' || a.name || ']', '-')) || ' ' "
+                         "|| s.amount || ' ' || s.memo, ', ') FROM txn t JOIN (SELECT * FROM split ORDER BY seq) s "
+                         "ON s.txn_id = t.id LEFT JOIN category c ON c.id = s.category_id LEFT JOIN account a ON "
+                         "a.id = s.transfer_account_id WHERE t.account_id = 1 AND t.payee = '" + std::string(payee)
+                         + "' GROUP BY t.id ORDER BY t.id DESC LIMIT 1");
+        };
+
+        // 1. Payees from the last 12 months are offered, in any account;
+        //    older ones, and memorized payees never used, aren't.
+        QCOMPARE(model->payees(), QStringList({QStringLiteral("Employer"), QStringLiteral("Grocery Mart")}));
+
+        // 2. "groc" completes to Grocery Mart; leaving it fills the most
+        //    recent transaction's category and memo, but no amount.
+        newTransaction();
+        type(QStringLiteral("groc"));
+        QCOMPARE(field()->text().toLower(), QStringLiteral("grocery mart")); // As typed, then spelled as listed.
+        tab();
+        QCOMPARE(blank(RegisterModel::Payee), QStringLiteral("Grocery Mart"));
+        QCOMPARE(blank(RegisterModel::Category), QStringLiteral("Groceries"));
+        QCOMPARE(blank(RegisterModel::Memo), QStringLiteral("produce"));
+        QCOMPARE(blank(RegisterModel::Payment), QString());
+        QCOMPARE(blank(RegisterModel::Deposit), QString());
+        toColumn(RegisterModel::Payment);
+        type(QStringLiteral("31"));
+        QTest::keyClick(keys(), Qt::Key_Return);
+        QTRY_COMPARE(lines("Grocery Mart"), QStringLiteral("produce: Groceries -3100 "));
+
+        // 3. A split payee fills its lines, without amounts. The amount is
+        //    typed in the register; Enter opens the Split window to divide
+        //    it, and Enter again records.
+        newTransaction();
+        type(QStringLiteral("Employer"));
+        tab();
+        QCOMPARE(blank(RegisterModel::Category), QStringLiteral("--Split--"));
+        QCOMPARE(blank(RegisterModel::Memo), QStringLiteral("june"));
+        // Tab, with the list of matches open, skips the category, which is
+        // locked: its lines change in the Split window.
+        QCOMPARE(table->currentIndex().column(), int(RegisterModel::Memo));
+        QVERIFY(field());
+        QCOMPARE(blank(RegisterModel::Deposit), QString());
+        QVERIFY(!(model->flags(model->index(model->draftRow(), RegisterModel::Category)) & Qt::ItemIsEditable));
+        toColumn(RegisterModel::Deposit);
+        type(QStringLiteral("410"));
+        bool divided = false;
+        QTimer poll;
+        poll.setInterval(10);
+        QObject::connect(&poll, &QTimer::timeout, [&] {
+            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!dialog)
+                return;
+            poll.stop();
+            auto* split = dialog->findChild<QTableWidget*>();
+            QCOMPARE(split->rowCount(), 4);
+            QStringList shown;
+            for (int row = 0; row < 3; ++row)
+                shown << split->item(row, 0)->text() + u' ' + split->item(row, 1)->text() + u' ' + split->item(row, 2)->text();
+            QCOMPARE(shown.join(u'|'), QStringLiteral("Salary gross 0.00|Taxes fed 0.00|[Card] pay card 0.00"));
+            QCOMPARE(dialog->findChild<QLabel*>(QStringLiteral("remainder"))->text(), QStringLiteral("Remainder: 410.00"));
+            for (const auto& [row, amount] : {std::pair{0, "500"}, std::pair{1, "-80"}, std::pair{2, "-10"}}) {
+                split->setCurrentCell(row, 2);
+                split->editItem(split->item(row, 2));
+                auto* edit = qobject_cast<QLineEdit*>(split->indexWidget(split->model()->index(row, 2)));
+                QVERIFY(edit);
+                edit->selectAll();
+                QTest::keyClicks(edit, QString::fromLatin1(amount));
+                QTest::keyClick(edit, Qt::Key_Tab);
+            }
+            QCOMPARE(dialog->findChild<QLabel*>(QStringLiteral("remainder"))->text(), QStringLiteral("Remainder: 0.00"));
+            QTest::keyClick(qobject_cast<QWidget*>(split->indexWidget(split->currentIndex())) ? split->indexWidget(split->currentIndex()) : split,
+                            Qt::Key_Return);
+            divided = dialog->result() == QDialog::Accepted;
+        });
+        poll.start();
+        QTest::keyClick(keys(), Qt::Key_Return);
+        QTRY_VERIFY(divided); // The field's Enter is handled on the next turn of the event loop.
+        QCOMPARE(value("SELECT count(*) FROM txn WHERE payee = 'Employer'"), QStringLiteral("2"));
+        activate();
+        QTest::keyClick(focused(table), Qt::Key_Return);
+        QTRY_COMPARE(lines("Employer"), QStringLiteral("june: Salary 50000 gross, Taxes -8000 fed, [Card] -1000 pay card"));
+        QCOMPARE(value("SELECT count(*) FROM txn WHERE payee = 'Employer' AND account_id = 2"), QStringLiteral("2"));
+
+        // 4. A memorized payee never used, as imported from Quicken, fills
+        //    from its memorized lines; one older than a year isn't offered
+        //    but still fills when typed in full.
+        newTransaction();
+        type(QStringLiteral("Dentist"));
+        tab();
+        QCOMPARE(blank(RegisterModel::Category), QStringLiteral("Health"));
+        QCOMPARE(blank(RegisterModel::Memo), QStringLiteral("cleaning"));
+        QCOMPARE(blank(RegisterModel::Payment), QString());
+        QTest::keyClick(keys(), Qt::Key_Escape);
+        QCOMPARE(model->draftRow(), -1);
+        newTransaction();
+        type(QStringLiteral("Old"));
+        QCOMPARE(field()->text(), QStringLiteral("Old"));
+        type(QStringLiteral("Old Diner"));
+        tab();
+        QCOMPARE(blank(RegisterModel::Category), QStringLiteral("Groceries"));
+        QTest::keyClick(keys(), Qt::Key_Escape);
+
+        // 5. A new payee is memorized when recorded, then offered and filled.
+        newTransaction();
+        type(QStringLiteral("Bike Shop"));
+        tab();
+        QCOMPARE(blank(RegisterModel::Category), QString());
+        type(QStringLiteral("health"));
+        tab();
+        type(QStringLiteral("tube"));
+        toColumn(RegisterModel::Payment);
+        type(QStringLiteral("12"));
+        QTest::keyClick(keys(), Qt::Key_Return);
+        QTRY_COMPARE(value("SELECT p.memo || ' ' || c.name FROM memorized_payee p JOIN memorized_line l ON "
+                           "l.memorized_id = p.id JOIN category c ON c.id = l.category_id WHERE p.payee = 'Bike Shop'"),
+                     QStringLiteral("tube Health"));
+        QVERIFY(model->payees().contains(QStringLiteral("Bike Shop")));
+        newTransaction();
+        type(QStringLiteral("bik"));
+        QCOMPARE(field()->text().toLower(), QStringLiteral("bike shop"));
+        tab();
+        QCOMPARE(blank(RegisterModel::Category), QStringLiteral("Health"));
+        QCOMPARE(blank(RegisterModel::Memo), QStringLiteral("tube"));
+        QTest::keyClick(keys(), Qt::Key_Escape);
+
+        // 6. Only a new transaction is filled: changing an existing one's
+        //    payee leaves its category and memo alone.
+        activate();
+        table->setCurrentIndex(model->index(model->findTransaction(1), RegisterModel::Payee));
+        if (!field())
+            QTest::keyClick(table, Qt::Key_F2);
+        type(QStringLiteral("Dentist"));
+        tab();
+        QCOMPARE(model->index(model->draftRow(), RegisterModel::Category).data().toString(), QStringLiteral("Groceries"));
+        QCOMPARE(model->index(model->draftRow(), RegisterModel::Memo).data().toString(), QStringLiteral("weekly"));
+        QTest::keyClick(keys(), Qt::Key_Escape);
+        QVERIFY(window.openLedger({}));
+    }
+
     // The step 4 review: Go to Transfer after deleting a line, a new
     // category's type in a mixed split, and a remainder too large to keep.
     void splitReviewFindings()

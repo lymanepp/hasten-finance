@@ -45,7 +45,29 @@ struct Entry {
 // line of a split is its own transfer, with its own other side. When the other side is
 // a line of a split, or an investment action, it isn't changed from here:
 // only this side's number and memo, and the payee, can change.
+//
+// A payee not memorized yet is memorized, in the same change, with the
+// transaction's memo and lines and their tags, without amounts. One already
+// memorized is left as it is.
 std::int64_t saveEntry(Ledger& ledger, const Entry& entry);
+
+// What a payee fills in, for autofill: the memo and each line's category
+// or transfer and memo. Never amounts: a payee's amount differs each time.
+struct RecalledLine {
+    std::optional<std::int64_t> category;
+    std::optional<std::int64_t> transfer; // The other account.
+    std::string memo;
+};
+struct Recall {
+    std::string memo;
+    std::vector<RecalledLine> lines;
+};
+
+// What `payee` (any case) filled in last: its most recent transaction,
+// preferring one in `account`, or if it has none, its memorized payee, as
+// imported from Quicken or memorized by saveEntry. A transfer to `account`
+// itself is left without a category. Investment actions aren't recalled.
+std::optional<Recall> recallPayee(Database& db, std::int64_t account, const std::string& payee);
 
 // Deletes a transaction, and the other side of each of its transfers.
 void deleteEntry(Ledger& ledger, std::int64_t id);

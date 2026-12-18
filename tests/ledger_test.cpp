@@ -480,6 +480,94 @@ void seedTransfer(Ledger& ledger)
 // Phase 3b step 4: a split saved from its Split window. Each line keeps
 // its own transfer in step; lines left out go with their other sides; the
 // order is the window's. Checked after reopening.
+// Payee autofill: what a payee recalls, and memorizing new ones.
+void testPayeeAutofill()
+{
+    Database db(":memory:");
+    Ledger ledger(db);
+    setUp(ledger);
+    ledger.write([](Database& d) { d.exec("INSERT INTO tag (id, name) VALUES (1, 'Vacation');"); });
+    // Lines recalled as "category/[transfer]/memo", the memo first.
+    const auto recalled = [&](std::int64_t account, const std::string& payee) {
+        const auto recall = core::recallPayee(db, account, payee);
+        if (!recall)
+            return std::string("none");
+        std::string shown = recall->memo;
+        for (const auto& line : recall->lines)
+            shown += " | " + (line.category ? std::to_string(*line.category) : "-") + "/"
+                     + (line.transfer ? "[" + std::to_string(*line.transfer) + "]" : "-") + "/" + line.memo;
+        return shown;
+    };
+    const auto memorized = [&](const std::string& payee) {
+        auto query = db.prepare(
+            "SELECT p.memo || ifnull(' | ' || group_concat(ifnull(l.category_id, '-') || '/' || ifnull('[' || "
+            "l.transfer_account_id || ']', '-') || '/' || l.memo, ' | '), '') FROM memorized_payee p "
+            "LEFT JOIN (SELECT * FROM memorized_line ORDER BY seq) l ON l.memorized_id = p.id WHERE p.payee = ?1 "
+            "GROUP BY p.id");
+        query.bind(1, payee);
+        return query.step() ? query.text(0) : std::string("none");
+    };
+
+    // A new payee is memorized with its transaction: memo and lines, no
+    // amounts (the table has none).
+    core::Entry market{0, 1, "2024-05-01", "", "Market", "weekly", core::EntryLine{1, std::nullopt, "food", -3000}};
+    core::saveEntry(ledger, market);
+    check(memorized("Market") == "weekly | 1/-/food", "a new payee is memorized with its memo and line");
+    check(recalled(1, "market") == "weekly | 1/-/food", "a payee recalls its transaction, in any case");
+    // Later ones recall the most recent transaction; the memorized payee
+    // stays as it was first memorized.
+    core::Entry again{0, 1, "2024-06-01", "", "Market", "", std::nullopt};
+    again.lines = std::vector<core::EntryLine>{{2, std::nullopt, "", 5000}, {std::nullopt, 2, "card", -100}};
+    core::saveEntry(ledger, again);
+    check(recalled(1, "Market") == " | 2/-/ | -/[2]/card", "the most recent transaction is recalled, a split's every line");
+    check(memorized("Market") == "weekly | 1/-/food", "a payee already memorized isn't changed");
+    core::Entry older{0, 1, "2023-01-01", "", "Market", "old", core::EntryLine{1, std::nullopt, "", -1}};
+    core::saveEntry(ledger, older);
+    check(recalled(1, "Market") == " | 2/-/ | -/[2]/card", "by date, not by when it was entered");
+
+    // In another account, its own transactions come first: the card side
+    // of the transfer, going to checking, however old.
+    check(recalled(2, "Market") == " | -/[1]/card", "the account's own side of a transfer is recalled: " + recalled(2, "Market"));
+    core::saveEntry(ledger, core::Entry{0, 1, "2024-06-01", "", "Bakery", "new", core::EntryLine{1, std::nullopt, "", -5}});
+    core::saveEntry(ledger, core::Entry{0, 2, "2020-01-01", "", "Bakery", "old", core::EntryLine{2, std::nullopt, "", -5}});
+    check(recalled(2, "Bakery") == "old | 2/-/" && recalled(1, "Bakery") == "new | 1/-/",
+          "the account's own transaction comes first, however old");
+
+    // A payee only memorized, as imported from Quicken, recalls that; one
+    // never seen recalls nothing.
+    ledger.write([](Database& d) {
+        d.exec("INSERT INTO memorized_payee (id, payee, memo) VALUES (50, 'Dentist', 'checkup');"
+               "INSERT INTO memorized_line (memorized_id, seq, category_id, transfer_account_id, memo) VALUES "
+               "(50, 0, 1, NULL, 'a'), (50, 1, NULL, 1, 'b');");
+    });
+    check(recalled(1, "dentist") == "checkup | 1/-/a | -/-/b", "a memorized payee with no transactions is recalled");
+    check(recalled(2, "Dentist") == "checkup | 1/-/a | -/[1]/b", "its transfer, from another account");
+    check(recalled(1, "Nobody") == "none" && recalled(1, "") == "none", "an unknown or empty payee recalls nothing");
+
+    // Changing an existing transaction's payee to a new one memorizes it,
+    // tags included.
+    ledger.write([](Database& d) {
+        d.exec("INSERT INTO txn (id, account_id, date, payee) VALUES (90, 1, '2024-07-01', 'Hotel');"
+               "INSERT INTO split (id, txn_id, seq, category_id, amount) VALUES (90, 90, 0, 1, -20000);"
+               "INSERT INTO split_tag (split_id, tag_id) VALUES (90, 1);");
+    });
+    core::Entry renamed{90, 1, "2024-07-01", "", "Inn", "", std::nullopt};
+    core::saveEntry(ledger, renamed);
+    check(memorized("Inn") == " | 1/-/" && db.queryInt("SELECT count(*) FROM memorized_line_tag t JOIN memorized_line l "
+                                                        "ON l.id = t.line_id JOIN memorized_payee p ON p.id = l.memorized_id "
+                                                        "WHERE p.payee = 'Inn' AND t.tag_id = 1") == 1,
+          "a payee given to an existing transaction is memorized, with its lines' tags");
+    // No payee, nothing memorized.
+    const auto before = db.queryInt("SELECT count(*) FROM memorized_payee");
+    core::saveEntry(ledger, core::Entry{0, 1, "2024-08-01", "", "", "", core::EntryLine{1, std::nullopt, "", -1}});
+    check(db.queryInt("SELECT count(*) FROM memorized_payee") == before, "a transaction with no payee memorizes nothing");
+    // Memorizing is part of the same change, so undo takes both back.
+    check(db.queryInt("SELECT count(DISTINCT group_id) FROM change_log WHERE group_id = (SELECT group_id FROM change_log "
+                      "WHERE table_name = 'memorized_payee' AND row_id = (SELECT id FROM memorized_payee WHERE payee = 'Inn'))"
+                      " AND table_name = 'txn'") == 1,
+          "a payee is memorized in the same change as its transaction");
+}
+
 void testSplitEntries()
 {
     namespace fs = std::filesystem;
@@ -762,7 +850,8 @@ int main()
                                      Test{"propagation", testTransferPropagation},
                                      Test{"opening balance memo", testOpeningBalanceMemo},
                                      Test{"amount limits", testTransferAmountLimits},
-                                     Test{"split entries", testSplitEntries}}) {
+                                     Test{"split entries", testSplitEntries},
+                                     Test{"payee autofill", testPayeeAutofill}}) {
         try {
             test();
         } catch (const std::exception& error) {

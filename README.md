@@ -4,7 +4,7 @@
 
 Hasten is a fast, private, open-source alternative to Quicken for Linux and Windows. It is being built to hold decades of history, work offline, and never make you wait.
 
-> **Development preview.** Ctrl+N starts a transaction, Enter records it and Escape discards the draft. Ctrl+S opens the Split window to add, change or delete a transaction's lines. The app reopens the ledger you used last, or shows sample accounts the first time. Use File → New to start a ledger, File → Open to open one, or pick a recent ledger from the File menu. Drag Accounts to either side or choose a docking position under View. Select a transfer and press Ctrl+Shift+X to follow it (also Ctrl+X with View → Keyboard shortcuts → Quicken Standard), then Alt+Left to return.
+> **Development preview.** Ctrl+N starts a transaction, Enter records it and Escape discards the draft. Ctrl+S opens the Split window to add, change or delete a transaction's lines. A payee used before fills in its category and memo, never the amount. The app reopens the ledger you used last, or shows sample accounts the first time. Use File → New to start a ledger, File → Open to open one, or pick a recent ledger from the File menu. Drag Accounts to either side or choose a docking position under View. Select a transfer and press Ctrl+Shift+X to follow it (also Ctrl+X with View → Keyboard shortcuts → Quicken Standard), then Alt+Left to return.
 
 ## Import from Quicken
 
