@@ -24,6 +24,7 @@
 #include "core/rename.h"
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -51,8 +52,14 @@ constexpr std::size_t kMaxComponentItems = 150; // Bigger groups are never auto-
 
 int dayNumber(const std::string& date)
 {
+    // The ledger stores dates as YYYY-MM-DD (checked by the schema).
     int y = 0, m = 0, d = 0;
-    if (std::sscanf(date.c_str(), "%d-%d-%d", &y, &m, &d) != 3)
+    const auto part = [&](std::size_t at, std::size_t size, int& value) {
+        const auto* first = date.data() + at;
+        const auto result = std::from_chars(first, first + size, value);
+        return result.ec == std::errc{} && result.ptr == first + size;
+    };
+    if (date.size() != 10 || date[4] != '-' || date[7] != '-' || !part(0, 4, y) || !part(5, 2, m) || !part(8, 2, d))
         return 0;
     const std::chrono::year_month_day ymd{std::chrono::year{y}, std::chrono::month{static_cast<unsigned>(m)},
                                           std::chrono::day{static_cast<unsigned>(d)}};
