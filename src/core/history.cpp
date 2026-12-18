@@ -9,7 +9,7 @@ namespace core {
 namespace {
 
 // The tables the edit history logs, the only ones a replay may change.
-const char* const kLogged[] = {"account", "category", "feed_ignore", "feed_link", "feed_match",
+const char* const kLogged[] = {"account", "category", "feed_account_ignore", "feed_ignore", "feed_link", "feed_match",
                                "invest", "memorized_line", "memorized_line_tag",
                                "memorized_payee", "price", "reconciliation", "rename_rule", "review", "security",
                                "split", "split_tag", "tag", "txn"};
@@ -246,6 +246,8 @@ std::string described(const std::string& table)
         return "a bank match";
     if (table == "invest")
         return "an investment action";
+    if (table == "feed_account_ignore")
+        return "an ignored feed account";
     if (table == "feed_link")
         return "a feed account link";
     if (table == "feed_ignore")
@@ -367,6 +369,12 @@ std::optional<HistoryStep> step(Database& db, std::optional<std::int64_t> group)
         result.description = query.step()
             ? "change to " + (query.text(0).empty() ? std::string("(no payee)") : query.text(0)) + ", " + query.text(1)
             : "change";
+    } else if (std::any_of(changes.begin(), changes.end(), [](const Change& c) { return c.table == "feed_link" && c.action == "insert"; })) {
+        const auto count = std::count_if(changes.begin(), changes.end(), [](const Change& c) { return c.table == "feed_link" && c.action == "insert"; });
+        result.description = count == 1 ? "linked feed account" : "linked " + std::to_string(count) + " feed accounts";
+    } else if (std::any_of(changes.begin(), changes.end(), [](const Change& c) { return c.table == "feed_account_ignore"; })) {
+        const auto count = std::count_if(changes.begin(), changes.end(), [](const Change& c) { return c.table == "feed_account_ignore" && c.action == "insert"; });
+        result.description = count == 1 ? "ignored feed account" : "ignored " + std::to_string(count) + " feed accounts";
     } else if (!changes.empty() && (changes.front().table == "category" || changes.front().table == "account"
                                     || changes.front().table == "tag" || changes.front().table == "memorized_payee")) {
         const Change& c = changes.front();

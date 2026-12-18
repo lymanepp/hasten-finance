@@ -1,0 +1,395 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Linking feed accounts: choices, refusals, undo, new and ignored accounts,
+// and suggestions, on made-up data.
+#include "core/balances.h"
+#include "core/database.h"
+#include "core/feed.h"
+#include "core/history.h"
+#include "core/ledger.h"
+#include "core/schema.h"
+#include "core/simplefin.h"
+#include "core/sql_files.h"
+
+#include <chrono>
+#include <filesystem>
+#include <iostream>
+#include <string>
+
+using namespace std::chrono;
+using core::LinkChoice;
+
+namespace {
+int failures = 0;
+#define CHECK(condition) \
+    do { if (!(condition)) { std::cerr << __FILE__ << ':' << __LINE__ << ": " #condition "\n"; ++failures; } } while (false)
+
+const core::Date today = 2026y / March / 31;
+const core::Date reach = 2026y / January / 2; // Today's 90-day reach
+
+template <typename F>
+std::string refusal(F&& action)
+{
+    try {
+        action();
+    } catch (const std::invalid_argument& error) {
+        return error.what();
+    }
+    return {};
+}
+
+LinkChoice existing(const char* id, std::int64_t account) { return {id, id, LinkChoice::Kind::Existing, account, {}}; }
+LinkChoice fresh(const char* id, const char* name = "") { return {id, id, LinkChoice::Kind::New, 0, name}; }
+LinkChoice ignore(const char* id) { return {id, id, LinkChoice::Kind::Ignore, 0, {}}; }
+LinkChoice skip(const char* id) { return {id, id, LinkChoice::Kind::Skip, 0, {}}; }
+
+void entry(core::Database& db, int account, const char* date, int cents)
+{
+    db.exec("INSERT INTO txn(account_id,date,payee) VALUES (" + std::to_string(account) + ",'" + date + "','x');"
+            "INSERT INTO split(txn_id,seq,amount) VALUES (last_insert_rowid(),0," + std::to_string(cents) + ")");
+}
+} // namespace
+
+int main()
+{
+    CHECK(core::lastFourDigits("Checking x1234") == "1234");
+    CHECK(core::lastFourDigits("Visa 4111 1111 1111 5678") == "5678");
+    CHECK(core::lastFourDigits("Savings (...0042)") == "0042");
+    CHECK(core::lastFourDigits("Account 123") == "");
+    CHECK(core::lastFourDigits("12345 Plan") == "2345");
+    CHECK(core::lastFourDigits("") == "");
+
+    // Linking.
+    {
+        core::Database db(":memory:");
+        core::Ledger ledger(db);
+        db.exec("INSERT INTO account(id,name,kind) VALUES (1,'Checking','bank'),(2,'Savings','bank'),(3,'Brokerage','investment')");
+        entry(db, 1, "2026-03-20", -500);
+        entry(db, 1, "2026-03-25", -700);
+
+        const auto logged = db.queryInt("SELECT count(*) FROM change_log");
+        CHECK(core::linkFeedAccounts(ledger, "simplefin", {skip("a"), skip("b")}, today, reach) == 0);
+        CHECK(db.queryInt("SELECT count(*) FROM change_log") == logged && db.queryInt("SELECT count(*) FROM feed_link") == 0);
+
+        const auto groups = db.queryInt("SELECT group_id FROM session_state");
+        CHECK(core::linkFeedAccounts(ledger, "simplefin",
+                                     {existing("a", 1), existing("b", 2), fresh("c", "Rewards Credit Card"), fresh("d"), skip("e")}, today, reach) == 4);
+        CHECK(db.queryInt("SELECT count(*) FROM feed_link") == 4);
+        CHECK(db.queryInt("SELECT group_id FROM session_state") == groups + 1); // One write
+        auto start = [&](const char* id) {
+            auto q = db.prepare("SELECT start_date FROM feed_link WHERE external_account_id = ?1");
+            q.bind(1, id);
+            return q.step() ? q.text(0) : std::string("?");
+        };
+        CHECK(start("a") == "2026-03-26"); // The day after the newest transaction
+        CHECK(start("b") == "2026-01-02" && start("c") == "2026-01-02"); // None: as far back as the reach
+        CHECK(db.queryInt("SELECT count(*) FROM account WHERE name='Rewards Credit Card' AND kind='credit_card'") == 1);
+        CHECK(db.queryInt("SELECT count(*) FROM account WHERE name='d' AND kind='bank'") == 1);
+        CHECK(db.queryInt("SELECT count(*) FROM feed_link WHERE external_account_id='e'") == 0);
+        CHECK(core::linkedExternalIds(db, "simplefin").size() == 4 && core::linkedAccountIds(db, "simplefin").count(1) == 1);
+        CHECK(core::linkedAccountIds(db, "other").empty());
+
+        // The same account can be fed by another provider.
+        CHECK(core::linkFeedAccounts(ledger, "other", {existing("z", 1)}, today, reach) == 1);
+
+        // Undo takes back the links and the new accounts together; redo puts them back.
+        auto next = core::nextUndo(db);
+        CHECK(next && next->description.find("linked") == 0);
+        core::undo(ledger); // The other provider's link
+        next = core::nextUndo(db);
+        CHECK(next && next->description == "linked 4 feed accounts");
+        core::undo(ledger);
+        CHECK(db.queryInt("SELECT count(*) FROM feed_link") == 0 && db.queryInt("SELECT count(*) FROM account") == 3);
+        core::redo(ledger);
+        CHECK(db.queryInt("SELECT count(*) FROM feed_link") == 4 && db.queryInt("SELECT count(*) FROM account") == 5);
+        CHECK(ledger.violations().empty());
+    }
+
+    // Refusals say why and leave nothing behind, new accounts included.
+    {
+        core::Database db(":memory:");
+        core::Ledger ledger(db);
+        db.exec("INSERT INTO account(id,name,kind) VALUES (1,'Checking','bank'),(2,'Savings','bank')");
+        core::linkFeedAccounts(ledger, "simplefin", {existing("a", 1)}, today, reach);
+        const auto before = db.queryInt("SELECT count(*) FROM change_log");
+        const auto refused = [&](std::vector<LinkChoice> choices) {
+            const auto message = refusal([&] { core::linkFeedAccounts(ledger, "simplefin", choices, today, reach); });
+            CHECK(!message.empty());
+            CHECK(db.queryInt("SELECT count(*) FROM feed_link") == 1 && db.queryInt("SELECT count(*) FROM account") == 2);
+            CHECK(db.queryInt("SELECT count(*) FROM change_log") == before);
+            return message;
+        };
+        // Linking the same Hasten account twice, in one go or after the fact.
+        auto message = refused({existing("b", 2), existing("c", 2)});
+        CHECK(message.find("Savings") != std::string::npos && message.find("only one") != std::string::npos);
+        message = refused({fresh("n", "New one"), existing("b", 1)});
+        CHECK(message.find("Checking") != std::string::npos && message.find("already takes a feed account") != std::string::npos);
+        CHECK(refused({fresh("n", "New one"), existing("a", 2)}).find("already linked") != std::string::npos);
+        CHECK(refused({existing("b", 2), existing("b", 1)}).find("twice") != std::string::npos);
+        CHECK(refused({existing("b", 99)}).find("no longer exists") != std::string::npos);
+        CHECK(refused({fresh("n", "savings")}).find("already exists") != std::string::npos); // Ignoring case
+        CHECK(refused({fresh("n", "Same"), fresh("m", "SAME")}).find("already exists") != std::string::npos);
+        CHECK(!refused({{"", "x", LinkChoice::Kind::New, 0, "X"}}).empty());
+        CHECK(!refused({{"n", "", LinkChoice::Kind::New, 0, ""}}).empty());
+    }
+
+    // Defaults for the start date.
+    {
+        core::Database db(":memory:");
+        core::Ledger ledger(db);
+        db.exec("INSERT INTO account(id,name,kind) VALUES (1,'A','bank'),(2,'B','bank'),(3,'C','bank')");
+        entry(db, 1, "2025-06-01", 1); // Before the reach: the reach wins
+        entry(db, 2, "2026-04-15", 1); // After today: today wins
+        CHECK(core::defaultStartDate(db, 1, today, reach) == "2026-01-02");
+        CHECK(core::defaultStartDate(db, 2, today, reach) == "2026-03-31");
+        CHECK(core::defaultStartDate(db, 3, today, reach) == "2026-01-02");
+    }
+
+    // New accounts: neither linked nor ignored, whatever the provider.
+    {
+        core::Database db(":memory:");
+        core::Ledger ledger(db);
+        db.exec("INSERT INTO account(id,name,kind) VALUES (1,'Checking','bank')");
+        const std::vector<std::string> ids{"a", "b", "c", "b", "", "d"};
+        CHECK(core::newFeedAccounts(db, "simplefin", ids) == (std::vector<std::string>{"a", "b", "c", "d"}));
+        CHECK(core::newFeedAccounts(db, "simplefin", {}).empty());
+        const auto groups = db.queryInt("SELECT group_id FROM session_state");
+        CHECK(core::linkFeedAccounts(ledger, "simplefin", {existing("a", 1), ignore("b"), skip("c")}, today, reach) == 1);
+        CHECK(db.queryInt("SELECT group_id FROM session_state") == groups + 1);
+        CHECK(core::newFeedAccounts(db, "simplefin", ids) == (std::vector<std::string>{"c", "d"})); // Skip leaves it new
+        CHECK(core::newFeedAccounts(db, "other", ids).size() == 4); // Other providers have their own
+        CHECK(core::ignoredExternalIds(db, "simplefin") == std::set<std::string>{"b"});
+        auto step = core::nextUndo(db);
+        CHECK(step && step->description == "linked feed account");
+        core::undo(ledger);
+        CHECK(core::newFeedAccounts(db, "simplefin", ids).size() == 4 && core::ignoredExternalIds(db, "simplefin").empty());
+        core::redo(ledger);
+        CHECK(core::ignoredExternalIds(db, "simplefin").size() == 1);
+
+        // Only ignoring: one undoable step of its own.
+        CHECK(core::linkFeedAccounts(ledger, "simplefin", {ignore("c"), ignore("d")}, today, reach) == 0);
+        step = core::nextUndo(db);
+        CHECK(step && step->description == "ignored 2 feed accounts");
+        CHECK(core::newFeedAccounts(db, "simplefin", ids).empty());
+        core::undo(ledger);
+        CHECK(core::newFeedAccounts(db, "simplefin", ids) == (std::vector<std::string>{"c", "d"}));
+        core::redo(ledger);
+        CHECK(core::newFeedAccounts(db, "simplefin", ids).empty());
+        // Ignoring one already ignored changes nothing.
+        CHECK(core::linkFeedAccounts(ledger, "simplefin", {ignore("c")}, today, reach) == 0);
+
+        // Linking an ignored account removes its ignore in the same step; undo restores both.
+        db.exec("INSERT INTO account(id,name,kind) VALUES (2,'Savings','bank')");
+        CHECK(core::linkFeedAccounts(ledger, "simplefin", {existing("c", 2)}, today, reach) == 1);
+        CHECK(core::ignoredExternalIds(db, "simplefin") == (std::set<std::string>{"b", "d"}));
+        CHECK(core::linkedExternalIds(db, "simplefin").count("c") == 1);
+        core::undo(ledger);
+        CHECK(core::ignoredExternalIds(db, "simplefin").count("c") == 1 && core::linkedExternalIds(db, "simplefin").count("c") == 0);
+        core::redo(ledger);
+        CHECK(core::ignoredExternalIds(db, "simplefin").count("c") == 0 && core::linkedExternalIds(db, "simplefin").count("c") == 1);
+        // A refused change leaves ignores as they were, too.
+        CHECK(!refusal([&] { core::linkFeedAccounts(ledger, "simplefin", {existing("d", 2)}, today, reach); }).empty());
+        CHECK(core::ignoredExternalIds(db, "simplefin").count("d") == 1);
+        CHECK(ledger.violations().empty());
+        // Empty keys are refused by the table.
+        bool refused = false;
+        try { db.exec("INSERT INTO feed_account_ignore VALUES ('', 'x')"); } catch (const core::DatabaseError&) { refused = true; }
+        CHECK(refused);
+    }
+
+    // Upgrading a version-7 file keeps its data and adds the table, after a backup.
+    {
+        namespace fs = std::filesystem;
+        const fs::path dir = fs::temp_directory_path() / ("hasten-link-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+        fs::create_directories(dir);
+        const std::string path = (dir / "seven.hasten").string();
+        {
+            core::Database db(path);
+            for (std::size_t i = 0; i < 7; ++i)
+                db.exec(core::sql::kMigrations[i].text);
+            db.exec("PRAGMA user_version=7");
+            db.exec("PRAGMA application_id=" + std::to_string(0x4873746e));
+            db.exec("INSERT INTO account(id,name,kind) VALUES (1,'Checking','bank');"
+                    "INSERT INTO feed_link VALUES ('simplefin','a',1,'2026-01-01')");
+        }
+        {
+            core::Database db(path);
+            core::Ledger ledger(db);
+            CHECK(db.queryInt("PRAGMA user_version") == core::kSchemaVersion && core::kSchemaVersion >= 8);
+            CHECK(db.queryInt("SELECT count(*) FROM feed_link") == 1 && db.queryInt("SELECT count(*) FROM feed_account_ignore") == 0);
+            CHECK(fs::exists(path + ".before-upgrade-7"));
+            CHECK(core::linkFeedAccounts(ledger, "simplefin", {ignore("z")}, today, reach) == 0);
+            CHECK(db.queryInt("SELECT count(*) FROM change_log WHERE table_name='feed_account_ignore'") == 1);
+        }
+        fs::remove_all(dir);
+    }
+
+    // Suggestions: evidence in order, never a guess between equals.
+    {
+        core::Database db(":memory:");
+        core::Ledger ledger(db);
+        db.exec("INSERT INTO account(id,name,kind) VALUES (1,'Everyday','bank'),(2,'Reserve','bank'),(3,'Example Bank Savings 4242','bank'),"
+                "(4,'Old','bank'),(5,'Brokerage','investment')");
+        db.exec("UPDATE account SET closed = 1 WHERE id = 4");
+        entry(db, 1, "2026-03-10", -1250);
+        entry(db, 1, "2026-03-12", -999);
+        entry(db, 1, "2026-03-20", 250000);
+        entry(db, 2, "2026-03-11", -1250); // One of the amounts only
+        core::FeedAccount feed{"f", "Checking 9999",
+                               {{"1", "2026-03-11", core::Money::fromCents(-1250), "a", ""}, // a day off
+                                {"2", "2026-03-12", core::Money::fromCents(-999), "b", ""},
+                                {"3", "2026-03-18", core::Money::fromCents(-1), "c", ""}},
+                               "Some Bank", core::Money::fromCents(5), "2026-03-31"};
+        auto s = core::suggestLink(db, "simplefin", feed, today);
+        CHECK(s && s->accountId == 1 && s->reasons.size() == 1 && s->reasons[0] == "2 recent amounts match");
+
+        // An amount is used once: two items with one entry is one match.
+        core::FeedAccount repeated{"g", "Plain", {{"1", "2026-03-10", core::Money::fromCents(-1250), "", ""}, {"2", "2026-03-10", core::Money::fromCents(-1250), "", ""}}};
+        CHECK(!core::suggestLink(db, "simplefin", repeated, today)); // One match is not enough
+
+        // Last four plus institution, with no transactions to go on.
+        core::FeedAccount saving{"s", "Savings x4242", {}, "Example Bank, N.A.", std::nullopt, ""};
+        s = core::suggestLink(db, "simplefin", saving, today);
+        CHECK(s && s->accountId == 3 && s->reasons.size() == 2);
+        // Last four alone is not enough, nor is the institution alone.
+        saving.institution = "Other";
+        CHECK(!core::suggestLink(db, "simplefin", saving, today));
+        saving.institution = "Example Bank";
+        saving.name = "Savings";
+        CHECK(!core::suggestLink(db, "simplefin", saving, today));
+        // Balance and institution together suffice; the balance is as of its date.
+        saving.balance = core::Money::fromCents(0);
+        saving.balanceDate = "2026-03-30";
+        s = core::suggestLink(db, "simplefin", saving, today);
+        CHECK(s && s->accountId == 3);
+        saving.balance = core::Money::fromCents(1);
+        CHECK(!core::suggestLink(db, "simplefin", saving, today));
+        // Two accounts that fit equally well are not told apart.
+        db.exec("INSERT INTO account(id,name,kind) VALUES (6,'Example Bank Savings 4242 copy','bank')");
+        saving = {"s", "Savings x4242", {}, "Example Bank", std::nullopt, ""};
+        CHECK(!core::suggestLink(db, "simplefin", saving, today));
+        // Linked accounts are not offered again for the same provider.
+        db.exec("DELETE FROM account WHERE id = 6");
+        core::linkFeedAccounts(ledger, "simplefin", {existing("q", 3)}, today, reach);
+        CHECK(!core::suggestLink(db, "simplefin", saving, today));
+        CHECK(core::suggestLink(db, "other", saving, today));
+        // Malformed provider dates don't crash it.
+        saving.balanceDate = "garbage";
+        saving.items.push_back({"1", "nope", core::Money::fromCents(1), "", ""});
+        (void)core::suggestLink(db, "other", saving, today);
+    }
+
+    // Storing a download, live or from saved answers, reports the new accounts.
+    {
+        core::Database db(":memory:");
+        core::Ledger ledger(db);
+        db.exec("INSERT INTO account(id,name,kind) VALUES (1,'Checking','bank')");
+        const std::vector<std::string> saved{
+            R"json({"accounts": [{"id": "a", "name": "A", "transactions": [{"id": "1", "posted": 1767225600, "amount": "-1.00", "description": "x"}]},
+                                 {"id": "b", "name": "B", "transactions": [{"id": "2", "posted": 1767225600, "amount": "-2.00", "description": "y"}]}]})json",
+            R"json({"accounts": [{"id": "a", "name": "A", "transactions": [{"id": "1", "posted": 1767225600, "amount": "-1.00", "description": "x"}]}]})json"};
+        const auto batch = core::parseSimpleFinResponses(saved, "simplefin:test");
+        CHECK(batch.provider == "simplefin:test" && batch.accounts.size() == 2 && batch.accounts[0].items.size() == 1);
+        auto result = core::storeDownload(db, batch);
+        CHECK(result.added == 0 && result.newAccounts == (std::vector<std::string>{"a", "b"})); // Nothing is stored for new accounts
+        CHECK(db.queryInt("SELECT count(*) FROM feed_item") == 0);
+        core::linkFeedAccounts(ledger, batch.provider, {existing("a", 1), ignore("b")}, today, reach);
+        db.exec("UPDATE feed_link SET start_date = '2025-01-01'");
+        result = core::storeDownload(db, batch);
+        CHECK(result.added == 1 && result.newAccounts.empty());
+        result = core::storeDownload(db, batch); // Again: nothing twice
+        CHECK(result.added == 0);
+        // Storing never makes a transaction, and keeps the balance and the time (not in the history).
+        CHECK(db.queryInt("SELECT count(*) FROM txn") == 0 && db.queryInt("SELECT count(*) FROM split") == 0);
+        const auto logged = db.queryInt("SELECT count(*) FROM change_log");
+        core::FeedBatch reported = batch;
+        reported.accounts[0].balance = core::Money::fromCents(12345);
+        reported.accounts[0].balanceDate = "2026-03-30";
+        reported.accounts[1].balance = core::Money::fromCents(7); // Not linked: not kept
+        reported.accounts[1].balanceDate = "2026-03-30";
+        const auto noon = sys_days{2026y / March / 30} + hours{12} + minutes{34} + seconds{56};
+        core::storeDownload(db, reported, noon);
+        CHECK(db.queryInt("SELECT count(*) FROM feed_balance") == 1 &&
+              db.queryInt("SELECT count(*) FROM feed_balance WHERE external_account_id='a' AND balance_date='2026-03-30' AND balance=12345") == 1);
+        reported.accounts[0].balance = core::Money::fromCents(-1); // Same day, newer report
+        core::storeDownload(db, reported, noon + hours{1});
+        CHECK(db.queryInt("SELECT count(*) FROM feed_balance WHERE balance=-1") == 1 && db.queryInt("SELECT count(*) FROM feed_balance") == 1);
+        reported.accounts[0].balanceDate = "2026-03-31"; // Another day: another row
+        core::storeDownload(db, reported, noon + hours{2});
+        CHECK(db.queryInt("SELECT count(*) FROM feed_balance") == 2);
+        auto sync = db.prepare("SELECT last_download FROM feed_sync WHERE provider = 'simplefin:test'");
+        CHECK(sync.step() && sync.text(0) == "2026-03-30T14:34:56Z");
+        CHECK(db.queryInt("SELECT count(*) FROM feed_sync") == 1);
+        CHECK(db.queryInt("SELECT count(*) FROM change_log") == logged); // Downloaded data isn't a change to undo
+        CHECK(db.queryInt("SELECT count(*) FROM txn") == 0);
+        // A failure mid-store leaves the balance and the time as they were.
+        core::FeedBatch broken = reported;
+        broken.accounts[0].balance = core::Money::fromCents(999);
+        broken.accounts[0].items[0].transactionId.clear();
+        bool failed = false;
+        try { core::storeDownload(db, broken, noon + hours{9}); } catch (const std::invalid_argument&) { failed = true; }
+        CHECK(failed && db.queryInt("SELECT count(*) FROM feed_balance WHERE balance=999") == 0);
+        auto again = db.prepare("SELECT last_download FROM feed_sync");
+        CHECK(again.step() && again.text(0) == "2026-03-30T14:34:56Z");
+        bool refused = false;
+        try { core::parseSimpleFinResponses({saved[0], "{"}, "simplefin:test"); } catch (const core::FeedError&) { refused = true; }
+        CHECK(refused);
+    }
+
+    // Two connections whose feed accounts reuse an external ID stay apart.
+    {
+        core::Database db(":memory:");
+        core::Ledger ledger(db);
+        db.exec("INSERT INTO account(id,name,kind) VALUES (1,'Checking','bank'),(2,'Savings','bank')");
+        const auto first = core::simpleFinConnectionId("1111-aaaa"), second = core::simpleFinConnectionId("2222-bbbb");
+        CHECK(first == "simplefin:1111-aaaa");
+        bool refused = false;
+        try { core::simpleFinConnectionId("bad id"); } catch (const std::invalid_argument&) { refused = true; }
+        CHECK(refused);
+        const auto download = [&](const std::string& connection, int cents) {
+            core::FeedAccount account{"same", "Account", {{"t1", "2026-03-30", core::Money::fromCents(cents), "d", "r"}}, "Bank", core::Money::fromCents(cents), "2026-03-30"};
+            return core::FeedBatch{connection, {account}, {}};
+        };
+        CHECK(core::storeDownload(db, download(first, -1)).newAccounts.size() == 1);
+        CHECK(core::storeDownload(db, download(second, -2)).newAccounts.size() == 1);
+        CHECK(core::linkFeedAccounts(ledger, first, {existing("same", 1)}, today, reach) == 1);
+        CHECK(core::newFeedAccounts(db, first, {"same"}).empty() && core::newFeedAccounts(db, second, {"same"}) == std::vector<std::string>{"same"});
+        CHECK(core::linkFeedAccounts(ledger, second, {existing("same", 2)}, today, reach) == 1); // The same external ID, another account
+        db.exec("UPDATE feed_link SET start_date = '2026-01-01'");
+        CHECK(core::storeDownload(db, download(first, -1)).added == 1 && core::storeDownload(db, download(second, -2)).added == 1);
+        CHECK(db.queryInt("SELECT count(*) FROM feed_item WHERE account_id = 1 AND provider = '" + first + "' AND amount = -1") == 1);
+        CHECK(db.queryInt("SELECT count(*) FROM feed_item WHERE account_id = 2 AND provider = '" + second + "' AND amount = -2") == 1);
+        CHECK(db.queryInt("SELECT count(*) FROM feed_balance") == 2 && db.queryInt("SELECT count(*) FROM feed_sync") == 2);
+        // Ignoring in one doesn't touch the other.
+        db.exec("DELETE FROM feed_link WHERE provider = '" + second + "'");
+        CHECK(core::linkFeedAccounts(ledger, second, {ignore("same")}, today, reach) == 0);
+        CHECK(core::newFeedAccounts(db, second, {"same"}).empty() && core::linkedExternalIds(db, first).count("same") == 1);
+        CHECK(core::ignoredExternalIds(db, first).empty());
+    }
+
+    // A download is whole or absent: a failure in the second window returns nothing.
+    {
+        int calls = 0;
+        auto good = [&](const core::FetchWindow& w) {
+            ++calls;
+            return core::FeedBatch{"simplefin", {{"x", "X", {{std::to_string(calls), core::isoDate(w.first), core::Money::fromCents(calls), "d", "r"}}}}, {}};
+        };
+        const auto batch = core::fetchWindowed(2026y / January / 1, 2026y / March / 31, good);
+        CHECK(calls == 2 && batch.accounts.size() == 1 && batch.accounts[0].items.size() == 2);
+        int windows = 0;
+        bool thrown = false;
+        try {
+            core::fetchWindowed(2026y / January / 1, 2026y / March / 31, [&](const core::FetchWindow& w) {
+                if (++windows == 2)
+                    throw core::FeedError("SimpleFIN couldn't be reached.");
+                return good(w);
+            });
+        } catch (const core::FeedError&) {
+            thrown = true;
+        }
+        CHECK(thrown);
+        CHECK(core::fetchWindowed(2026y / March / 31, 2026y / January / 1, good).accounts.empty()); // Reversed: nothing to fetch
+    }
+    if (failures == 0)
+        std::cout << "links ok\n";
+    return failures == 0 ? 0 : 1;
+}

@@ -20,6 +20,7 @@ add_library(core STATIC
     database.cpp database.h
     description.cpp description.h
     feed.cpp feed.h
+    simplefin.cpp simplefin.h credential.h
     balances.cpp balances.h
     dates.cpp dates.h
     entry.cpp entry.h

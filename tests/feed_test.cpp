@@ -75,4 +75,21 @@ int main()
         return 6;
     } catch (const core::DatabaseError&) {
     }
+    // Impossible ten-character dates are refused on both sides of the cutoff (2026-01-02), whole.
+    for (const char* impossible : {"2025-13-01", "2026-02-30", "2026-02-29", "2026-00-10", "2026-04-31", "abcd-ef-gh"}) {
+        core::FeedBatch bad{"one", {{"a", "Checking", {{"20", "2026-05-01", core::Money::fromCents(-1), "fine", "r"},
+                                                       {"21", impossible, core::Money::fromCents(-1), "bad", "r"}}}}};
+        try {
+            core::storeFeed(db, bad);
+            return 7;
+        } catch (const std::invalid_argument&) {
+        }
+    }
+    if (db.queryInt("SELECT count(*) FROM feed_item WHERE provider_txn_id IN ('20', '21')") != 0)
+        return 8; // Nothing of a refused batch is kept
+    // A real leap day is accepted, and one before the cutoff is skipped without an error.
+    core::FeedBatch leap{"one", {{"a", "Checking", {{"22", "2028-02-29", core::Money::fromCents(-1), "leap", "r"},
+                                                    {"23", "2024-02-29", core::Money::fromCents(-1), "old leap", "r"}}}}};
+    if (core::storeFeed(db, leap) != 1 || db.queryInt("SELECT count(*) FROM feed_item WHERE posted='2028-02-29'") != 1)
+        return 9;
 }
