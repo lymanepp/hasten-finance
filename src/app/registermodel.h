@@ -110,6 +110,11 @@ public:
     // Saves the draft and reloads; returns the transaction's ID, or 0 when a
     // blank row was left empty. Throws with nothing saved, keeping the draft.
     qint64 record();
+    // What to warn about before recording the draft, one sentence each: a
+    // date more than a year back or more than three months ahead, a check
+    // number already used in the account, or a change to a reconciled
+    // transaction. Only what the draft changes is checked.
+    QStringList warnings() const;
     void discard();
     // Deletes a transaction and reloads. Throws with nothing changed.
     void remove(int row);

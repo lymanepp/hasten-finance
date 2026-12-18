@@ -107,9 +107,9 @@ Fixed behavior, with no setting:
 | Account bar | Either side, position kept; balances show cents (built) | 3a |
 | Register | Reconciled transactions are grey, in the system's disabled text color, until they're being changed (built) | 3b |
 | Entry | Enter records the transaction; Tab moves between fields. Typing 12 means 12.00 | 3b |
-| Entry | Payees and categories get a capital first letter as typed | 3b |
+| Entry | Payees and categories get a capital first letter as typed, and each subcategory's after ":" (built) | 3b |
 | Payee autofill | Completes from previous entries and recalls the memorized payee's category and memo, never the amount. New payees are memorized automatically. Only payees used in the last 12 months are suggested; nothing is deleted | 3b |
-| Warnings | Before recording a date more than a year back or more than a few months ahead; a check number already used in the account; moving an existing transaction to another account; changing a reconciled transaction (decision 5); leaving an edited row unsaved (save or discard) | 3b |
+| Warnings | Before recording a date more than a year back or more than three months ahead; a check number (digits only) already used in the account; changing or deleting a reconciled transaction (decision 5); leaving an edited row unsaved (save or discard). Only what the row changes is checked; Cancel keeps the changes to correct (built). Moving a transaction to another account warns when moving is built | 3b |
 | Downloads | Never added to a register without you (decision 10). Categorized from the memorized payee. Your date is kept when matching | 4 |
 | Downloads | An ALL-CAPS bank description gets a capital first letter only ("Corner cafe") before renaming rules apply | 4 |
 | Renaming rules | Renaming a downloaded payee creates its rule at once, without a confirmation. Rules are listed and can be edited or removed | 4 |

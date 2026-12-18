@@ -40,6 +40,7 @@
 #include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QScopeGuard>
 #include <QTimer>
 #include <QTreeWidget>
 
@@ -67,6 +68,18 @@ private slots:
         QCoreApplication::setOrganizationName(QStringLiteral("ShellTest"));
         QSettings::setDefaultFormat(QSettings::IniFormat);
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings_.path());
+        // Tests that don't test the warnings before recording (old dates, a
+        // reused check number, a reconciled transaction) record anyway.
+        QObject::connect(&recordAnyway_, &QTimer::timeout, [this] {
+            if (!answerWarnings_)
+                return;
+            if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+                box && box->objectName() == QStringLiteral("recordWarning"))
+                for (auto* button : box->buttons())
+                    if (box->buttonRole(button) == QMessageBox::AcceptRole)
+                        button->click();
+        });
+        recordAnyway_.start(5);
     }
 
     // Every locale's date format reads back as the date it shows.
@@ -1567,6 +1580,179 @@ private slots:
         QVERIFY(!model->index(0, RegisterModel::Payee).data(Qt::ForegroundRole).isValid());
     }
 
+    // Payees and categories get a capital first letter as typed, and each
+    // subcategory's; the rest is as typed, and a capital typed stays.
+    void capitalsAsTyped()
+    {
+        QTemporaryDir settings, dir;
+        QVERIFY(settings.isValid() && dir.isValid());
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+        const auto path = dir.filePath(QStringLiteral("Caps.hasten"));
+        {
+            core::Database db(path.toStdString());
+            core::Ledger ledger(db);
+            ledger.write([](core::Database& file) {
+                file.exec("INSERT INTO account(id,name,kind) VALUES (1,'Checking','bank');"
+                          "INSERT INTO category(id,name,kind) VALUES (1,'Groceries','expense');");
+            }, core::Ledger::Mode::Bulk);
+        }
+        MainWindow window;
+        window.show();
+        QVERIFY(QTest::qWaitForWindowActive(&window));
+        QVERIFY(window.openLedger(path));
+        auto* table = window.findChild<QTableView*>();
+        auto* model = static_cast<RegisterModel*>(table->model());
+        const auto typeInto = [&](int column, const QString& text) {
+            table->setCurrentIndex(model->index(model->transactions(), column));
+            auto* field = qobject_cast<QLineEdit*>(QApplication::focusWidget());
+            if (!field) {
+                QTest::keyClick(table, Qt::Key_F2);
+                field = qobject_cast<QLineEdit*>(QApplication::focusWidget());
+            }
+            if (!field)
+                return QStringLiteral("(no field)");
+            field->selectAll();
+            QTest::keyClicks(field, text);
+            return field->text();
+        };
+        QCOMPARE(typeInto(RegisterModel::Payee, QStringLiteral("corner cafe")), QStringLiteral("Corner cafe"));
+        QCOMPARE(typeInto(RegisterModel::Payee, QStringLiteral("McDonald")), QStringLiteral("McDonald"));
+        QCOMPARE(typeInto(RegisterModel::Category, QStringLiteral("dining:lunch")), QStringLiteral("Dining:Lunch"));
+        // Completing an existing name keeps its spelling.
+        QCOMPARE(typeInto(RegisterModel::Category, QStringLiteral("gro")).left(3), QStringLiteral("Gro"));
+        // Other fields are as typed.
+        QCOMPARE(typeInto(RegisterModel::Memo, QStringLiteral("note")), QStringLiteral("note"));
+        model->discard();
+    }
+
+    // Warnings before recording: a date more than a year back or three months
+    // ahead, a check number already used in the account, a change to a
+    // reconciled transaction; only what the row changes. Cancel keeps the
+    // changes to correct; Record records.
+    void recordWarnings()
+    {
+        answerWarnings_ = false;
+        const auto restore = qScopeGuard([this] { answerWarnings_ = true; });
+        QTemporaryDir settings, dir;
+        QVERIFY(settings.isValid() && dir.isValid());
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+        const auto path = dir.filePath(QStringLiteral("Warn.hasten"));
+        const QDate today = QDate::currentDate();
+        const auto iso = [](const QDate& date) { return date.toString(Qt::ISODate).toStdString(); };
+        {
+            core::Database db(path.toStdString());
+            core::Ledger ledger(db);
+            ledger.write([&](core::Database& file) {
+                file.exec("INSERT INTO account(id,name,kind) VALUES (1,'Checking','bank'),(2,'Savings','bank');"
+                          "INSERT INTO category(id,name,kind) VALUES (1,'Groceries','expense');"
+                          "INSERT INTO txn(id,account_id,date,num,payee,cleared) VALUES "
+                          "(1,1,'" + iso(today.addYears(-3)) + "','101','Old',0),"
+                          "(2,1,'" + iso(today.addDays(-2)) + "','ATM','Recent',2),"
+                          "(3,2,'" + iso(today.addDays(-1)) + "','202','Elsewhere',0);"
+                          "INSERT INTO split(id,txn_id,seq,category_id,amount) VALUES (1,1,0,1,-100),(2,2,0,1,-200),"
+                          "(3,3,0,1,-300);");
+            }, core::Ledger::Mode::Bulk);
+        }
+        MainWindow window;
+        window.show();
+        QVERIFY(QTest::qWaitForWindowActive(&window));
+        QVERIFY(window.openLedger(path));
+        auto* table = window.findChild<QTableView*>();
+        auto* model = static_cast<RegisterModel*>(table->model());
+        const int blank = model->transactions();
+        const auto draft = [&](int row, int column, const QVariant& value) {
+            QVERIFY(model->setData(model->index(row, column), value));
+        };
+        const auto warned = [&] { return model->warnings().join(QStringLiteral(" | ")); };
+
+        // The logic, row by row.
+        draft(blank, RegisterModel::Date, today.addYears(-1).addDays(-1));
+        QVERIFY2(warned().contains(QStringLiteral("more than a year ago")), qPrintable(warned()));
+        draft(blank, RegisterModel::Date, today.addYears(-1).addDays(1));
+        QVERIFY2(warned().isEmpty(), qPrintable(warned()));
+        draft(blank, RegisterModel::Date, today.addMonths(3).addDays(1));
+        QVERIFY2(warned().contains(QStringLiteral("three months ahead")), qPrintable(warned()));
+        draft(blank, RegisterModel::Date, today.addMonths(3));
+        QVERIFY2(warned().isEmpty(), qPrintable(warned()));
+        draft(blank, RegisterModel::Num, QStringLiteral("101"));
+        QVERIFY2(warned().contains(QStringLiteral("Check number 101 is already used")), qPrintable(warned()));
+        draft(blank, RegisterModel::Num, QStringLiteral("202")); // Used in another account only.
+        QVERIFY2(warned().isEmpty(), qPrintable(warned()));
+        draft(blank, RegisterModel::Num, QStringLiteral("ATM")); // Not a check number.
+        QVERIFY2(warned().isEmpty(), qPrintable(warned()));
+        model->discard();
+        // An old transaction changed in its memo only: nothing to warn about.
+        draft(0, RegisterModel::Memo, QStringLiteral("note"));
+        QVERIFY2(warned().isEmpty(), qPrintable(warned()));
+        model->discard();
+        // The reconciled one, whatever changes; with an old date, both.
+        draft(1, RegisterModel::Memo, QStringLiteral("note"));
+        QVERIFY2(warned().contains(QStringLiteral("has been reconciled")), qPrintable(warned()));
+        draft(1, RegisterModel::Date, today.addYears(-2));
+        QCOMPARE(model->warnings().size(), 2);
+        model->discard();
+
+        // The box: Cancel keeps the changes, Record records them.
+        const auto enterAnswering = [&](const QString& button) {
+            QString asked;
+            QTimer poll;
+            poll.setInterval(5);
+            QObject::connect(&poll, &QTimer::timeout, [&] {
+                if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()); box && asked.isEmpty()) {
+                    asked = box->objectName() + QStringLiteral(": ") + box->text();
+                    for (auto* each : box->buttons())
+                        if (each->text().remove(QLatin1Char('&')) == button)
+                            each->click();
+                }
+            });
+            poll.start();
+            window.activateWindow();
+            if (!QTest::qWaitForWindowActive(&window))
+                return QStringLiteral("(window not active)");
+            QTest::keyClick(QApplication::focusWidget() ? QApplication::focusWidget() : table, Qt::Key_Return);
+            (void)QTest::qWaitFor([&] { return !asked.isEmpty(); }, 3000); // Said below if not.
+            return asked.isEmpty() ? QStringLiteral("(no box appeared)") : asked;
+        };
+        const auto count = [&](const char* where) {
+            core::Database db(path.toStdString(), core::Database::Mode::Inspect);
+            return db.queryInt(std::string("SELECT count(*) FROM txn WHERE ") + where);
+        };
+        table->setCurrentIndex(model->index(1, RegisterModel::Memo));
+        QTest::keyClick(table, Qt::Key_F2);
+        QTRY_VERIFY(qobject_cast<QLineEdit*>(QApplication::focusWidget()));
+        QTest::keyClicks(QApplication::focusWidget(), QStringLiteral("changed"));
+        QString asked = enterAnswering(QStringLiteral("Cancel"));
+        QVERIFY2(asked.startsWith(QStringLiteral("recordWarning:")) && asked.contains(QStringLiteral("reconciled")),
+                 qPrintable(asked));
+        QTRY_COMPARE(model->draftRow(), 1);
+        QCOMPARE(count("memo LIKE '%changed%'"), 0);
+        asked = enterAnswering(QStringLiteral("Record"));
+        QVERIFY2(asked.startsWith(QStringLiteral("recordWarning:")), qPrintable(asked));
+        QTRY_COMPARE(count("memo LIKE '%changed%'"), 1);
+        QCOMPARE(model->draftRow(), -1);
+        // Deleting a reconciled transaction says so; No keeps it.
+        QString deleting;
+        QTimer watch;
+        watch.setInterval(5);
+        QObject::connect(&watch, &QTimer::timeout, [&] {
+            if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()); box && deleting.isEmpty()) {
+                deleting = box->text();
+                box->button(QMessageBox::No)->click();
+            }
+        });
+        watch.start();
+        table->setCurrentIndex(model->index(model->findTransaction(2), RegisterModel::Payee));
+        QAction* remove = nullptr;
+        for (auto* action : window.findChildren<QAction*>())
+            if (action->text() == QStringLiteral("&Delete Transaction"))
+                remove = action;
+        QVERIFY(remove);
+        remove->trigger();
+        QTRY_VERIFY_WITH_TIMEOUT(!deleting.isEmpty(), 3000);
+        QVERIFY2(deleting.contains(QStringLiteral("has been reconciled")), qPrintable(deleting));
+        QCOMPARE(count("id = 2"), 1);
+    }
+
     // The step 6 re-review: Redo with a field refused, then corrected without
     // leaving it, asks about the corrected value; one still not valid asks to
     // correct or discard it. Also typed with no pause at all.
@@ -2750,6 +2936,8 @@ private slots:
 
 private:
     QTemporaryDir settings_;
+    QTimer recordAnyway_;
+    bool answerWarnings_ = true;
 
     // The File menu as text: "|" for a separator, "✓" after a ticked item.
     static QStringList menuItems(MainWindow& window)

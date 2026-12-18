@@ -15,6 +15,7 @@
 #include <QKeyEvent>
 #include <QMenu>
 #include <QMessageBox>
+#include <QPushButton>
 #include <QSettings>
 #include <QStandardItemModel>
 #include <QTimer>
@@ -151,6 +152,17 @@ bool RegisterView::record()
         QApplication::beep();
         reopenRejected();
         return false;
+    }
+    if (const QStringList warnings = model_->warnings(); !warnings.isEmpty()) {
+        QMessageBox box(QMessageBox::Warning, tr("Record this transaction?"),
+                        warnings.join(QStringLiteral("\n\n")) + QStringLiteral("\n\n") + tr("Record it anyway?"),
+                        QMessageBox::Cancel, this);
+        box.setObjectName(QStringLiteral("recordWarning"));
+        auto* go = box.addButton(tr("&Record"), QMessageBox::AcceptRole);
+        box.setDefaultButton(QMessageBox::Cancel);
+        box.exec();
+        if (box.clickedButton() != go)
+            return false; // The changes stay, to correct.
     }
     const bool added = model_->isBlank(row);
     const int column = currentIndex().isValid() ? currentIndex().column() : int(RegisterModel::Date);
@@ -362,7 +374,10 @@ void RegisterView::deleteCurrent()
     const auto& line = model_->line(row);
     const auto answer = QMessageBox::question(
         this, tr("Delete transaction"),
-        tr("Delete this transaction?\n\n%1   %2   %3").arg(line.date, line.payee, line.amount),
+        (line.cleared == 2 ? tr("This transaction has been reconciled: deleting it can make the statement it was "
+                                "reconciled against no longer add up.\n\n")
+                           : QString())
+            + tr("Delete this transaction?\n\n%1   %2   %3").arg(line.date, line.payee, line.amount),
         QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
     if (answer != QMessageBox::Yes)
         return;
