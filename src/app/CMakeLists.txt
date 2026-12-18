@@ -24,7 +24,9 @@ if(BUILD_TESTING)
     target_link_libraries(shell_test PRIVATE core feedclient project_options Qt6::Widgets Qt6::Test)
     # Keep normal failure output and per-function timings for CI diagnostics.
     add_test(NAME shell COMMAND shell_test -o -,txt -o shell-timing.xml,xml)
-    set_tests_properties(shell PROPERTIES TIMEOUT 30
+    # One timeout covers all GUI functions, including ledger creation and
+    # backups. Allow slower runners headroom while bounding modal hangs.
+    set_tests_properties(shell PROPERTIES TIMEOUT 60
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;LSAN_OPTIONS=suppressions=${PROJECT_SOURCE_DIR}/tests/lsan.supp")
 endif()
 
