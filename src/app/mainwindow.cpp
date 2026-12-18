@@ -9,6 +9,7 @@
 #include "splitdialog.h"
 #include "core/backup.h"
 #include "core/balances.h"
+#include "core/history.h"
 #include "core/ledger.h"
 #include "core/money.h"
 
@@ -177,6 +178,9 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
     table_ = new RegisterView(model_, page);
     layout->addWidget(table_);
     connect(table_, &RegisterView::recorded, this, &MainWindow::refreshBalances);
+    // Undo's menu item names what it would take back, and abandons a draft first.
+    connect(model_, &QAbstractItemModel::dataChanged, this, &MainWindow::updateHistory);
+    connect(model_, &QAbstractItemModel::modelReset, this, &MainWindow::updateHistory);
     connect(table_, &RegisterView::splitsRequested, this, [this](int row) { showSplit(row, 0); });
 
     // The find bar, under the register: searches the open account as you type.
@@ -219,6 +223,15 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
     connect(shiftEnter, &QShortcut::activated, this, [this] { find(-1, false); });
 
     auto* edit = menuBar()->addMenu(tr("&Edit"));
+    // Ctrl+Z and Ctrl+Y with either keyboard scheme. A field with typing to
+    // take back gets them first (RegisterDelegate).
+    undo_ = edit->addAction(tr("&Undo"), this, [this] { undoOrRedo(true); });
+    undo_->setObjectName(QStringLiteral("undo"));
+    undo_->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_Z));
+    redo_ = edit->addAction(tr("&Redo"), this, [this] { undoOrRedo(false); });
+    redo_->setObjectName(QStringLiteral("redo"));
+    redo_->setShortcuts({QKeySequence(Qt::CTRL | Qt::Key_Y), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Z)});
+    edit->addSeparator();
     edit->addAction(tr("&Find…"), this, [this] {
         findBar_->show();
         findText_->setFocus();
@@ -469,22 +482,8 @@ bool MainWindow::openLedger(const QString& path)
         auto db = std::make_unique<core::Database>(demo ? std::string(":memory:") : path.toStdString());
         auto ledger = std::make_unique<core::Ledger>(*db);
         if (demo)
-            ledger->write(sample);
-        const auto today = QDate::currentDate();
-        const auto balances = core::accountBalances(*db, std::chrono::year{today.year()}
-            / today.month() / today.day());
-        // Grouped as Quicken does; within a group by kind (checking before
-        // cards, assets before debts), then name.
-        auto query = db->prepare(
-            "SELECT id, name, CASE WHEN closed THEN 4 WHEN kind IN ('bank', 'cash', 'credit_card') THEN 0 "
-            "WHEN kind = 'investment' AND tax_treatment = 'taxable' THEN 1 WHEN kind = 'investment' THEN 2 ELSE 3 END "
-            "FROM account ORDER BY 3, CASE kind WHEN 'bank' THEN 0 WHEN 'cash' THEN 1 WHEN 'credit_card' THEN 2 "
-            "WHEN 'asset' THEN 3 WHEN 'liability' THEN 4 ELSE 5 END, name COLLATE NOCASE");
-        std::vector<AccountRow> rows;
-        while (query.step()) {
-            const auto id = query.integer(0);
-            rows.push_back({id, QString::fromStdString(query.text(1)), static_cast<int>(query.integer(2)), balances.at(id)});
-        }
+            ledger->write(sample, core::Ledger::Mode::Bulk); // Not a change to undo.
+        std::vector<AccountRow> rows = accountRowsOf(*db); // With balances.
         // Open the first open account, or the first of all if every one is
         // closed. A new ledger has none: account 0 shows an empty register.
         const auto first = std::find_if(rows.begin(), rows.end(), [](const AccountRow& row) { return row.group != 4; });
@@ -510,6 +509,7 @@ bool MainWindow::openLedger(const QString& path)
         future_.clear();
         active_ = start;
         fillAccounts();
+        updateHistory();
         path_ = demo ? QString{} : canonical(path);
         QString backupProblem;
         if (!demo) {
@@ -816,6 +816,117 @@ int MainWindow::currentLine() const
 }
 
 // After a change: the account list's balances, and the status line's count.
+std::vector<MainWindow::AccountRow> MainWindow::accountRowsOf(core::Database& db)
+{
+    const auto today = QDate::currentDate();
+    const auto balances = core::accountBalances(db, std::chrono::year{today.year()} / today.month() / today.day());
+    // Grouped as Quicken does; within a group by kind (checking before
+    // cards, assets before debts), then name.
+    auto query = db.prepare(
+        "SELECT id, name, CASE WHEN closed THEN 4 WHEN kind IN ('bank', 'cash', 'credit_card') THEN 0 "
+        "WHEN kind = 'investment' AND tax_treatment = 'taxable' THEN 1 WHEN kind = 'investment' THEN 2 ELSE 3 END "
+        "FROM account ORDER BY 3, CASE kind WHEN 'bank' THEN 0 WHEN 'cash' THEN 1 WHEN 'credit_card' THEN 2 "
+        "WHEN 'asset' THEN 3 WHEN 'liability' THEN 4 ELSE 5 END, name COLLATE NOCASE");
+    std::vector<AccountRow> rows;
+    while (query.step()) {
+        const auto id = query.integer(0);
+        rows.push_back({id, QString::fromStdString(query.text(1)), static_cast<int>(query.integer(2)), balances.at(id)});
+    }
+    return rows;
+}
+
+void MainWindow::updateHistory()
+{
+    if (!undo_ || !db_)
+        return;
+    // A draft comes first: Undo abandons it.
+    const auto undo = core::nextUndo(*db_);
+    const auto redo = core::nextRedo(*db_);
+    const bool draft = model_->draftRow() >= 0;
+    undo_->setEnabled(draft || undo);
+    undo_->setText(draft  ? tr("&Undo Unrecorded Changes")
+                   : undo ? tr("&Undo %1").arg(QString::fromStdString(undo->description))
+                          : tr("&Undo"));
+    redo_->setEnabled(bool(redo));
+    redo_->setText(redo ? tr("&Redo %1").arg(QString::fromStdString(redo->description)) : tr("&Redo"));
+}
+
+void MainWindow::undoOrRedo(bool undo)
+{
+    if (!ledger_)
+        return;
+    // A draft first: Undo abandons it, as Escape does; Redo asks, as leaving
+    // the row does.
+    if (undo && model_->draftRow() >= 0) {
+        table_->discardDraft();
+        statusBar()->showMessage(tr("Unrecorded changes abandoned."), 5000);
+        updateHistory();
+        return;
+    }
+    if (!undo) {
+        // Asks about the row's changes first. Recording them is a new change,
+        // after which nothing can be redone.
+        const auto pending = core::nextRedo(*db_);
+        if (!table_->settle())
+            return;
+        const auto still = core::nextRedo(*db_);
+        if (!still || !pending || still->group != pending->group) {
+            statusBar()->showMessage(tr("Recording that change means there's nothing to redo."), 5000);
+            updateHistory();
+            return;
+        }
+    }
+    core::HistoryStep step;
+    try {
+        step = undo ? core::undo(*ledger_) : core::redo(*ledger_);
+    } catch (const std::exception& error) {
+        QMessageBox::warning(this, undo ? tr("Can't undo") : tr("Can't redo"), QString::fromUtf8(error.what()));
+        updateHistory();
+        return;
+    }
+    // Show where it happened: the first transaction it changed that's still
+    // there, in this account if one is.
+    qint64 account = 0, txn = 0;
+    for (const auto id : step.transactions) {
+        auto query = db_->prepare("SELECT account_id FROM txn WHERE id = ?1");
+        query.bind(1, id);
+        if (!query.step())
+            continue;
+        if (!txn || query.integer(0) == active_) {
+            account = query.integer(0);
+            txn = id;
+        }
+        if (account == active_)
+            break;
+    }
+    const int row = table_->currentIndex().row();
+    const int column = std::max(table_->currentIndex().column(), 0);
+    try {
+        accountRows_ = accountRowsOf(*db_);
+        if (std::none_of(accountRows_.begin(), accountRows_.end(), [this](const AccountRow& r) { return r.id == active_; }))
+            active_ = accountRows_.empty() ? 0 : accountRows_.front().id;
+        model_->load(*ledger_, active_);
+    } catch (const std::exception& error) {
+        QMessageBox::warning(this, tr("Cannot open account"), QString::fromUtf8(error.what()));
+    }
+    fillAccounts();
+    if (txn && account != active_) {
+        auto first = db_->prepare("SELECT id FROM split WHERE txn_id = ?1 ORDER BY seq LIMIT 1");
+        first.bind(1, static_cast<std::int64_t>(txn));
+        navigate(account, first.step() ? first.integer(0) : 0);
+    } else {
+        const int at = txn ? model_->findTransaction(txn) : std::min(row, model_->rowCount() - 1);
+        if (at >= 0) {
+            table_->setCurrentIndex(model_->index(at, column));
+            table_->scrollTo(table_->currentIndex());
+        }
+        table_->setFocus();
+    }
+    statusBar()->showMessage((undo ? tr("Undone: %1") : tr("Redone: %1")).arg(QString::fromStdString(step.description)));
+    updateActions();
+    updateHistory();
+}
+
 void MainWindow::refreshBalances()
 {
     const auto today = QDate::currentDate();
@@ -834,6 +945,7 @@ void MainWindow::refreshBalances()
     statusBar()->showMessage(tr("%1 transactions   •   Account balances as of %2")
                                  .arg(model_->transactions()).arg(today.toString(Qt::ISODate)));
     updateActions();
+    updateHistory();
 }
 
 void MainWindow::updateActions()

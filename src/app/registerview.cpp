@@ -204,9 +204,46 @@ bool RegisterView::record()
 
 bool RegisterView::settle()
 {
+    // What's being typed in the open field counts, even before it's become
+    // a change to the row: commit it first, so it's asked about, not lost.
+    // That checks it again too: a value corrected since it was refused
+    // becomes a change.
+    QWidget* open = state() == EditingState ? delegate_->editor() : nullptr;
+    if (open)
+        commitData(open);
     const int row = model_->draftRow();
-    if (row < 0)
-        return true;
+    if (row < 0) {
+        // Nothing changed but a field that still isn't valid: correct it,
+        // or discard it.
+        auto* line = qobject_cast<QLineEdit*>(open);
+        if (!line || !line->property("rejected").toBool())
+            return true;
+        // The field closes when the box takes the focus, so keep its text,
+        // and on Cancel open it again with that text, to correct.
+        const QString text = line->text();
+        const QModelIndex at = currentIndex();
+        QTableView::closeEditor(line, QAbstractItemDelegate::NoHint);
+        QMessageBox box(QMessageBox::Question, tr("Unrecorded changes"),
+                        text.trimmed().isEmpty() ? tr("This field can't be left empty. Correct it, or discard the change.")
+                                                 : tr("“%1” isn't valid there. Correct it, or discard it.").arg(text),
+                        QMessageBox::Discard | QMessageBox::Cancel, this);
+        box.setObjectName(QStringLiteral("unrecorded"));
+        box.setDefaultButton(QMessageBox::Cancel);
+        if (box.exec() == QMessageBox::Discard) {
+            rejected_.reset();
+            return true;
+        }
+        setCurrentIndex(at);
+        if (!indexWidget(at))
+            QTableView::edit(at, EditKeyPressed, nullptr);
+        if (auto* again = qobject_cast<QLineEdit*>(indexWidget(at))) {
+            again->setText(text);
+            again->selectAll();
+            again->setProperty("rejected", true);
+            again->setFocus();
+        }
+        return false;
+    }
     if (auto* editor = QApplication::focusWidget(); state() == EditingState && editor) {
         // Keep what's being typed in the open field.
         commitData(editor);
@@ -359,12 +396,21 @@ void RegisterView::keyPressEvent(QKeyEvent* event)
     // Escape abandons the changes, even when it reaches the table rather
     // than the open field (as when Wayland hands back the focus late).
     if (key == Qt::Key_Escape && event->modifiers() == Qt::NoModifier && model_->draftRow() >= 0) {
-        if (state() == EditingState && delegate_->editor())
-            QTableView::closeEditor(delegate_->editor(), QAbstractItemDelegate::NoHint);
-        model_->discard();
+        discardDraft();
         return;
     }
     QTableView::keyPressEvent(event);
+}
+
+void RegisterView::discardDraft()
+{
+    if (state() == EditingState && delegate_->editor())
+        QTableView::closeEditor(delegate_->editor(), QAbstractItemDelegate::NoHint);
+    rejected_.reset();
+    model_->discard();
+    // The field opens again on the row, as it was.
+    if (currentIndex().isValid() && hasFocus())
+        QTableView::edit(currentIndex(), EditKeyPressed, nullptr);
 }
 
 bool RegisterView::edit(const QModelIndex& index, EditTrigger trigger, QEvent* event)
@@ -391,8 +437,26 @@ void RegisterView::focusInEvent(QFocusEvent* event)
         QTableView::edit(currentIndex(), CurrentChanged, nullptr);
 }
 
+bool RegisterView::isOpen(QWidget* editor) const
+{
+    if (!editor || state() != EditingState)
+        return false;
+    const QModelIndex at = model_->index(editor->property("registerRow").toInt(), editor->property("registerColumn").toInt());
+    return at.isValid() && indexWidget(at) == editor;
+}
+
+void RegisterView::commitData(QWidget* editor)
+{
+    // A field already closed has nothing more to give.
+    if (isOpen(editor))
+        QTableView::commitData(editor);
+}
+
 void RegisterView::closeEditor(QWidget* editor, QAbstractItemDelegate::EndEditHint hint)
 {
+    // Closed already: its late Enter mustn't record, or close it again.
+    if (!isOpen(editor))
+        return;
     const QModelIndex current = currentIndex();
     // Only the changed row's own field records or abandons it: returning to
     // that row closes the field opened on another one the same way.
@@ -499,6 +563,16 @@ bool RegisterDelegate::eventFilter(QObject* object, QEvent* event)
             && (key->key() == Qt::Key_A
                 || (key->key() == Qt::Key_X && !QSettings().value(QStringLiteral("windowsKeys"), true).toBool())))
             return true; // Not taken by the field, so the shortcut runs.
+        // Undo and Redo take back the field's typing first, then go to the
+        // window's, which works on recorded changes.
+        if (auto* line = qobject_cast<QLineEdit*>(object)) {
+            const auto chord = key->keyCombination();
+            if (chord == QKeyCombination(Qt::ControlModifier, Qt::Key_Z))
+                return !line->isUndoAvailable();
+            if (chord == QKeyCombination(Qt::ControlModifier, Qt::Key_Y)
+                || chord == QKeyCombination(Qt::ControlModifier | Qt::ShiftModifier, Qt::Key_Z))
+                return !line->isRedoAvailable();
+        }
     }
     // In the category, ":" accepts the completed name, as in Quicken. The
     // list of matches gets only that; the field gets the delegate's own

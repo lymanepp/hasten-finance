@@ -5,6 +5,7 @@
 #include "core/balances.h"
 #include "core/database.h"
 #include "core/entry.h"
+#include "core/history.h"
 #include "core/import_file.h"
 #include "core/ledger.h"
 #include "core/schema.h"
@@ -480,6 +481,558 @@ void seedTransfer(Ledger& ledger)
 // Phase 3b step 4: a split saved from its Split window. Each line keeps
 // its own transfer in step; lines left out go with their other sides; the
 // order is the window's. Checked after reopening.
+// Undo and redo (step 6): one user action at a time, in order, with both
+// sides of a transfer, tags, review items and bank matches; refused undo
+// changes nothing; it all survives a restart.
+void testUndoRedo()
+{
+    namespace fs = std::filesystem;
+    const fs::path path = fs::temp_directory_path() / "hasten-undo.hasten";
+    fs::remove(path);
+    // Every row of what undo touches, to compare whole states.
+    const auto state = [](Database& db) {
+        std::string all;
+        for (const char* sql :
+             {"SELECT group_concat(id || account_id || date || payee || memo, ';') FROM (SELECT * FROM txn ORDER BY id)",
+              "SELECT group_concat(id || '/' || txn_id || '/' || seq || '/' || ifnull(category_id, '-') || '/' || "
+              "ifnull(transfer_account_id, '-') || '/' || ifnull(partner_id, '-') || '/' || amount || memo, ';') FROM "
+              "(SELECT * FROM split ORDER BY id)",
+              "SELECT group_concat(split_id || '/' || tag_id, ';') FROM (SELECT * FROM split_tag ORDER BY split_id)",
+              "SELECT group_concat(id || kind || ifnull(txn_id, '-') || resolved, ';') FROM (SELECT * FROM review ORDER BY id)",
+              "SELECT group_concat(feed_item_id || '/' || txn_id, ';') FROM feed_match",
+              "SELECT group_concat(payee, ';') FROM (SELECT * FROM memorized_payee ORDER BY id)",
+              "SELECT group_concat(name, ';') FROM (SELECT * FROM category ORDER BY id)"}) {
+            auto query = db.prepare(sql);
+            all += (query.step() && !query.isNull(0) ? query.text(0) : std::string()) + " | ";
+        }
+        return all;
+    };
+    {
+        Database db(core::utf8Path(path));
+        Ledger ledger(db);
+        check(!core::nextUndo(db) && !core::nextRedo(db), "a new ledger has nothing to undo or redo");
+        bool threw = false;
+        try {
+            core::undo(ledger);
+        } catch (const std::runtime_error&) {
+            threw = true;
+        }
+        check(threw, "undo with nothing to undo says so");
+        setUp(ledger); // Itself a change that could be undone.
+
+        // 1. A new transfer: undo takes back both sides and the memorized
+        //    payee; redo puts them back as they were, same IDs.
+        const auto empty = state(db);
+        const auto id = core::saveEntry(ledger, core::Entry{0, 1, "2024-05-01", "", "Card payment", "may",
+                                                            core::EntryLine{std::nullopt, 2, "", -5000}});
+        const auto recorded = state(db);
+        const auto logged = db.queryInt("SELECT count(*) FROM change_log");
+        const auto step = core::nextUndo(db);
+        check(step && step->description == "new transaction Card payment, 2024-05-01" && step->transactions.size() == 2
+                  && step->transactions.front() == id,
+              "the next undo names the new transaction and both sides");
+        core::undo(ledger);
+        check(state(db) == empty, "undo takes back both sides of a transfer and its memorized payee");
+        check(core::nextRedo(db) && core::nextUndo(db)->transactions.empty(),
+              "then it can be redone, and the next undo is the setup before it");
+        core::redo(ledger);
+        check(state(db) == recorded, "redo puts back both sides as they were, with the same IDs");
+        check(db.queryInt("SELECT count(*) FROM change_log") == logged, "undo and redo aren't logged again");
+
+        // 2. In order: a change, then a deletion with its tag, review item
+        //    and bank match, each undone newest first and redone oldest first.
+        ledger.write([](Database& d) {
+            d.exec("INSERT INTO tag (id, name) VALUES (1, 'Trip');"
+                   "INSERT INTO txn (id, account_id, date, payee) VALUES (50, 1, '2024-06-01', 'Hotel');"
+                   "INSERT INTO split (id, txn_id, seq, category_id, amount) VALUES (50, 50, 0, 1, -9000), "
+                   "(51, 50, 1, NULL, -1000);"
+                   "INSERT INTO split_tag (split_id, tag_id) VALUES (50, 1);"
+                   "INSERT INTO review (id, kind, txn_id) VALUES (7, 'possible_duplicate', 50);"
+                   "INSERT INTO feed_item (id, account_id, provider, provider_txn_id, posted, amount, raw) VALUES "
+                   "(1, 1, 'test', 'x', '2024-06-02', -10000, '{}');"
+                   "INSERT INTO feed_match (feed_item_id, txn_id) VALUES (1, 50);");
+        }, Ledger::Mode::Bulk);
+        const auto imported = state(db);
+        core::saveEntry(ledger, core::Entry{50, 1, "2024-06-01", "", "Grand Hotel", "", std::nullopt});
+        const auto renamed = state(db);
+        check(core::nextUndo(db)->description == "change to Grand Hotel, 2024-06-01", "a change is named by its transaction");
+        core::deleteEntry(ledger, 50);
+        const auto deleted = state(db);
+        check(core::nextUndo(db)->description == "deleted transaction Grand Hotel, 2024-06-01", "a deletion is named");
+        core::undo(ledger);
+        check(state(db) == renamed, "undoing a deletion brings back its lines, tag, review item and bank match");
+        core::undo(ledger);
+        check(state(db) == imported, "then the change before it");
+        core::undo(ledger);
+        check(db.queryInt("SELECT count(*) FROM txn WHERE payee = 'Card payment'") == 0
+                  && db.queryInt("SELECT count(*) FROM txn WHERE id = 50") == 1,
+              "then the transfer before that, leaving what was imported (not in the history)");
+        core::redo(ledger);
+        check(state(db) == imported, "redo goes oldest first: the transfer");
+        core::redo(ledger);
+        check(state(db) == renamed, "then the change");
+        core::redo(ledger);
+        check(state(db) == deleted, "then the deletion");
+        check(!core::nextRedo(db), "until nothing is left to redo");
+
+        // 3. A new change after undo: what was undone can't be redone, and
+        //    undo passes over it.
+        core::undo(ledger); // The deletion.
+        core::saveEntry(ledger, core::Entry{0, 1, "2024-07-01", "", "Bakery", "", core::EntryLine{1, std::nullopt, "", -300}});
+        check(!core::nextRedo(db), "a new change abandons what was undone");
+        core::undo(ledger); // The bakery.
+        check(core::nextUndo(db)->description == "change to Grand Hotel, 2024-06-01",
+              "undo passes over the abandoned deletion");
+        check(core::nextRedo(db)->description == "new transaction Bakery, 2024-07-01", "and redo offers only the bakery");
+
+        // 4. A refused undo changes nothing: a category deleted, then its ID
+        //    taken by an import, can't come back.
+        core::redo(ledger); // The bakery again.
+        ledger.write([](Database& d) { d.exec("INSERT INTO category (id, name, kind) VALUES (9, 'Gifts', 'expense');"); });
+        ledger.write([](Database& d) { d.exec("DELETE FROM category WHERE id = 9;"); });
+        ledger.write([](Database& d) { d.exec("INSERT INTO category (id, name, kind) VALUES (9, 'Taken', 'expense');"); },
+                     Ledger::Mode::Bulk);
+        const auto before = state(db);
+        const auto undoable = core::nextUndo(db);
+        threw = false;
+        try {
+            core::undo(ledger);
+        } catch (const std::exception&) {
+            threw = true;
+        }
+        check(threw && state(db) == before && core::nextUndo(db)->group == undoable->group && !core::nextRedo(db),
+              "an undo that can't be done is refused, changing nothing");
+        ledger.write([](Database& d) { d.exec("DELETE FROM category WHERE id = 9;"); }, Ledger::Mode::Bulk);
+        core::undo(ledger);
+        check(db.queryInt("SELECT count(*) FROM category WHERE id = 9 AND name = 'Gifts'") == 1, "once it can, it's done");
+        check(core::nextUndo(db)->description == "new category Gifts", "a category change is named");
+        core::undo(ledger);
+    }
+    // 5. Across a restart: what can be undone and redone carries on.
+    {
+        Database db(core::utf8Path(path));
+        Ledger ledger(db);
+        const auto redoable = core::nextRedo(db);
+        check(redoable && redoable->description == "new category Gifts", "what can be redone survives a restart");
+        core::redo(ledger);
+        check(db.queryInt("SELECT count(*) FROM category WHERE name = 'Gifts'") == 1, "and redoes after it");
+        core::undo(ledger);
+        core::undo(ledger); // The bakery.
+        check(db.queryInt("SELECT count(*) FROM txn WHERE payee = 'Bakery'") == 0, "undo carries on after a restart too");
+    }
+    fs::remove(path); // Closed first: Windows can't remove an open file.
+}
+
+// The step 6 review: replay never overwrites a change made since outside
+// the history, refuses a missing row, keeps everything (and its place in
+// the history) when it refuses, and restores a category tree whole.
+void testUndoConflicts()
+{
+    namespace fs = std::filesystem;
+    const fs::path path = fs::temp_directory_path() / "hasten-undo-conflicts.hasten";
+    fs::remove(path);
+    const auto refused = [](const std::function<void()>& act) {
+        try {
+            act();
+        } catch (const std::exception&) {
+            return true;
+        }
+        return false;
+    };
+    const auto txn = [](Database& db, std::int64_t id) {
+        auto query = db.prepare("SELECT memo || '/' || cleared FROM txn WHERE id = ?1");
+        query.bind(1, id);
+        return query.step() ? query.text(0) : std::string("gone");
+    };
+    const auto kinds = [](Database& db) {
+        auto query = db.prepare("SELECT group_concat(name || '=' || kind, ' ') FROM (SELECT * FROM category "
+                                "WHERE id >= 10 ORDER BY id)");
+        return query.step() ? query.text(0) : std::string();
+    };
+    const auto bulk = [](Ledger& ledger, const std::string& sql) {
+        ledger.write([&](Database& d) { d.exec(sql); }, Ledger::Mode::Bulk);
+    };
+    {
+        Database db(core::utf8Path(path));
+        Ledger ledger(db);
+        setUp(ledger);
+        bulk(ledger, "INSERT INTO txn (id, account_id, date, payee) VALUES (60, 1, '2024-01-05', 'A'), "
+                     "(61, 1, '2024-01-06', 'B');"
+                     "INSERT INTO split (id, txn_id, seq, category_id, amount) VALUES (60, 60, 0, 1, -100), "
+                     "(61, 61, 0, 1, -200);");
+
+        // 1. Undo writes only what the action changed: a later bulk change
+        //    to another column (a reconciliation) stays.
+        ledger.write([](Database& d) { d.exec("UPDATE txn SET memo = 'note' WHERE id = 60"); });
+        bulk(ledger, "UPDATE txn SET cleared = 2 WHERE id = 60");
+        core::undo(ledger);
+        check(txn(db, 60) == "/2", "undo keeps a later change to another column");
+        core::redo(ledger);
+        check(txn(db, 60) == "note/2", "and so does redo");
+
+        // 2. The same column changed since: refused, nothing changed, still
+        //    next to undo.
+        bulk(ledger, "UPDATE txn SET memo = 'imported' WHERE id = 60");
+        const auto next = core::nextUndo(db)->group;
+        check(refused([&] { core::undo(ledger); }) && txn(db, 60) == "imported/2" && core::nextUndo(db)->group == next
+                  && !core::nextRedo(db),
+              "undo of a column changed since is refused, changing nothing");
+        bulk(ledger, "UPDATE txn SET memo = 'note' WHERE id = 60");
+
+        // 3. In one action of two rows, the conflict on the row put back
+        //    second leaves the first as it was too.
+        ledger.write([](Database& d) {
+            d.exec("UPDATE txn SET memo = 'b1' WHERE id = 61; UPDATE txn SET memo = 'a1' WHERE id = 60;");
+        });
+        bulk(ledger, "UPDATE txn SET memo = 'b2' WHERE id = 61");
+        check(refused([&] { core::undo(ledger); }) && txn(db, 60) == "a1/2" && txn(db, 61) == "b2/0",
+              "a conflict partway through an action rolls back the rows before it");
+        bulk(ledger, "UPDATE txn SET memo = 'b1' WHERE id = 61");
+        core::undo(ledger);
+        check(txn(db, 60) == "note/2" && txn(db, 61) == "/0", "once the conflict is gone, the whole action is undone");
+
+        // 4. Redo of a row deleted since: refused, and still to redo.
+        bulk(ledger, "DELETE FROM txn WHERE id = 61");
+        check(refused([&] { core::redo(ledger); }) && txn(db, 61) == "gone" && core::nextRedo(db),
+              "redo of a row deleted since is refused and stays to redo");
+
+        // 5. Undoing a new transaction changed since: refused.
+        const auto id = core::saveEntry(ledger, core::Entry{0, 1, "2024-02-01", "", "C", "", core::EntryLine{1, std::nullopt, "", -5}});
+        bulk(ledger, "UPDATE txn SET cleared = 1 WHERE id = " + std::to_string(id));
+        check(refused([&] { core::undo(ledger); }) && txn(db, id) == "/1", "undoing a transaction cleared since is refused");
+        bulk(ledger, "UPDATE txn SET cleared = 0 WHERE id = " + std::to_string(id));
+        core::undo(ledger);
+        check(txn(db, id) == "gone", "and done once it's as recorded again");
+
+        // 7. Something added since that depends on a row, a bank match or a
+        //    tag, refuses a replay that would delete the row (and it with
+        //    it). The rows put back before the refusal come back too.
+        const auto match = core::saveEntry(ledger, core::Entry{0, 1, "2024-03-01", "", "Matched", "",
+                                                               core::EntryLine{1, std::nullopt, "", -7}});
+        bulk(ledger, "INSERT INTO feed_item (id, account_id, provider, provider_txn_id, posted, amount, raw) VALUES "
+                     "(5, 1, 'test', 'm', '2024-03-01', -7, '{}');"
+                     "INSERT INTO feed_match (feed_item_id, txn_id) VALUES (5, " + std::to_string(match) + ");");
+        auto group = core::nextUndo(db)->group;
+        check(refused([&] { core::undo(ledger); }) && db.queryInt("SELECT count(*) FROM feed_match WHERE feed_item_id = 5") == 1
+                  && db.queryInt("SELECT count(*) FROM memorized_payee WHERE payee = 'Matched'") == 1
+                  && core::nextUndo(db)->group == group,
+              "undo is refused when a bank match added since would go with the transaction, changing nothing");
+        bulk(ledger, "DELETE FROM feed_match WHERE feed_item_id = 5");
+        core::undo(ledger);
+        check(txn(db, match) == "gone", "and done once the match is gone");
+        const auto tagged = core::saveEntry(ledger, core::Entry{0, 1, "2024-03-02", "", "Tagged", "",
+                                                                core::EntryLine{1, std::nullopt, "", -8}});
+        bulk(ledger, "INSERT INTO tag (id, name) VALUES (5, 'Later');"
+                     "INSERT INTO split_tag (split_id, tag_id) SELECT id, 5 FROM split WHERE txn_id = " + std::to_string(tagged));
+        check(refused([&] { core::undo(ledger); }) && txn(db, tagged) == "/0"
+                  && db.queryInt("SELECT count(*) FROM split_tag WHERE tag_id = 5") == 1,
+              "undo is refused when a tag added since would go with the line");
+        bulk(ledger, "DELETE FROM split_tag WHERE tag_id = 5");
+        core::undo(ledger);
+        // Redo of a deletion, with a match added after it was undone.
+        const auto redone = core::saveEntry(ledger, core::Entry{0, 1, "2024-03-03", "", "Redone", "",
+                                                                core::EntryLine{1, std::nullopt, "", -9}});
+        core::deleteEntry(ledger, redone);
+        core::undo(ledger);
+        bulk(ledger, "INSERT INTO feed_match (feed_item_id, txn_id) VALUES (5, " + std::to_string(redone) + ");");
+        group = core::nextRedo(db)->group;
+        check(refused([&] { core::redo(ledger); }) && txn(db, redone) == "/0"
+                  && db.queryInt("SELECT count(*) FROM feed_match WHERE feed_item_id = 5") == 1
+                  && core::nextRedo(db)->group == group,
+              "redo of a deletion is refused when a match added since would go with it, and stays to redo");
+        bulk(ledger, "DELETE FROM feed_match WHERE feed_item_id = 5");
+        core::redo(ledger);
+        check(txn(db, redone) == "gone", "and done once the match is gone");
+
+        // 8. A different transaction that took the same ID isn't the one an
+        //    action changed: undo and redo of it are refused, and stay so
+        //    even if it's made to look like the original again, as nothing
+        //    can tell the two apart.
+        const auto make = [&](int row) {
+            const auto n = std::to_string(row);
+            bulk(ledger, "INSERT INTO txn (id, account_id, date, payee) VALUES (" + n + ", 1, '2024-04-01', 'Original');"
+                         "INSERT INTO split (id, txn_id, seq, category_id, amount) VALUES (" + n + ", " + n + ", 0, 1, -100);");
+        };
+        const auto replace = [&](int row, const char* memo) {
+            const auto n = std::to_string(row);
+            bulk(ledger, "DELETE FROM txn WHERE id = " + n + ";"
+                         "INSERT INTO txn (id, account_id, date, payee, memo) VALUES (" + n + ", 1, '2024-09-09', "
+                         "'Someone else', '" + memo + "');"
+                         "INSERT INTO split (id, txn_id, seq, category_id, amount) VALUES (" + n + ", " + n + ", 0, 1, -999);");
+        };
+        const auto restore = [&](int row, const char* memo) {
+            const auto n = std::to_string(row);
+            bulk(ledger, "DELETE FROM txn WHERE id = " + n + ";"
+                         "INSERT INTO txn (id, account_id, date, payee, memo) VALUES (" + n + ", 1, '2024-04-01', "
+                         "'Original', '" + memo + "');"
+                         "INSERT INTO split (id, txn_id, seq, category_id, amount) VALUES (" + n + ", " + n + ", 0, 1, -100);");
+        };
+        make(70);
+        ledger.write([](Database& d) { d.exec("UPDATE txn SET memo = 'changed' WHERE id = 70"); });
+        replace(70, "changed");
+        group = core::nextUndo(db)->group;
+        check(refused([&] { core::undo(ledger); }) && txn(db, 70) == "changed/0" && core::nextUndo(db)->group == group,
+              "undo of a change to a transaction whose ID another took is refused");
+        restore(70, "changed");
+        check(refused([&] { core::undo(ledger); }) && txn(db, 70) == "changed/0" && core::nextUndo(db)->group == group,
+              "and still refused when it's made to look like the original again");
+        make(71);
+        ledger.write([](Database& d) { d.exec("UPDATE txn SET memo = 'changed' WHERE id = 71"); });
+        core::undo(ledger);
+        check(txn(db, 71) == "/0", "another transaction's change undoes");
+        replace(71, "");
+        group = core::nextRedo(db)->group;
+        check(refused([&] { core::redo(ledger); }) && txn(db, 71) == "/0" && core::nextRedo(db)->group == group,
+              "redo of it is refused once another took its ID, and stays to redo");
+
+        // 9. A transaction deleted in bulk and put back with the same ID and
+        //    header but other lines is another purchase: undo and redo of a
+        //    change older than that are refused, also after reopening. A
+        //    reconciliation alone (test 1) still doesn't refuse.
+        const auto seed = [&](std::int64_t first) {
+            bulk(ledger, "DELETE FROM txn WHERE id = 80;"
+                         "INSERT INTO txn (id, account_id, date, payee, memo) VALUES (80, 1, '2026-01-01', 'Shop', 'before');"
+                         "INSERT INTO split (id, txn_id, seq, category_id, amount) VALUES (80, 80, 0, 1, "
+                         + std::to_string(first) + "), (81, 80, 1, 1, -50);");
+        };
+        const auto replaceSplits = [&](const char* memo) {
+            bulk(ledger, std::string("DELETE FROM txn WHERE id = 80;"
+                                     "INSERT INTO txn (id, account_id, date, payee, memo) VALUES (80, 1, '2026-01-01', 'Shop', '")
+                             + memo + "');"
+                                      "INSERT INTO split (id, txn_id, seq, category_id, amount) VALUES (80, 80, 0, 1, -2000), "
+                                      "(81, 80, 1, 1, -50);");
+        };
+        const auto total = [&] { return db.queryInt("SELECT sum(amount) FROM split WHERE txn_id = 80"); };
+        seed(-100);
+        ledger.write([](Database& d) { d.exec("UPDATE txn SET memo = 'after' WHERE id = 80"); });
+        replaceSplits("after");
+        group = core::nextUndo(db)->group;
+        check(refused([&] { core::undo(ledger); }) && txn(db, 80) == "after/0" && total() == -2050
+                  && core::nextUndo(db)->group == group,
+              "undo of a memo change is refused once the transaction was replaced in bulk, other lines and all");
+        seed(-100);
+        ledger.write([](Database& d) { d.exec("UPDATE txn SET memo = 'after' WHERE id = 80"); });
+        core::undo(ledger);
+        check(txn(db, 80) == "before/0", "a later transaction's memo change undoes");
+        replaceSplits("before");
+        group = core::nextRedo(db)->group;
+        check(refused([&] { core::redo(ledger); }) && txn(db, 80) == "before/0" && total() == -2050
+                  && core::nextRedo(db)->group == group,
+              "redo is refused too, and stays to redo");
+        {
+            Database again(core::utf8Path(path)); // As after a restart.
+            Ledger reopened(again);
+            check(refused([&] { core::redo(reopened); }) && total() == -2050 && core::nextRedo(again)->group == group,
+                  "and after reopening");
+        }
+
+        // 10. INSERT OR REPLACE deletes the row it replaces too, and rows
+        //     with two-column keys (prices, tags on lines) are told apart by
+        //     both: deleting one in bulk doesn't block undo of another, and
+        //     putting one back doesn't clear another's record.
+        seed(-100);
+        ledger.write([](Database& d) { d.exec("UPDATE txn SET memo = 'after' WHERE id = 80"); });
+        const auto orReplace = [&](const char* memo) {
+            bulk(ledger, std::string("INSERT OR REPLACE INTO txn (id, account_id, date, payee, memo) VALUES "
+                                     "(80, 1, '2026-01-01', 'Shop', '") + memo + "');"
+                         "INSERT INTO split (id, txn_id, seq, category_id, amount) VALUES (80, 80, 0, 1, -2000), "
+                         "(81, 80, 1, 1, -50);");
+        };
+        orReplace("after");
+        check(db.queryInt("SELECT group_id FROM outside_delete WHERE table_name = 'txn' AND row_key = '[80]'")
+                  > core::nextUndo(db)->group,
+              "INSERT OR REPLACE records the transaction it replaced");
+        group = core::nextUndo(db)->group;
+        check(refused([&] { core::undo(ledger); }) && txn(db, 80) == "after/0" && total() == -2050
+                  && core::nextUndo(db)->group == group,
+              "undo is refused after a transaction was replaced by INSERT OR REPLACE");
+        seed(-100);
+        ledger.write([](Database& d) { d.exec("UPDATE txn SET memo = 'after' WHERE id = 80"); });
+        core::undo(ledger);
+        orReplace("before");
+        group = core::nextRedo(db)->group;
+        check(refused([&] { core::redo(ledger); }) && txn(db, 80) == "before/0" && total() == -2050
+                  && core::nextRedo(db)->group == group,
+              "and so is redo");
+
+        // Prices: two days for one security.
+        bulk(ledger, "INSERT INTO security (id, name) VALUES (9, 'Fund');"
+                     "INSERT INTO price (security_id, date, price, source) VALUES "
+                     "(9, '2026-01-01', 1000000, 'manual'), (9, '2026-01-02', 2000000, 'manual');");
+        const auto price = [&](const char* date) {
+            auto query = db.prepare("SELECT price FROM price WHERE security_id = 9 AND date = ?1");
+            query.bind(1, std::string(date));
+            return query.step() ? query.integer(0) : -1;
+        };
+        ledger.write([](Database& d) { d.exec("UPDATE price SET price = 1500000 WHERE security_id = 9 AND date = '2026-01-01'"); });
+        bulk(ledger, "DELETE FROM price WHERE security_id = 9 AND date = '2026-01-02'");
+        core::undo(ledger);
+        check(price("2026-01-01") == 1000000, "deleting another day's price in bulk doesn't block undo of this one's");
+        core::redo(ledger);
+        check(price("2026-01-01") == 1500000, "or redo");
+        bulk(ledger, "DELETE FROM price WHERE security_id = 9 AND date = '2026-01-01';"
+                     "INSERT INTO price (security_id, date, price, source) VALUES (9, '2026-01-01', 1500000, 'import');"
+                     "INSERT INTO price (security_id, date, price, source) VALUES (9, '2026-01-02', 2000000, 'import');");
+        group = core::nextUndo(db)->group;
+        check(refused([&] { core::undo(ledger); }) && price("2026-01-01") == 1500000 && core::nextUndo(db)->group == group,
+              "but replacing the same day's price in bulk does");
+
+        // Tags: B on a line in bulk, then A added normally.
+        const auto line = std::to_string(db.queryInt("SELECT id FROM split WHERE txn_id = 80 AND seq = 0"));
+        bulk(ledger, "INSERT INTO tag (id, name) VALUES (6, 'A'), (7, 'B');"
+                     "INSERT INTO split_tag (split_id, tag_id) VALUES (" + line + ", 7);");
+        ledger.write([&](Database& d) { d.exec("INSERT INTO split_tag (split_id, tag_id) VALUES (" + line + ", 6)"); });
+        bulk(ledger, "DELETE FROM split_tag WHERE tag_id = 7");
+        const auto tags = [&] { return db.queryInt("SELECT count(*) FROM split_tag WHERE split_id = " + line); };
+        core::undo(ledger);
+        check(tags() == 0, "removing another tag in bulk doesn't block undo of adding this one");
+        core::redo(ledger);
+        check(tags() == 1, "or redo");
+        // A deleted in bulk with B; history puts nothing back of B's.
+        bulk(ledger, "DELETE FROM split_tag WHERE tag_id = 6;"
+                     "INSERT INTO split_tag (split_id, tag_id) VALUES (" + line + ", 6), (" + line + ", 7);"
+                     "DELETE FROM split_tag WHERE tag_id = 7;");
+        group = core::nextUndo(db)->group;
+        check(refused([&] { core::undo(ledger); }) && tags() == 1 && core::nextUndo(db)->group == group,
+              "but the same tag replaced in bulk does");
+        check(db.queryInt("SELECT count(*) FROM outside_delete WHERE table_name = 'split_tag' AND row_key = '[" + line
+                          + ",7]'") == 1,
+              "each tag is recorded by its whole key");
+        {
+            Database again(core::utf8Path(path)); // As after a restart.
+            Ledger reopened(again);
+            check(refused([&] { core::undo(reopened); }) && core::nextUndo(again)->group == group,
+                  "still refused after reopening");
+        }
+        // Putting one key back clears only its own record.
+        bulk(ledger, "INSERT INTO price (security_id, date, price, source) VALUES (9, '2026-01-03', 3000000, 'manual')");
+        ledger.write([](Database& d) { d.exec("DELETE FROM price WHERE security_id = 9 AND date = '2026-01-03'"); });
+        core::undo(ledger); // The history puts the 3rd back: its own again.
+        check(price("2026-01-03") == 3000000
+                  && db.queryInt("SELECT count(*) FROM outside_delete WHERE table_name = 'price' AND row_key = '[9,\"2026-01-01\"]'") == 1,
+              "the history putting one day's price back keeps another day's record");
+
+        // 6. A category tree: a parent's kind carries to every subcategory;
+        //    undo and redo restore the tree whole.
+        ledger.write([](Database& d) {
+            d.exec("INSERT INTO category (id, parent_id, name, kind) VALUES (10, NULL, 'Home', 'expense'), "
+                   "(11, 10, 'Repairs', 'expense'), (12, 10, 'Garden', 'expense'), (13, 11, 'Roof', 'expense');");
+        });
+        ledger.write([](Database& d) { d.exec("UPDATE category SET kind = 'income' WHERE id = 10"); });
+        check(kinds(db) == "Home=income Repairs=income Garden=income Roof=income", "a parent's kind carries down");
+        core::undo(ledger);
+        check(kinds(db) == "Home=expense Repairs=expense Garden=expense Roof=expense",
+              "undo restores a parent's kind and every subcategory's");
+        core::redo(ledger);
+        check(kinds(db) == "Home=income Repairs=income Garden=income Roof=income", "and redo changes them all again");
+        core::undo(ledger);
+        check(refused([&] {
+                  ledger.write([](Database& d) { d.exec("UPDATE category SET kind = 'income' WHERE id = 13"); });
+              }),
+              "a subcategory of a different kind is still refused");
+    }
+    // After reopening: a refused redo is still there, and the tree carries on.
+    {
+        Database db(core::utf8Path(path));
+        Ledger ledger(db);
+        check(core::nextRedo(db) && core::nextRedo(db)->description == "change to category Home", "what can be redone survives a restart");
+        core::redo(ledger);
+        check(kinds(db) == "Home=income Repairs=income Garden=income Roof=income", "redo after a restart");
+        core::undo(ledger);
+        check(kinds(db) == "Home=expense Repairs=expense Garden=expense Roof=expense", "undo after a restart");
+    }
+    fs::remove(path);
+}
+
+// A ledger made by an early development build of version 6, which kept a
+// deleted row by one key column (row_id): opening it backs it up and
+// converts it, keeping its records (one of a price as covering the
+// security's every date) and its history.
+void testEarlySixUpgrade()
+{
+    namespace fs = std::filesystem;
+    const fs::path path = fs::temp_directory_path() / "hasten-early-six.hasten";
+    const auto clean = [&] {
+        for (const auto& entry : fs::directory_iterator(path.parent_path()))
+            if (entry.path().filename().string().rfind(path.filename().string(), 0) == 0)
+                fs::remove(entry.path());
+    };
+    clean();
+    const auto bulk = [](Ledger& ledger, const std::string& sql) {
+        ledger.write([&](Database& d) { d.exec(sql); }, Ledger::Mode::Bulk);
+    };
+    std::int64_t memoGroup = 0;
+    {
+        Database db(core::utf8Path(path));
+        Ledger ledger(db);
+        bulk(ledger, "INSERT INTO account (id, name, kind) VALUES (1, 'Checking', 'bank');"
+                     "INSERT INTO category (id, name, kind) VALUES (1, 'Food', 'expense');"
+                     "INSERT INTO security (id, name) VALUES (9, 'Fund');"
+                     "INSERT INTO price (security_id, date, price, source) VALUES (9, '2026-01-01', 1000000, 'manual');"
+                     "INSERT INTO txn (id, account_id, date, payee) VALUES (91, 1, '2026-01-05', 'Shop');"
+                     "INSERT INTO split (id, txn_id, seq, category_id, amount) VALUES (91, 91, 0, 1, -100);");
+        ledger.write([](Database& d) { d.exec("UPDATE price SET price = 1500000 WHERE security_id = 9"); });
+        ledger.write([](Database& d) { d.exec("UPDATE txn SET memo = 'after' WHERE id = 91"); });
+        memoGroup = core::nextUndo(db)->group;
+        // The early layout, with a record of a price and of another
+        // transaction deleted after both changes.
+        std::vector<std::string> triggers;
+        for (auto query = db.prepare("SELECT name FROM sqlite_schema WHERE type = 'trigger' AND name GLOB '*_outside_delete'");
+             query.step();)
+            triggers.push_back(query.text(0));
+        for (const auto& name : triggers)
+            db.exec("DROP TRIGGER " + name);
+        db.exec("DROP TABLE outside_delete;"
+                "CREATE TABLE outside_delete (table_name TEXT NOT NULL, row_id INTEGER NOT NULL, group_id INTEGER NOT NULL, "
+                "PRIMARY KEY (table_name, row_id)) STRICT, WITHOUT ROWID;"
+                "CREATE TRIGGER txn_outside_delete AFTER DELETE ON txn WHEN (SELECT logging = 0 AND indexing = 0 FROM "
+                "session_state) BEGIN INSERT OR REPLACE INTO outside_delete (table_name, row_id, group_id) SELECT 'txn', "
+                "OLD.id, group_id FROM session_state; END;"
+                "INSERT INTO outside_delete SELECT 'price', 9, group_id + 1 FROM session_state;"
+                "INSERT INTO outside_delete SELECT 'txn', 80, group_id + 1 FROM session_state;");
+        check(triggers.size() == 15, "a version 6 ledger has a deletion trigger per logged table");
+    }
+    {
+        Database db(core::utf8Path(path));
+        Ledger ledger(db);
+        check(fs::exists(fs::path(path.string() + ".before-upgrade-6")), "an early version 6 ledger is backed up first");
+        check(db.queryInt("SELECT count(*) FROM pragma_table_info('outside_delete') WHERE name = 'row_id'") == 0
+                  && db.queryInt("SELECT count(*) FROM sqlite_schema WHERE type = 'trigger' AND name GLOB '*_outside_delete'") == 15
+                  && db.queryInt("PRAGMA user_version") == 6,
+              "and converted to whole keys, every trigger in place");
+        check(db.queryInt("SELECT count(*) FROM outside_delete WHERE (table_name, row_key) IN "
+                          "(VALUES ('price', '[9,\"*\"]'), ('txn', '[80]'))") == 2,
+              "its records kept, a price's as covering every date");
+        check(core::nextUndo(db) && core::nextUndo(db)->group == memoGroup, "its history kept");
+        core::undo(ledger);
+        check(db.queryInt("SELECT count(*) FROM txn WHERE id = 91 AND memo = ''") == 1,
+              "a change to a row it has no record of undoes");
+        check([&] {
+                  try {
+                      core::undo(ledger);
+                  } catch (const std::exception&) {
+                      return db.queryInt("SELECT price FROM price WHERE security_id = 9") == 1500000;
+                  }
+                  return false;
+              }(),
+              "a price whose date the record lost is refused, changing nothing");
+        bulk(ledger, "DELETE FROM txn WHERE id = 91");
+        check(db.queryInt("SELECT count(*) FROM outside_delete WHERE table_name = 'txn' AND row_key = '[91]'") == 1,
+              "and the new triggers record by whole key");
+    }
+    {
+        Database db(core::utf8Path(path)); // Opened again: converted once.
+        Ledger ledger(db);
+        check(!fs::exists(fs::path(path.string() + ".before-upgrade-6-2")), "converted only once");
+        const auto id = core::saveEntry(ledger, core::Entry{0, 1, "2026-02-01", "", "Cafe", "",
+                                                            core::EntryLine{1, std::nullopt, "", -100}});
+        core::undo(ledger);
+        core::redo(ledger);
+        check(db.queryInt("SELECT count(*) FROM txn WHERE id = " + std::to_string(id)) == 1, "undo and redo work after");
+    }
+    clean();
+}
+
 // Payee autofill: what a payee recalls, and memorizing new ones.
 void testPayeeAutofill()
 {
@@ -857,7 +1410,10 @@ int main()
                                      Test{"opening balance memo", testOpeningBalanceMemo},
                                      Test{"amount limits", testTransferAmountLimits},
                                      Test{"split entries", testSplitEntries},
-                                     Test{"payee autofill", testPayeeAutofill}}) {
+                                     Test{"payee autofill", testPayeeAutofill},
+                                     Test{"undo and redo", testUndoRedo},
+                                     Test{"undo conflicts", testUndoConflicts},
+                                     Test{"early version 6", testEarlySixUpgrade}}) {
         try {
             test();
         } catch (const std::exception& error) {

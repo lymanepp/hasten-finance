@@ -39,11 +39,18 @@ private:
         std::int64_t balance; // Cents, including holdings at market value.
     };
     void fillAccounts();
+    // Every account, grouped and ordered as the list shows them, with balances.
+    static std::vector<AccountRow> accountRowsOf(core::Database& db);
+    // Edit → Undo and Redo: one recorded change at a time (decision 7).
+    void undoOrRedo(bool undo);
+    void updateHistory();
     void find(int direction, bool fromCurrent);
     void goToDate();
     void followTransfer();
     void showSplit(int row, int part, bool choosing = false);
     QAction* split_;
+    QAction* undo_ = nullptr;
+    QAction* redo_ = nullptr;
     QAction* remove_;
     QWidget* findBar_;
     QLineEdit* findText_;

@@ -1,3 +1,8 @@
+-- A row INSERT OR REPLACE removes runs the delete triggers too, so the
+-- edit history and migration 6's record of bulk deletions see it. The one
+-- trigger that writes a table with triggers, category_kind_cascade, stops
+-- where the kind is already the parent's.
+PRAGMA recursive_triggers = ON;
 -- SPDX-License-Identifier: GPL-3.0-or-later
 -- Run on every connection by core::Ledger; not part of the saved schema.
 --

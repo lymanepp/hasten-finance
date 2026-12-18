@@ -40,7 +40,11 @@ public:
     // index once at the end. The settings are changed and put back inside
     // the write's own transaction, so a failure or a crash can't leave them
     // off.
-    enum class Mode { Normal, Bulk };
+    // A replay, undo or redo putting back changes already in the history,
+    // isn't logged again, and leaves what can be redone as it is. A normal
+    // write that changes anything logged abandons what was undone: it can
+    // no longer be redone.
+    enum class Mode { Normal, Bulk, Replay };
 
     // Runs `change`, then commits it, or throws RefusedChange or
     // DatabaseError with nothing saved.

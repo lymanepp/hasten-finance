@@ -29,6 +29,8 @@ public:
     // Keeps what's typed in the open field, and closes it: before a window
     // such as the Split window works on the same transaction.
     void commitField();
+    // Abandons the row's unrecorded changes, as Escape does.
+    void discardDraft();
     // Ctrl+N: starts a new transaction in the blank row.
     void newTransaction();
     // Deletes the current transaction, after asking.
@@ -47,6 +49,11 @@ protected:
     void keyPressEvent(QKeyEvent* event) override;
     bool edit(const QModelIndex& index, EditTrigger trigger, QEvent* event) override;
     void closeEditor(QWidget* editor, QAbstractItemDelegate::EndEditHint hint) override;
+    void commitData(QWidget* editor) override;
+    // Whether `editor` is the field open in the register now: Qt handles a
+    // field's Enter on the next turn of the event loop, by which time the
+    // field may have been closed, as by Redo asking about the row.
+    bool isOpen(QWidget* editor) const;
     void currentChanged(const QModelIndex& current, const QModelIndex& previous) override;
     void focusInEvent(QFocusEvent* event) override;
 
