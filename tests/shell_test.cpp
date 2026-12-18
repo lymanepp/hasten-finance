@@ -505,7 +505,8 @@ private slots:
                 file.exec(R"(
                     INSERT INTO account(id,name,kind) VALUES (1,'Checking','bank'),(2,'Card','credit_card');
                     INSERT INTO category(id,name,kind,parent_id) VALUES
-                      (1,'Groceries','expense',NULL),(2,'Auto','expense',NULL),(3,'Fuel','expense',2);
+                      (1,'Groceries','expense',NULL),(2,'Auto','expense',NULL),(3,'Fuel','expense',2),
+                      (4,'Charity','expense',NULL),(5,'Cash Contrib','expense',4);
                     INSERT INTO txn(id,account_id,date,payee) VALUES (1,1,'2025-01-02','Opening'),
                       (2,1,'2025-02-01','Card payment'),(3,2,'2025-02-01','Card payment'),(4,1,'2025-02-10','Shop');
                     INSERT INTO split(id,txn_id,seq,category_id,transfer_account_id,partner_id,amount) VALUES
@@ -700,6 +701,19 @@ private slots:
                        "JOIN split s ON s.txn_id = t.id JOIN category c ON c.id = s.category_id "
                        "JOIN category p ON p.id = c.parent_id WHERE t.payee = 'Hardware'"),
                      QStringLiteral("expense Home:Repairs -4000"));
+
+        // 4a. ":" accepts the completed category name, as in Quicken.
+        QTest::keyClick(focused(table), Qt::Key_N, Qt::ControlModifier);
+        tab();
+        tab();
+        tab();
+        QCOMPARE(table->currentIndex().column(), int(RegisterModel::Category));
+        QTest::keyClicks(field(), QStringLiteral("Char:Ca"));
+        QCOMPARE(field()->text(), QStringLiteral("Charity:Cash Contrib"));
+        tab();
+        QCOMPARE(model->index(model->rowCount() - 1, RegisterModel::Category).data().toString(),
+                 QStringLiteral("Charity:Cash Contrib"));
+        QTest::keyClick(field(), Qt::Key_Escape);
 
         // 4b. A transfer typed as [Account], completing the name: the other
         //     side appears in that account, and follows a change of amount.

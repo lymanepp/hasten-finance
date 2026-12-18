@@ -414,6 +414,20 @@ bool RegisterDelegate::eventFilter(QObject* object, QEvent* event)
                 || (key->key() == Qt::Key_X && !QSettings().value(QStringLiteral("windowsKeys"), true).toBool())))
             return true; // Not taken by the field, so the shortcut runs.
     }
+    // In the category, ":" accepts the completed name, as in Quicken:
+    // "Char" showing "Charity" becomes "Charity:", so C, h, a, r, :, C, a
+    // reaches "Charity:Cash Contrib".
+    if (event->type() == QEvent::KeyPress) {
+        auto* key = static_cast<QKeyEvent*>(event);
+        auto* edit = qobject_cast<QLineEdit*>(object);
+        if (key->text() == QStringLiteral(":") && edit && edit->completer() && edit->hasSelectedText()
+            && edit->selectionEnd() == edit->text().size()) {
+            const QString full = edit->text();
+            const qsizetype end = full.indexOf(QLatin1Char(':'), edit->selectionStart());
+            edit->setText((end < 0 ? full : full.left(end)) + QLatin1Char(':'));
+            return true;
+        }
+    }
     return QStyledItemDelegate::eventFilter(object, event);
 }
 
