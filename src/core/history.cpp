@@ -288,6 +288,15 @@ bool replay(Database& db, std::int64_t group,
     std::set<std::string> replayed; // Every row this replay deletes or changes.
     for (const auto& [table, states] : changes) {
         checkTable(table);
+        // Check the original ledger before any part of this step can
+        // change a cleared flag or cascade a match deletion.
+        if (table == "feed_match") {
+            auto reconciled = db.prepare("SELECT 1 FROM txn WHERE cleared=2 AND id IN "
+                                         "(json_extract(nullif(?1,''),'$.txn_id'),json_extract(nullif(?2,''),'$.txn_id'))");
+            reconciled.bind(1, states.first).bind(2, states.second);
+            if (reconciled.step())
+                throw std::runtime_error("This can't be " + verb + " because the matched transaction is reconciled.");
+        }
         const auto key = primaryKey(db, table);
         present.push_back(states.second.empty() && matches(db, table, key, {}, states.first));
         if (!states.first.empty())

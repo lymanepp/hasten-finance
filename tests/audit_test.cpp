@@ -246,6 +246,28 @@ void keptAccount()
     fs::remove(path);
 }
 
+void reconciledReplay()
+{
+    for (int initial : {1, 0}) {
+        for (bool reverse : {false, true}) {
+            Book b;
+            b.db.exec("INSERT INTO txn(id,account_id,date) VALUES(1,1,'2026-02-01');"
+                      "INSERT INTO split(txn_id,seq,amount) VALUES(1,0,-1000)");
+            b.db.prepare("UPDATE txn SET cleared=?1").bind(1, initial).run();
+            core::match(b.ledger, 1, 1);
+            if (reverse) {
+                core::unmatch(b.ledger, 1);
+                core::undo(b.ledger);
+            }
+            b.ledger.write([](auto& d) { d.exec("UPDATE txn SET cleared=2"); }, core::Ledger::Mode::Bulk);
+            refused([&] { reverse ? core::redo(b.ledger) : core::undo(b.ledger); });
+            CHECK(b.db.queryInt("SELECT count(*) FROM feed_match") == 1);
+            CHECK(b.db.queryInt("SELECT count(*) FROM feed_match_state") == 1);
+            CHECK(b.db.queryInt("SELECT cleared FROM txn") == 2);
+        }
+    }
+}
+
 } // namespace
 
 int main()
@@ -265,5 +287,6 @@ int main()
     run("overlap", overlap);
     run("conflicts", conflicts);
     run("keptAccount", keptAccount);
+    run("reconciledReplay", reconciledReplay);
     return failures;
 }
