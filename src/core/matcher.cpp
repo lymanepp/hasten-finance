@@ -29,6 +29,7 @@
 #include <cstdio>
 #include <map>
 #include <numeric>
+#include <sstream>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -52,7 +53,9 @@ constexpr std::size_t kMaxComponentItems = 150; // Bigger groups are never auto-
 int dayNumber(const std::string& date)
 {
     int y = 0, m = 0, d = 0;
-    if (std::sscanf(date.c_str(), "%d-%d-%d", &y, &m, &d) != 3)
+    char dash1 = 0, dash2 = 0;
+    std::istringstream in(date);
+    if (!(in >> y >> dash1 >> m >> dash2 >> d) || dash1 != '-' || dash2 != '-')
         return 0;
     const std::chrono::year_month_day ymd{std::chrono::year{y}, std::chrono::month{static_cast<unsigned>(m)},
                                           std::chrono::day{static_cast<unsigned>(d)}};

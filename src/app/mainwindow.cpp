@@ -376,7 +376,15 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
     openLedger({});
 }
 
-MainWindow::~MainWindow() = default;
+MainWindow::~MainWindow()
+{
+    // A feed worker still on the network is let go to finish alone (its results
+    // go nowhere: the window's slot is disconnected with it); finished ones are deleted here.
+    for (auto* thread : findChildren<QThread*>(Qt::FindDirectChildrenOnly)) {
+        if (!thread->wait(3000))
+            thread->setParent(nullptr); // It deletes itself when it ends
+    }
+}
 
 void MainWindow::closeEvent(QCloseEvent* event)
 {
@@ -1083,6 +1091,7 @@ void MainWindow::connectSimpleFin()
         statusBar()->showMessage(tr("Connected to SimpleFIN."), 5000);
         downloadNow(true); // Then the person chooses what each account is
     });
+    thread->setParent(this);
     thread->start();
 }
 
@@ -1145,6 +1154,7 @@ void MainWindow::downloadNow(bool thenReview)
         if (thenReview)
             reviewNewAccounts();
     });
+    thread->setParent(this);
     thread->start();
 }
 
