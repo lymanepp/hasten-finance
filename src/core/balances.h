@@ -8,9 +8,12 @@
 #include <map>
 #include <optional>
 #include <string>
-#include <string>
 
 namespace core {
+
+// Keep original amounts for editing and history. Financial queries use only
+// contributing transactions, including when replaying investment actions.
+inline const std::string kContributes = "t.void = 0";
 
 std::string isoDate(Date date); // "2026-12-16"
 

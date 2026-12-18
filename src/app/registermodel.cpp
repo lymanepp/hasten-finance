@@ -2,6 +2,7 @@
 #include "registermodel.h"
 #include "dateedit.h"
 #include "core/database.h"
+#include "core/balances.h"
 #include "core/entry.h"
 #include "core/ledger.h"
 #include "core/money.h"
@@ -65,7 +66,7 @@ void RegisterModel::load(core::Ledger& ledger, qint64 account)
                t.num, t.cleared, ifnull(s.category_id, 0), i.txn_id IS NOT NULL, s.transfer_account_id IS NOT NULL,
                p.id IS NOT NULL AND ((SELECT count(*) FROM split WHERE txn_id = p.txn_id) > 1
                                      OR EXISTS (SELECT 1 FROM invest WHERE txn_id = p.txn_id)),
-               EXISTS (SELECT 1 FROM feed_match WHERE txn_id=t.id)
+               EXISTS (SELECT 1 FROM feed_match WHERE txn_id=t.id), )" + core::kContributes + R"(
         FROM txn t LEFT JOIN split s ON s.txn_id=t.id
         LEFT JOIN invest i ON i.txn_id=t.id
         LEFT JOIN security sec ON sec.id=i.security_id
@@ -78,7 +79,7 @@ void RegisterModel::load(core::Ledger& ledger, qint64 account)
     query.bind(1, static_cast<std::int64_t>(account));
     std::vector<Row> rows;
     core::Money cash, total;
-    bool anyAmount = false;
+    bool anyAmount = false, contributes = false;
     // Fills in the finished row's summary columns.
     const auto finish = [&] {
         if (rows.empty())
@@ -91,7 +92,8 @@ void RegisterModel::load(core::Ledger& ledger, qint64 account)
         row.cents = total.cents();
         row.hasAmount = anyAmount;
         row.amount = anyAmount ? money(total.cents()) : QString{};
-        cash += total;
+        if (contributes)
+            cash += total;
         row.balance = QString::fromStdString(cash.toString());
     };
     while (query.step()) {
@@ -108,6 +110,7 @@ void RegisterModel::load(core::Ledger& ledger, qint64 account)
             row.cleared = static_cast<int>(query.integer(12));
             row.invest = query.integer(14) != 0;
             row.matched = query.integer(17) != 0;
+            contributes = query.integer(18) != 0;
             rows.push_back(std::move(row));
         }
         const auto amount = core::Money::fromCents(query.integer(9));

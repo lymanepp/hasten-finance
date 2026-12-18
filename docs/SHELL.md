@@ -16,7 +16,7 @@ The File menu holds:
 
 - **New…**: a name and folder (`Documents/Hasten` by default), starting from an empty ledger or from Quicken data. A Quicken start imports a QIF export, checks it and, given Quicken's reports, compares balances and holdings, all before anything is saved. An existing file is never replaced.
 - **Open…** (Ctrl+O) opens an existing ledger for editing and checks whether it needs a [daily backup](#register-editing-phase-3b).
-- **Import…**: transactions into the open ledger, from files and downloads. Inactive until Phase 4. Converting from Quicken belongs to New.
+- **Import…**: Bank-file import (OFX, QFX and CSV) is deferred until after cutover. Converting from Quicken belongs to New.
 - **Connect to SimpleFIN…**, **Download Now** and **Connect Accounts…**: no shortcuts. Connecting takes a setup token and keeps what it returns in the system's credential store, never the ledger. Download Now fetches, stores and tells you in the status bar, without a box, when the provider has new accounts; Review there, or Connect Accounts, links, creates or ignores each one.
 - **Recent ledgers**: up to nine, newest first, numbered for Alt+F then a digit. Names show without ".hasten", with the folder added when two share a name (as much of it as tells them apart, such as `Old/Family`); the open ledger is ticked, and stays ticked when another fails to open; the full path is the tip. Choosing a missing one offers to remove it from the list.
 - **Exit**: Ctrl+Q on Linux, Alt+F4 on Windows.

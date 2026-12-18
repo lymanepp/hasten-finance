@@ -23,6 +23,7 @@ Item pending(Database& db, Id item)
 {
     auto q = db.prepare("SELECT account_id,posted,amount,description FROM feed_item WHERE id=?1 "
                         "AND NOT EXISTS (SELECT 1 FROM feed_match WHERE feed_item_id=?1) "
+                        "AND NOT EXISTS (SELECT 1 FROM feed_conflict WHERE feed_item_id=?1) "
                         "AND NOT EXISTS (SELECT 1 FROM feed_ignore WHERE feed_item_id=?1)");
     q.bind(1, item);
     if (!q.step())
@@ -139,22 +140,25 @@ void restore(Ledger& ledger, Id item)
     });
 }
 
+void releaseMatch(Database& db, Id txn)
+{
+    auto q = db.prepare("SELECT t.cleared,s.prior_cleared FROM feed_match m JOIN txn t ON t.id=m.txn_id "
+                        "LEFT JOIN feed_match_state s USING(feed_item_id) WHERE t.id=?1");
+    q.bind(1, txn);
+    if (!q.step() || q.integer(0) == 2)
+        throw std::invalid_argument("Choose a matched transaction that hasn't been reconciled.");
+    // Pre-migration links have no saved status. Leave it intact.
+    const auto prior = q.optionalInteger(1);
+    if (q.step())
+        throw std::invalid_argument("This transaction has multiple legacy matches.");
+    db.prepare("DELETE FROM feed_match WHERE txn_id=?1").bind(1, txn).run();
+    if (prior)
+        db.prepare("UPDATE txn SET cleared=?1 WHERE id=?2 AND cleared<>?1").bind(1, *prior).bind(2, txn).run();
+}
+
 void unmatch(Ledger& ledger, Id txn)
 {
-    ledger.write([&](Database& db) {
-        auto q = db.prepare("SELECT t.cleared,s.prior_cleared FROM feed_match m JOIN txn t ON t.id=m.txn_id "
-                            "LEFT JOIN feed_match_state s USING(feed_item_id) WHERE t.id=?1");
-        q.bind(1, txn);
-        if (!q.step() || q.integer(0) == 2)
-            throw std::invalid_argument("Choose a matched transaction that hasn't been reconciled.");
-        // Pre-migration links have no saved status. Leave it intact.
-        const auto prior = q.optionalInteger(1);
-        if (q.step())
-            throw std::invalid_argument("This transaction has multiple legacy matches.");
-        db.prepare("DELETE FROM feed_match WHERE txn_id=?1").bind(1, txn).run();
-        if (prior)
-            db.prepare("UPDATE txn SET cleared=?1 WHERE id=?2 AND cleared<>?1").bind(1, *prior).bind(2, txn).run();
-    });
+    ledger.write([&](Database& db) { releaseMatch(db, txn); });
 }
 
 void learnDownloadName(Database& db, Id txn, const std::string& payee)

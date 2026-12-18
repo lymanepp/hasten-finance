@@ -93,3 +93,7 @@ add_test(NAME matcher COMMAND matcher_test)
 add_executable(download_test download_test.cpp)
 target_link_libraries(download_test PRIVATE core project_options)
 add_test(NAME download COMMAND download_test)
+
+add_executable(audit_test audit_test.cpp)
+target_link_libraries(audit_test PRIVATE core project_options)
+add_test(NAME audit COMMAND audit_test)

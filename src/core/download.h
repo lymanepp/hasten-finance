@@ -12,6 +12,8 @@ void ignore(Ledger& ledger, std::int64_t item);
 void restore(Ledger& ledger, std::int64_t item);
 std::size_t acceptAll(Ledger& ledger, std::int64_t account);
 void unmatch(Ledger& ledger, std::int64_t txn);
+// Inside an existing write, with the same reconciliation guard as Unmatch.
+void releaseMatch(Database& db, std::int64_t txn);
 void editRule(Ledger& ledger, std::int64_t id, const RenameRule& rule);
 void removeRule(Ledger& ledger, std::int64_t id);
 

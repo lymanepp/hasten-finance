@@ -6,6 +6,7 @@
 #include <QElapsedTimer>
 #include <QTableWidget>
 #include <iostream>
+#include <string_view>
 
 int main(int argc, char** argv)
 {
@@ -27,6 +28,15 @@ int main(int argc, char** argv)
     page.resize(960, 240);
     page.show();
     app.processEvents();
+    const bool tied = argc > 1 && std::string_view(argv[1]) == "--tied";
+    if (tied) {
+        ledger.write([](auto& d) {
+            d.exec("UPDATE txn SET date='2026-01-01', payee='Store';"
+                   "UPDATE split SET amount=CASE WHEN txn_id<=150 THEN -100 ELSE -txn_id-1000 END;"
+                   "UPDATE feed_item SET posted='2026-01-01', description='Store', "
+                   "amount=CASE WHEN id<=150 THEN -100 ELSE -id-1000 END");
+        }, core::Ledger::Mode::Bulk);
+    }
     QElapsedTimer timer;
     timer.start();
     DownloadPanel panel(&page);

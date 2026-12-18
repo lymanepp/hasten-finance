@@ -93,7 +93,7 @@ void DownloadPanel::updateButtons()
     const bool open = !ignored_->isChecked() && i >= 0 && i < static_cast<int>(suggestions_.size());
     accept_->setEnabled(open);
     match_->setEnabled(open && !suggestions_[i].candidates.empty());
-    ignore_->setEnabled(i >= 0);
+    ignore_->setEnabled(open || (ignored_->isChecked() && i >= 0));
     ignore_->setText(ignored_->isChecked() ? tr("Restore") : tr("Ignore"));
     all_->setEnabled(!ignored_->isChecked() && std::any_of(suggestions_.begin(), suggestions_.end(),
         [](const auto& s) { return s.outcome == core::MatchOutcome::Suggested; }));
@@ -112,7 +112,8 @@ void DownloadPanel::reload(core::Database& db, qint64 account)
     account_ = account;
     auto query = db.prepare("SELECT f.id,posted,description,amount,g.feed_item_id FROM feed_item f "
                             "LEFT JOIN feed_ignore g ON g.feed_item_id=f.id LEFT JOIN feed_match m ON m.feed_item_id=f.id "
-                            "WHERE f.account_id=?1 AND m.feed_item_id IS NULL ORDER BY posted,f.id");
+                            "WHERE f.account_id=?1 AND m.feed_item_id IS NULL "
+                            "AND NOT EXISTS (SELECT 1 FROM feed_conflict c WHERE c.feed_item_id=f.id) ORDER BY posted,f.id");
     query.bind(1, static_cast<std::int64_t>(account));
     struct Row { qint64 id; QString day, raw, amount; bool ignored; };
     std::vector<Row> rows;
@@ -148,7 +149,8 @@ void DownloadPanel::reload(core::Database& db, qint64 account)
         } else {
             const auto& s = suggestions_.at(i);
             name = text(s.name);
-            suggestion = s.candidates.empty() ? tr("New · %1").arg(text(s.payee))
+            suggestion = s.duplicate ? tr("Possible duplicate · %1").arg(candidate(*s.duplicate))
+                : s.candidates.empty() ? tr("New · %1").arg(text(s.payee))
                 : tr("%1% · %2").arg(qRound(s.confidence * 100)).arg(candidate(s.candidates.front()));
         }
         auto* payee = new QTableWidgetItem(name);
@@ -159,11 +161,29 @@ void DownloadPanel::reload(core::Database& db, qint64 account)
         list_->setItem(i, 2, amount);
         list_->setItem(i++, 3, new QTableWidgetItem(suggestion));
     }
+    if (!ignored) {
+        auto versions = db.prepare(
+            "SELECT c.posted,c.description,c.amount,f.posted,f.description,f.amount,c.external_account_id,f.external_account_id "
+            "FROM feed_conflict c JOIN feed_item f ON f.id=c.feed_item_id WHERE f.account_id=?1 ORDER BY c.id");
+        versions.bind(1, static_cast<std::int64_t>(account));
+        while (versions.step()) {
+            list_->insertRow(i);
+            list_->setItem(i, 0, new QTableWidgetItem(date(versions.text(0))));
+            list_->setItem(i, 1, new QTableWidgetItem(text(versions.text(1))));
+            list_->setItem(i, 2, new QTableWidgetItem(text(core::Money::fromCents(versions.integer(2)).toString())));
+            const auto detail = tr("Needs review · Original %1 %2 %3 · Account %4 → %5")
+                .arg(date(versions.text(3)), text(versions.text(4)), text(core::Money::fromCents(versions.integer(5)).toString()),
+                     text(versions.text(7)), text(versions.text(6)));
+            auto* review = new QTableWidgetItem(detail);
+            review->setToolTip(detail.toHtmlEscaped().prepend(QStringLiteral("<qt>")).append(QStringLiteral("</qt>")));
+            list_->setItem(i++, 3, review);
+        }
+    }
     if (i)
         list_->setCurrentCell(keep >= 0 ? keep : std::clamp(previous, 0, i - 1), 0);
     updateButtons();
-    setVisible(!rows.empty());
-    emit available(!rows.empty());
+    setVisible(i > 0 || hidden > 0);
+    emit available(i > 0 || hidden > 0);
 }
 
 bool DownloadPanel::chooseMatch(core::Ledger& ledger, qint64 item)

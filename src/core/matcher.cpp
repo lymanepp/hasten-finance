@@ -18,6 +18,7 @@
 //            * (1 - exp(-delta/3))                 delta: how much worse the best
 //              whole assignment gets if this pair is forbidden. A tie gives 0.
 #include "core/matcher.h"
+#include "core/balances.h"
 
 #include "core/database.h"
 #include "core/description.h"
@@ -48,7 +49,10 @@ constexpr double kPayeeMismatch = 6;
 constexpr double kNoAmountPenalty = 3;
 constexpr double kUnmatched = 30;
 constexpr double kForbidden = 1e6;
-constexpr std::size_t kMaxComponentItems = 150; // Bigger groups are never auto-suggested
+constexpr std::size_t kMaxComponentItems = 150;
+constexpr std::size_t kMaxComponentCandidates = 150;
+constexpr std::size_t kMaxSensitivityItems = 50;
+constexpr double kTieTolerance = 1e-8;
 
 int dayNumber(const std::string& date)
 {
@@ -186,6 +190,7 @@ std::vector<ItemSuggestion> suggestMatches(Database& db, std::int64_t accountId)
     {
         Statement q = db.prepare("SELECT f.id, f.posted, f.amount, f.description FROM feed_item f "
                                  "WHERE f.account_id = ?1 AND NOT EXISTS (SELECT 1 FROM feed_match m WHERE m.feed_item_id = f.id) "
+                                 "AND NOT EXISTS (SELECT 1 FROM feed_conflict c WHERE c.feed_item_id=f.id) "
                                  "AND NOT EXISTS (SELECT 1 FROM feed_ignore g WHERE g.feed_item_id = f.id) ORDER BY f.posted, f.id");
         q.bind(1, accountId);
         while (q.step()) {
@@ -225,7 +230,7 @@ std::vector<ItemSuggestion> suggestMatches(Database& db, std::int64_t accountId)
         }
     }
     int accountLow = -kDefaultAfter, accountHigh = kDefaultBefore;
-    if (!accountGaps.empty()) {
+    if (accountGaps.size() >= 5) {
         accountLow = *std::min_element(accountGaps.begin(), accountGaps.end()) - kWindowMargin;
         accountHigh = *std::max_element(accountGaps.begin(), accountGaps.end()) + kWindowMargin;
     }
@@ -235,7 +240,7 @@ std::vector<ItemSuggestion> suggestMatches(Database& db, std::int64_t accountId)
     std::vector<Txn> txns;
     {
         Statement q = db.prepare("SELECT t.id, t.date, t.payee, ifnull((SELECT sum(s.amount) FROM split s WHERE s.txn_id = t.id), 0) "
-                                 "FROM txn t WHERE t.account_id = ?1 AND t.date BETWEEN ?2 AND ?3 AND t.void = 0 AND t.cleared <> 2 "
+                                 "FROM txn t WHERE t.account_id = ?1 AND t.date BETWEEN ?2 AND ?3 AND " + kContributes + " AND t.cleared <> 2 "
                                  "ORDER BY t.date, t.id");
         q.bind(1, accountId).bind(2, dateString(firstDay - accountHigh)).bind(3, dateString(lastDay - accountLow));
         // A zero total on an allocation or investment is not an omitted amount.
@@ -281,6 +286,12 @@ std::vector<ItemSuggestion> suggestMatches(Database& db, std::int64_t accountId)
         return found;
     };
 
+    // Freeze independent evidence before this run adds guesses for ranking.
+    std::map<std::string, std::string> confirmed;
+    for (const auto& [name, pairs] : links)
+        if (!name.empty() && pairs.size() == 1)
+            confirmed.emplace(name, pairs.begin()->first);
+
     // Pass 1: in the account-wide window, a pair that is the only one for both
     // sides teaches a link and a gap.
     std::vector<std::vector<int>> wide(items.size());
@@ -305,6 +316,7 @@ std::vector<ItemSuggestion> suggestMatches(Database& db, std::int64_t accountId)
 
     // Pass 2: each item's payee, window, candidates and costs.
     struct Prepared {
+        bool evidence = false;
         std::string payeeKey; // empty: unknown
         std::string payee;
         std::optional<std::int64_t> categoryId;
@@ -343,6 +355,9 @@ std::vector<ItemSuggestion> suggestMatches(Database& db, std::int64_t accountId)
         const int low = hasStats ? stats->second.low() : accountLow;
         const int high = hasStats ? stats->second.high() : accountHigh;
         const bool known = !prep.payeeKey.empty();
+        const auto prior = confirmed.find(item.nameKey);
+        prep.evidence = known && !item.nameKey.empty() &&
+                        (renamed.byRule || (prior != confirmed.end() && prior->second == prep.payeeKey));
         for (int t : candidatesOf(item, low, high)) {
             const int gap = item.day - txns[t].day;
             double cost = kDelayWeight * std::abs(gap - (hasStats ? stats->second.median : 0.0)) /
@@ -380,14 +395,15 @@ std::vector<ItemSuggestion> suggestMatches(Database& db, std::int64_t accountId)
     std::vector<double> delta(items.size(), 0);
     for (const auto& [root, members] : components) {
         std::vector<int> cols; // txn indices of the component
+        std::unordered_map<int, std::size_t> position;
         for (int i : members)
             for (const Edge& e : prepared[i].edges)
-                if (std::find(cols.begin(), cols.end(), e.txn) == cols.end())
+                if (position.emplace(e.txn, cols.size()).second)
                     cols.push_back(e.txn);
         if (cols.empty())
             continue;
         const int n = static_cast<int>(members.size());
-        if (members.size() > kMaxComponentItems) {
+        if (members.size() > kMaxComponentItems || cols.size() > kMaxComponentCandidates) {
             // Too many to solve exactly: take the cheapest edges greedily, and
             // leave every one of them for review (delta stays 0).
             std::unordered_set<int> used;
@@ -409,7 +425,7 @@ std::vector<ItemSuggestion> suggestMatches(Database& db, std::int64_t accountId)
             for (int d = 0; d < n; ++d)
                 matrix[r][k + d] = kUnmatched;
             for (const Edge& e : prepared[members[r]].edges)
-                matrix[r][std::find(cols.begin(), cols.end(), e.txn) - cols.begin()] = e.cost;
+                matrix[r][position.at(e.txn)] = e.cost;
         }
         double total = 0;
         const std::vector<int> column = hungarian(matrix, total);
@@ -418,12 +434,37 @@ std::vector<ItemSuggestion> suggestMatches(Database& db, std::int64_t accountId)
                 continue;
             chosen[members[r]] = cols[column[r]];
             const double saved = matrix[r][column[r]];
+            // Interchangeable entries require human review. A forbidden-edge
+            // solve for each member of a tie adds no usable confidence.
+            const int selected = cols[column[r]];
+            const auto& edges = prepared[members[r]].edges;
+            const bool tied = std::any_of(edges.begin(), edges.end(), [&](const Edge& edge) {
+                return edge.txn != selected && txns[edge.txn].cents == txns[selected].cents &&
+                       txns[edge.txn].key == txns[selected].key && std::abs(edge.cost - saved) <= kTieTolerance;
+            });
+            // Bound repeated sensitivity solves even for large, untied sets.
+            if (tied || members.size() > kMaxSensitivityItems)
+                continue;
             matrix[r][column[r]] = kForbidden;
             double other = 0;
             hungarian(matrix, other);
             matrix[r][column[r]] = saved;
             delta[members[r]] = other - total;
         }
+    }
+
+    // Another item in this account necessarily has a different connection
+    // or transaction ID (the inbox unique key). Compare bank dates.
+    std::map<std::pair<std::int64_t, int>, Candidate> previous;
+    if (std::any_of(prepared.begin(), prepared.end(), [](const auto& p) { return p.edges.empty(); })) {
+        auto q = db.prepare("SELECT t.id,t.date,t.payee,f.posted,(SELECT sum(amount) FROM split WHERE txn_id=t.id) "
+                            "FROM feed_item f JOIN feed_match m ON m.feed_item_id=f.id JOIN txn t ON t.id=m.txn_id "
+                            "WHERE t.account_id=?1 AND f.account_id=?1 AND " + kContributes +
+                            " AND f.posted BETWEEN ?2 AND ?3 ORDER BY t.id");
+        q.bind(1, accountId).bind(2, dateString(firstDay - 3)).bind(3, dateString(lastDay + 3));
+        while (q.step())
+            previous.try_emplace(std::make_pair(q.integer(4), dayNumber(q.text(3))),
+                                 Candidate{q.integer(0), q.text(1), q.text(2)});
     }
 
     std::vector<ItemSuggestion> result;
@@ -450,12 +491,19 @@ std::vector<ItemSuggestion> suggestMatches(Database& db, std::int64_t accountId)
             out.candidates.push_back({t.id, t.date, t.payee, e->gap, t.cents == 0 && items[i].cents != 0, e->cost});
         }
         if (out.candidates.empty()) {
-            out.outcome = MatchOutcome::NoCandidate;
+            for (int offset : {0, -1, 1, -2, 2, -3, 3}) {
+                auto found = previous.find({items[i].cents, items[i].day + offset});
+                if (found != previous.end()) {
+                    out.duplicate = found->second;
+                    out.outcome = MatchOutcome::PossibleDuplicate;
+                    break;
+                }
+            }
         } else {
             const Edge* pick = order.front(); // The chosen one; or, if none, the cheapest
             out.suggestedTxnId = txns[pick->txn].id;
             const int matched = !prep.payeeKey.empty() && matchedCount.count(prep.payeeKey) ? matchedCount.at(prep.payeeKey) : 0;
-            const double history = matched >= 2 ? 1.0 : matched == 1 ? 0.9 : 0.6;
+            const double history = !prep.evidence ? 0.6 : matched >= 2 ? 1.0 : matched == 1 ? 0.9 : 0.6;
             out.confidence = chosen[i] < 0 ? 0.0
                                            : std::exp(-pick->cost / 8) * history * (1 - std::exp(-delta[i] / 3));
             out.outcome = out.confidence >= kAutoAcceptConfidence ? MatchOutcome::Suggested : MatchOutcome::Review;

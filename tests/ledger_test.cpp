@@ -977,7 +977,8 @@ void testEarlySixUpgrade()
         // The early layout, with a record of a price and of another
         // transaction deleted after both changes: a version 6 file, before
         // migration 7's tables.
-        db.exec("DROP TRIGGER release_void_download; DROP TABLE feed_match_state; DROP INDEX feed_match_txn;"
+        db.exec("DROP TABLE feed_conflict; ALTER TABLE feed_item DROP COLUMN external_account_id;"
+                "DROP TRIGGER release_void_download; DROP TABLE feed_match_state; DROP INDEX feed_match_txn;"
                 "DROP TABLE feed_connection; DROP TABLE feed_sync; DROP TABLE feed_balance; DROP TABLE feed_account_ignore; DROP TABLE feed_link; DROP TABLE feed_ignore; DROP TABLE rename_rule; PRAGMA user_version = 6");
         std::vector<std::string> triggers;
         for (auto query = db.prepare("SELECT name FROM sqlite_schema WHERE type = 'trigger' AND name GLOB '*_outside_delete'");

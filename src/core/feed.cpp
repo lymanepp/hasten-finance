@@ -56,7 +56,8 @@ bool validIso(const std::string& iso)
 } // namespace
 
 namespace {
-std::size_t storeItems(Database& db, const FeedBatch& batch);
+std::string isoUtc(std::chrono::system_clock::time_point when);
+std::size_t storeItems(Database& db, const FeedBatch& batch, std::chrono::system_clock::time_point when = std::chrono::system_clock::now());
 }
 
 std::size_t storeFeed(Database& db, const FeedBatch& batch)
@@ -69,15 +70,20 @@ std::size_t storeFeed(Database& db, const FeedBatch& batch)
 
 namespace {
 // Inside the caller's transaction.
-std::size_t storeItems(Database& db, const FeedBatch& batch)
+std::size_t storeItems(Database& db, const FeedBatch& batch, std::chrono::system_clock::time_point when)
 {
     if (batch.provider.empty())
         throw std::invalid_argument("Missing feed provider");
 
     auto insert = db.prepare(
-        "INSERT INTO feed_item(account_id, provider, provider_txn_id, posted, amount, description, raw) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?) "
+        "INSERT INTO feed_item(account_id, provider, provider_txn_id, posted, amount, description, raw, external_account_id) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
         "ON CONFLICT(account_id, provider, provider_txn_id) DO NOTHING");
+    auto conflict = db.prepare(
+        "INSERT INTO feed_conflict(feed_item_id,external_account_id,posted,amount,description,raw,received) "
+        "SELECT id,?8,?4,?5,?6,?7,?9 FROM feed_item WHERE account_id=?1 AND provider=?2 AND provider_txn_id=?3 "
+        "AND (posted<>?4 OR amount<>?5 OR description<>?6 OR external_account_id<>?8) ON CONFLICT DO NOTHING");
+    const auto received = isoUtc(when);
     auto link = db.prepare("SELECT account_id, start_date FROM feed_link WHERE provider = ?1 AND external_account_id = ?2");
     std::size_t added = 0;
     for (const auto& account : batch.accounts) {
@@ -102,11 +108,19 @@ std::size_t storeItems(Database& db, const FeedBatch& batch)
                 if (item.posted < start) // Dates are YYYY-MM-DD, so text order is date order.
                     continue;
             }
-            insert.bind(1, accountId).bind(2, batch.provider).bind(3, item.transactionId)
-                .bind(4, item.posted).bind(5, item.amount.cents()).bind(6, item.description)
-                .bind(7, item.raw).run();
-            if (db.changes() != 0)
+            const auto bindItem = [&](Statement& q) {
+                q.bind(1, accountId).bind(2, batch.provider).bind(3, item.transactionId)
+                    .bind(4, item.posted).bind(5, item.amount.cents()).bind(6, item.description)
+                    .bind(7, item.raw).bind(8, account.externalId);
+            };
+            bindItem(insert);
+            insert.run();
+            if (db.changes() != 0) {
                 ++added;
+            } else {
+                bindItem(conflict);
+                conflict.bind(9, received).run();
+            }
         }
     }
     return added;
@@ -165,9 +179,10 @@ void addFeedConnection(Ledger& ledger, const FeedConnection& connection, std::ch
 namespace {
 // Inside the caller's transaction. Saving cached rows during linking must
 // not advance the connection's last-download time.
-std::size_t storeLinked(Database& db, const FeedBatch& batch)
+std::size_t storeLinked(Database& db, const FeedBatch& batch,
+                        std::chrono::system_clock::time_point when = std::chrono::system_clock::now())
 {
-    const auto added = storeItems(db, batch);
+    const auto added = storeItems(db, batch, when);
     auto balance = db.prepare("INSERT INTO feed_balance(provider, external_account_id, balance_date, balance) VALUES (?1, ?2, ?3, ?4) "
                               "ON CONFLICT(provider, external_account_id, balance_date) DO UPDATE SET balance = excluded.balance");
     const auto linked = linkedExternalIds(db, batch.provider);
@@ -184,7 +199,7 @@ StoreResult storeDownload(Database& db, const FeedBatch& batch, std::chrono::sys
     StoreResult result;
     Transaction transaction(db);
     requireConnection(db, batch.provider);
-    result.added = storeLinked(db, batch);
+    result.added = storeLinked(db, batch, when);
     std::vector<std::string> ids;
     for (const auto& account : batch.accounts)
         ids.push_back(account.externalId);
@@ -198,7 +213,7 @@ StoreResult storeDownload(Database& db, const FeedBatch& batch, std::chrono::sys
 
 std::string defaultStartDate(Database& db, std::int64_t accountId, Date today, Date reach)
 {
-    auto newest = db.prepare("SELECT max(date) FROM txn WHERE account_id = ?1");
+    auto newest = db.prepare("SELECT max(date) FROM txn t WHERE " + kContributes + " AND account_id = ?1");
     newest.bind(1, accountId);
     std::string start = isoDate(reach);
     if (newest.step() && !newest.isNull(0)) {
@@ -393,7 +408,7 @@ std::optional<LinkSuggestion> suggestLink(Database& db, const std::string& provi
     std::vector<Candidate> found;
     auto accounts = db.prepare("SELECT id, name FROM account WHERE closed = 0 AND kind IN ('bank', 'cash', 'credit_card') ORDER BY id");
     auto entries = db.prepare("SELECT t.date, sum(s.amount) FROM txn t JOIN split s ON s.txn_id = t.id "
-                              "WHERE t.account_id = ?1 AND t.void = 0 AND t.date >= ?2 GROUP BY t.id");
+                              "WHERE t.account_id = ?1 AND " + kContributes + " AND t.date >= ?2 GROUP BY t.id");
     std::string earliest;
     for (const auto& item : feed.items)
         if (validIso(item.posted) && (earliest.empty() || item.posted < earliest))

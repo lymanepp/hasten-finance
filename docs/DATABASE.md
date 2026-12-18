@@ -140,7 +140,7 @@ An early development build of version 6 kept each row by one key column (`row_id
 
 ## Phase 4: linking feed accounts and handling downloads
 
-**Approved** (decisions 9 and 10), with the candidate rules in decision 10 added. Both arrive in one new migration, before feeds are built. Decision 6 is unchanged: downloaded items stay as received.
+**Approved** (decisions 9 and 10), with the candidate rules in decision 10 added. Migrations 7–10 cover account links and rules (7), connections and sync (8), match state (9), and source account IDs and conflicting versions (10). Decision 6 is unchanged: downloaded items stay as received.
 
 **9. Linking a feed account to a Hasten account.** A `feed_link` row says which Hasten account a provider's account feeds:
 
@@ -166,10 +166,11 @@ An early development build of version 6 kept each row by one key column (`row_id
 **10. Entering, matching and ignoring downloads.** A Downloaded panel under each register lists the account's items that are neither matched nor ignored, with the date, the bank's description, the amount, and a suggestion from the matcher:
 
 - **Accept** creates a transaction from the item: the posted date and the amount, the payee from the renaming rules, and the category from the rule or, if absent, the first memorized line. It is linked through `feed_match`.
+- **Possible duplicate** identifies an existing matched entry with the same amount and a bank date within three days when there are no candidates. Accept asks before adding a second entry. A conflicting retry of the same ID appears separately for review and preserves the original.
 - **Match** links the item to a transaction you entered, through `feed_match`. A match never changes what you typed, with one exception: a transaction entered without an amount takes the item's. Candidates come from the matcher; you can choose a different one, but only among them (below).
 - **Ignore** hides the item. A `feed_ignore` row (the item's ID) records it, and the item itself stays, so the next download doesn't bring it back as new. Show Ignored lists them to restore.
 - **Accept all** takes every suggestion above the matcher's confidence threshold. Anything below it waits for you, never accepted silently.
-- **Unmatch**, from a register transaction, returns its item to the panel. The transaction keeps its current amount and gets its former cleared status back. Older links without a saved status keep the current status. Reconciled transactions cannot be unmatched. Voiding or deleting a transaction releases the download. Unlinking an account stops future downloads and leaves earlier inbox items available.
+- **Unmatch**, from a register transaction, returns its item to the panel. The transaction keeps its current amount and gets its former cleared status back. Older links without a saved status keep the current status. Reconciled transactions cannot be unmatched. Voiding, deleting or changing the total of a transaction releases the download. Unlinking an account stops future downloads and leaves earlier inbox items available.
 - Accepting or matching marks the transaction cleared, as in Quicken. The register marks transactions linked to a download.
 - Every action is one undoable step in `change_log`.
 
@@ -177,7 +178,7 @@ An early development build of version 6 kept each row by one key column (`row_id
 
 - It is in the item's account, not void, not reconciled, and not already matched to another item.
 - Its amount equals the item's, or it has none yet (entered with a zero amount).
-- Its date is within the window for that payee and account. The window comes from the [plan's matching rules](PLAN.md#phase-4-feeds-and-reconciliation): the payee's usual delay between your date and the bank's, and its direction, once there is history. Without payee history, the widest delay seen in the account, plus a margin. Without any history, from 7 days after the item's posted date back to 30 days before it.
+- Its date is within the window for that payee and account. The window comes from the [plan's matching rules](PLAN.md#phase-4-feeds-and-reconciliation): the payee's usual delay between your date and the bank's, and its direction, once there is history. Without payee history, the account window runs from 30 days before the item's posted date through 7 days after. Only after at least five confirmed matches in that account can its observed delays plus a margin narrow the account window.
 
 What remains is ranked by the matcher: the date gap against the expected delay, then the payee. With nothing left, the item offers Accept only. A transaction with a mistyped amount is corrected first, then matched. Renaming rules (decision 6) will make the payee comparison stronger and, later, narrow candidates by payee as well.
 

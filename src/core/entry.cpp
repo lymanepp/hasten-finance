@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <map>
 #include <set>
 #include <stdexcept>
 #include <vector>
@@ -241,6 +242,22 @@ std::int64_t saveEntry(Ledger& ledger, const Entry& entry)
             throw std::runtime_error("Investment transactions can't be changed yet.");
         const std::string oldDate = old.text(1), oldPayee = old.text(2);
         auto lines = linesOf(db, id);
+        // One edit can also rewrite the far side of a transfer.
+        const auto matchedTotal = [&](std::int64_t txn) -> std::optional<std::int64_t> {
+            auto q = db.prepare("SELECT (SELECT coalesce(sum(amount),0) FROM split WHERE txn_id=?1) "
+                                "FROM feed_match WHERE txn_id=?1");
+            q.bind(1, txn);
+            if (q.step())
+                return q.integer(0);
+            return {};
+        };
+        std::map<std::int64_t, std::int64_t> before;
+        if (auto total = matchedTotal(id))
+            before.emplace(id, *total);
+        for (const auto& line : lines)
+            if (line.partnerTxn)
+                if (auto total = matchedTotal(line.partnerTxn))
+                    before.emplace(line.partnerTxn, *total);
         if (entry.lines) {
             // Each line named is this transaction's, and named once: a line
             // named twice would leave out, and so delete, another.
@@ -320,6 +337,9 @@ std::int64_t saveEntry(Ledger& ledger, const Entry& entry)
             if (payee)
                 db.prepare("UPDATE txn SET payee = ?2 WHERE id = ?1").bind(1, each.partnerTxn).bind(2, entry.payee).run();
         }
+        for (const auto& [txn, amount] : before)
+            if (auto total = matchedTotal(txn); total && *total != amount)
+                releaseMatch(db, txn);
         if (entry.payee != oldPayee)
             learnDownloadName(db, id, entry.payee);
         memorize(db, id, entry.payee);
