@@ -2458,8 +2458,10 @@ private slots:
         const auto typeAt = [&](QTableWidget* split, int row, int column, const QString& text) {
             auto* field = fieldAt(split, row, column);
             QVERIFY(field);
-            field->selectAll();
-            QTest::keyClicks(field, text);
+            // Set, not typed: on a Windows desktop in use, the window may not
+            // get the foreground, and the list of matches a key opens then
+            // takes the focus and closes the field. Typing is tested elsewhere.
+            field->setText(text);
             QTest::keyClick(field, Qt::Key_Tab);
         };
         // Records with Enter in the register, answering each box that
@@ -2473,7 +2475,8 @@ private slots:
             poll.setInterval(10);
             QObject::connect(&poll, &QTimer::timeout, [&] {
                 auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
-                if (box && !answered.contains(box)) {
+                // Warnings before recording are answered Record by the test case.
+                if (box && !answered.contains(box) && box->objectName() != QStringLiteral("recordWarning")) {
                     answered << box;
                     texts << box->text();
                     (box->button(QMessageBox::Yes) ? box->button(QMessageBox::Yes) : box->buttons().front())->click();
@@ -2536,8 +2539,8 @@ private slots:
         QVERIFY2(asked.size() == 2, qPrintable(asked.join(u'|')));
         QVERIFY2(asked.value(0).contains(QStringLiteral("expense")) && asked.value(1).contains(QStringLiteral("expense")),
                  qPrintable(asked.join(u'|')));
-        QCOMPARE(value("SELECT group_concat(kind) FROM (SELECT kind FROM category WHERE name IN ('Withholding', 'Health'))"),
-                 QStringLiteral("expense,expense"));
+        QTRY_COMPARE(value("SELECT group_concat(kind) FROM (SELECT kind FROM category WHERE name IN ('Withholding', 'Health'))"),
+                     QStringLiteral("expense,expense"));
         QTRY_COMPARE(lines("Paycheck"), QStringLiteral("Salary 500000, Withholding -80000, Health -20000"));
         table->setCurrentIndex(model->index(rowOf(QStringLiteral("Store")), RegisterModel::Payee));
         inSplit([&](QDialog* dialog, QTableWidget* split) {
