@@ -63,8 +63,6 @@ jobs:
           version: "6.12.*"
           arch: linux_gcc_64
           cache: true
-          archives: qtbase;icu
-          modules: ''
       - uses: mozilla-actions/sccache-action@v0.0.9
       - run: >
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.type }} -DENABLE_SANITIZERS=${{ matrix.sanitizers }}
@@ -90,8 +88,6 @@ jobs:
           # which Qt now stores per compiler. Use a later commit until a release has the fix.
           aqtsource: git+https://github.com/miurahr/aqtinstall.git@4c759852b1108cc801d8e24979136b895b5155d4
           cache: true
-          archives: qtbase
-          modules: ''
       - uses: mozilla-actions/sccache-action@v0.0.9
       # Ninja, rather than a Visual Studio solution, builds in parallel and works
       # with sccache. It needs the compiler's environment set up first.
