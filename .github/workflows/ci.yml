@@ -16,6 +16,7 @@ concurrency:
 
 # Cache Qt archives and compiler outputs across pushes. Parallel CTest keeps the
 # required test set intact while independent test processes share the runner.
+# Keep app deployment verification on Windows after the full test suite.
 env:
   SCCACHE_GHA_ENABLED: "true"
 
