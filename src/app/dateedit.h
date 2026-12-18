@@ -16,9 +16,15 @@ class DateEdit : public QLineEdit {
 public:
     explicit DateEdit(QWidget* parent = nullptr);
 
-    // The user's short date format with a four-digit year, or ISO dates
-    // when no locale is set.
+    // The format dates are shown and typed in everywhere: the user's short
+    // date format with a four-digit year (or ISO when no locale is set), or
+    // ISO when that's chosen in the preferences.
     static QString format();
+    // The preference, kept on this computer: ISO dates, or the system's.
+    static bool isoChosen();
+    static void chooseIso(bool iso);
+    // Reads the preference again (a window opening).
+    static void reload();
     // The format for a locale: its short format with a four-digit year, or
     // ISO when that wouldn't read back.
     static QString formatFor(const QLocale& locale);

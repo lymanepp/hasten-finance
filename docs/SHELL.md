@@ -2,7 +2,7 @@
 
 [Implementation plan](PLAN.md#phase-3b-register-editing) · [System design](DESIGN.md) · [Ledger rules](DATABASE.md)
 
-The register supports keyboard navigation, inline edits, split lines, linked transfers, payee autofill, undo and redo, warnings before unusual changes, and column widths that follow the display's scaling offline. The date-format preference and the speed check finish phase 3b.
+The register supports keyboard navigation, inline edits, split lines, linked transfers, payee autofill, undo and redo, warnings before unusual changes, and column widths that follow the display's scaling offline. A date-format preference too; the speed check finishes phase 3b.
 
 ## Workspace
 
@@ -96,7 +96,7 @@ Changes go through the [ledger write path](DATABASE.md#how-the-rules-are-enforce
 Hasten replaces the user's own uses of Quicken, not all of Quicken. Reviewing Quicken's preferences against the user's settings, almost everything they rely on becomes how Hasten always behaves, so Preferences stays small:
 
 - **Keyboard shortcuts:** Windows Standard or Quicken Standard (above).
-- **Date format:** the system's short format or ISO, planned for phase 3b. Until then the register shows ISO dates.
+- **Date format:** the system's short format (with a four-digit year) or ISO, under View → Date Format. The system's is the default; it falls back to ISO where the system's wouldn't read back. Used wherever dates are shown or typed: the register, its date field, Go to Date, account details, warnings and the status bar.
 
 Preferences are kept per user on each computer: `~/.config/Hasten/Hasten.conf` on Linux and `HKEY_CURRENT_USER\Software\Hasten\Hasten` on Windows. That store also keeps the window layout, the recent ledgers and each ledger's last account. Everything about the money, such as memorized payees and renaming rules, lives in the ledger.
 

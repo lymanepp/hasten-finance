@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "registermodel.h"
+#include "dateedit.h"
 #include "core/database.h"
 #include "core/entry.h"
 #include "core/ledger.h"
@@ -235,6 +236,18 @@ bool RegisterModel::matches(int row, const QString& text) const
     });
 }
 
+QString RegisterModel::shownDate(const QString& iso)
+{
+    const QDate day = QDate::fromString(iso, Qt::ISODate);
+    return day.isValid() ? day.toString(DateEdit::format()) : iso;
+}
+
+void RegisterModel::refreshShown()
+{
+    if (rowCount() > 0)
+        emit dataChanged(index(0, 0), index(rowCount() - 1, ColumnCount - 1), {Qt::DisplayRole});
+}
+
 QVariant RegisterModel::data(const QModelIndex& index, int role) const
 {
     if (!index.isValid())
@@ -273,7 +286,7 @@ QVariant RegisterModel::data(const QModelIndex& index, int role) const
     case Date:
         if (role == Qt::EditRole)
             return QDate::fromString(date, Qt::ISODate);
-        return date;
+        return shownDate(date);
     case Num: return drafted ? draft_->num : item->num;
     case Payee: return drafted ? draft_->payee : item->payee;
     case Category: return drafted ? draft_->category : item->category;
@@ -617,9 +630,9 @@ QStringList RegisterModel::warnings() const
     const QDate today = QDate::currentDate();
     if (date.isValid() && (!item || item->date != draft.date)) {
         if (date < today.addYears(-1))
-            result << tr("The date, %1, is more than a year ago.").arg(date.toString(Qt::ISODate));
+            result << tr("The date, %1, is more than a year ago.").arg(date.toString(DateEdit::format()));
         else if (date > today.addMonths(3))
-            result << tr("The date, %1, is more than three months ahead.").arg(date.toString(Qt::ISODate));
+            result << tr("The date, %1, is more than three months ahead.").arg(date.toString(DateEdit::format()));
     }
     // A check number: digits only. Words such as ATM or EFT repeat.
     const QString num = draft.num.trimmed();

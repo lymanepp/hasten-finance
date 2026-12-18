@@ -115,6 +115,10 @@ public:
     // number already used in the account, or a change to a reconciled
     // transaction. Only what the draft changes is checked.
     QStringList warnings() const;
+    // A stored date (ISO) as dates are shown, in the preferred format.
+    static QString shownDate(const QString& iso);
+    // Shows every row again, after the date format changes.
+    void refreshShown();
     void discard();
     // Deletes a transaction and reloads. Throws with nothing changed.
     void remove(int row);

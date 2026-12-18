@@ -1580,6 +1580,67 @@ private slots:
         QVERIFY(!model->index(0, RegisterModel::Payee).data(Qt::ForegroundRole).isValid());
     }
 
+    // The date format: the system's short format or ISO, chosen in View →
+    // Date Format, used in the register, its date field and the status bar,
+    // and kept for the next window.
+    void dateFormatPreference()
+    {
+        QTemporaryDir settings, dir;
+        QVERIFY(settings.isValid() && dir.isValid());
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+        const auto path = dir.filePath(QStringLiteral("Dates.hasten"));
+        {
+            core::Database db(path.toStdString());
+            core::Ledger ledger(db);
+            ledger.write([](core::Database& file) {
+                file.exec("INSERT INTO account(id,name,kind) VALUES (1,'Checking','bank');"
+                          "INSERT INTO category(id,name,kind) VALUES (1,'Groceries','expense');"
+                          "INSERT INTO txn(id,account_id,date,payee) VALUES (1,1,'2026-03-04','Shop');"
+                          "INSERT INTO split(id,txn_id,seq,category_id,amount) VALUES (1,1,0,1,-100);");
+            }, core::Ledger::Mode::Bulk);
+        }
+        const QDate day(2026, 3, 4);
+        const QString system = day.toString(DateEdit::formatFor(QLocale()));
+        const QString iso = QStringLiteral("2026-03-04");
+        const auto check = [&](MainWindow& window, const QString& shown) {
+            auto* table = window.findChild<QTableView*>();
+            auto* model = static_cast<RegisterModel*>(table->model());
+            QCOMPARE(model->index(0, RegisterModel::Date).data().toString(), shown);
+            QVERIFY2(window.statusBar()->currentMessage().contains(QDate::currentDate().toString(DateEdit::format())),
+                     qPrintable(window.statusBar()->currentMessage()));
+            // The date field shows and reads the same format.
+            table->setCurrentIndex(model->index(0, RegisterModel::Date));
+            auto* field = qobject_cast<DateEdit*>(table->indexWidget(table->currentIndex()));
+            QVERIFY(field);
+            QCOMPARE(field->text(), shown);
+            QCOMPARE(field->date(), day);
+            QVERIFY(table->columnWidth(RegisterModel::Date) >= table->fontMetrics().horizontalAdvance(shown));
+        };
+        {
+            MainWindow window;
+            window.show();
+            QVERIFY(QTest::qWaitForWindowActive(&window));
+            QVERIFY(window.openLedger(path));
+            QVERIFY(window.findChild<QAction*>(QStringLiteral("systemDates"))->isChecked());
+            check(window, system);
+            window.findChild<QAction*>(QStringLiteral("isoDates"))->trigger();
+            QCOMPARE(DateEdit::format(), QStringLiteral("yyyy-MM-dd"));
+            window.findChild<QTableView*>()->setCurrentIndex({});
+            check(window, iso);
+        }
+        {
+            MainWindow window; // Kept.
+            window.show();
+            QVERIFY(QTest::qWaitForWindowActive(&window));
+            QVERIFY(window.openLedger(path));
+            QVERIFY(window.findChild<QAction*>(QStringLiteral("isoDates"))->isChecked());
+            check(window, iso);
+            window.findChild<QAction*>(QStringLiteral("systemDates"))->trigger();
+            window.findChild<QTableView*>()->setCurrentIndex({});
+            check(window, system);
+        }
+    }
+
     // Column widths: at a 1920-pixel screen's width at 100%, 150% and 200%,
     // Payee and Memo share what the fixed columns leave, and the columns
     // fill the register without scrolling. Widths the user sets are kept,

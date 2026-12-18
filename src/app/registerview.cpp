@@ -88,7 +88,7 @@ int RegisterView::naturalWidth(int column) const
     const auto wide = [&](const QString& text) { return metrics.horizontalAdvance(text); };
     QString sample;
     switch (column) {
-    case RegisterModel::Date: sample = QStringLiteral("8888-88-88"); break;
+    case RegisterModel::Date: sample = QDate(2028, 12, 28).toString(DateEdit::format()); break;
     case RegisterModel::Num: sample = QStringLiteral("88888"); break;
     case RegisterModel::Payee: sample = QStringLiteral("Corner cafe & bak"); break; // Its least.
     case RegisterModel::Category: sample = QStringLiteral("Household:Groceries"); break;
@@ -481,7 +481,7 @@ void RegisterView::deleteCurrent()
         (line.cleared == 2 ? tr("This transaction has been reconciled: deleting it can make the statement it was "
                                 "reconciled against no longer add up.\n\n")
                            : QString())
-            + tr("Delete this transaction?\n\n%1   %2   %3").arg(line.date, line.payee, line.amount),
+            + tr("Delete this transaction?\n\n%1   %2   %3").arg(RegisterModel::shownDate(line.date), line.payee, line.amount),
         QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
     if (answer != QMessageBox::Yes)
         return;
