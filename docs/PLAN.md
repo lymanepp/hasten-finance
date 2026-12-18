@@ -208,6 +208,7 @@ Also track [account editing](DATABASE.md#account-details), [category merges and 
 2. Is investment performance (rate of return) needed, or only holdings, income and gains? Following benchmarks is decided (phase 6). Comparing them with your own investments needs your rate of return, which suggests yes.
 3. Which Linux package format: AppImage or Flatpak? Either can bundle Qt 6.12.
 4. When a payee's category changes, offer to recategorize that payee's past uncategorized transactions (as Quicken's "Offer to update past transactions" does)? Only if it's actually used.
+5. Should the SQL embedded in business logic move into a separate data-access layer: one class per area (accounts, transactions, feeds, history, imports), each with its own tests? About 250 statements are spread across 26 files, including the app layer (`registermodel`, `mainwindow`, `downloadpanel` and others), which runs queries directly. Decide before phase 5, because reports will add many more. Weigh the cost of moving tested code against clearer boundaries and focused tests. At minimum, the app layer would call the core instead of running SQL itself. Triggers and migrations stay in SQL files.
 
 ## Feed references
 
