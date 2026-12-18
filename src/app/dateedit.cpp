@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "dateedit.h"
 
+#include <QSettings>
+
 #include <QCalendarWidget>
 #include <QKeyEvent>
 #include <QLocale>
@@ -44,10 +46,37 @@ DateEdit::DateEdit(QWidget* parent)
                   "[ ] month, { } year, F4 calendar"));
 }
 
+namespace {
+// The format in use, read from the preference once: it's asked for each
+// date painted.
+QString& current()
+{
+    static QString format;
+    return format;
+}
+} // namespace
+
 QString DateEdit::format()
 {
-    static const QString format = formatFor(QLocale());
-    return format;
+    if (current().isEmpty())
+        reload();
+    return current();
+}
+
+bool DateEdit::isoChosen()
+{
+    return QSettings().value(QStringLiteral("dateFormat")).toString() == QStringLiteral("iso");
+}
+
+void DateEdit::chooseIso(bool iso)
+{
+    QSettings().setValue(QStringLiteral("dateFormat"), iso ? QStringLiteral("iso") : QStringLiteral("system"));
+    reload();
+}
+
+void DateEdit::reload()
+{
+    current() = isoChosen() ? QStringLiteral("yyyy-MM-dd") : formatFor(QLocale());
 }
 
 QString DateEdit::formatFor(const QLocale& locale)

@@ -15,8 +15,10 @@
 #include <QKeyEvent>
 #include <QMenu>
 #include <QMessageBox>
+#include <QPushButton>
 #include <QSettings>
 #include <QStandardItemModel>
+#include <QStyle>
 #include <QTimer>
 
 #include <memory>
@@ -26,6 +28,10 @@ namespace {
 const std::pair<int, const char*> kOptional[] = {
     {RegisterModel::Num, "Num"}, {RegisterModel::Memo, "Memo"},
     {RegisterModel::Cleared, "Clr"}, {RegisterModel::Balance, "Balance"}};
+
+// Every column's name in the settings, for the widths the user sets.
+const char* const kNames[RegisterModel::ColumnCount] = {"Date", "Num", "Payee", "Category", "Memo",
+                                                         "Clr", "Payment", "Deposit", "Amount", "Balance"};
 
 bool isAmount(int column)
 {
@@ -43,18 +49,21 @@ RegisterView::RegisterView(RegisterModel* model, QWidget* parent)
     setSelectionMode(SingleSelection);
     setAlternatingRowColors(true);
     setShowGrid(false);
+    setWordWrap(false); // One line a row; what doesn't fit ends in "…".
     // The current field is always ready to type into, as in Quicken.
     setEditTriggers(CurrentChanged | SelectedClicked | DoubleClicked | EditKeyPressed | AnyKeyPressed);
     verticalHeader()->hide();
     auto* header = horizontalHeader();
     header->setSectionResizeMode(QHeaderView::Interactive);
-    header->setSectionResizeMode(RegisterModel::Payee, QHeaderView::Stretch);
-    const std::pair<int, int> widths[] = {
-        {RegisterModel::Date, 100}, {RegisterModel::Num, 60}, {RegisterModel::Category, 190},
-        {RegisterModel::Memo, 170}, {RegisterModel::Cleared, 36}, {RegisterModel::Payment, 100},
-        {RegisterModel::Deposit, 100}, {RegisterModel::Amount, 110}, {RegisterModel::Balance, 120}};
-    for (const auto& [column, width] : widths)
-        setColumnWidth(column, width);
+    header->setStretchLastSection(false);
+    header->setTextElideMode(Qt::ElideRight); // A narrow column's title ends in "…".
+    header->setMinimumSectionSize(fontMetrics().averageCharWidth() * 3);
+    connect(header, &QHeaderView::sectionResized, this, [this](int column, int, int width) {
+        if (laying_ || width == 0)
+            return; // Laid out here, or hidden.
+        rememberWidth(column, width);
+        layoutColumns();
+    });
     header->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(header, &QHeaderView::customContextMenuRequested, this, &RegisterView::chooseColumns);
     applyColumns();
@@ -70,6 +79,93 @@ void RegisterView::applyColumns()
     setColumnHidden(RegisterModel::Payment, one);
     setColumnHidden(RegisterModel::Deposit, one);
     setColumnHidden(RegisterModel::Amount, !one);
+    layoutColumns();
+}
+
+int RegisterView::naturalWidth(int column) const
+{
+    const QFontMetrics metrics = fontMetrics();
+    const auto wide = [&](const QString& text) { return metrics.horizontalAdvance(text); };
+    QString sample;
+    switch (column) {
+    case RegisterModel::Date: sample = QDate(2028, 12, 28).toString(DateEdit::format()); break;
+    case RegisterModel::Num: sample = QStringLiteral("88888"); break;
+    case RegisterModel::Payee: sample = QStringLiteral("Corner cafe & bak"); break; // Its least.
+    case RegisterModel::Category: sample = QStringLiteral("Household:Groceries"); break;
+    case RegisterModel::Memo: sample = QStringLiteral("Memo text"); break;           // Its least.
+    case RegisterModel::Cleared: sample = QStringLiteral("R"); break;
+    case RegisterModel::Balance: sample = QStringLiteral("-888,888.88"); break;
+    default: sample = QStringLiteral("88,888.88"); break; // A payment shows without its sign.
+    }
+    const QString title = model_->headerData(column, Qt::Horizontal, Qt::DisplayRole).toString();
+    const int margin = metrics.averageCharWidth() + 2 * style()->pixelMetric(QStyle::PM_HeaderMargin, nullptr, this);
+    return std::max(wide(sample), horizontalHeader()->fontMetrics().horizontalAdvance(title)) + margin;
+}
+
+void RegisterView::rememberWidth(int column, int width)
+{
+    QSettings settings;
+    if (column == RegisterModel::Payee || column == RegisterModel::Memo) {
+        // The share of the spare width Payee takes.
+        int fixed = 0;
+        for (int each = 0; each < RegisterModel::ColumnCount; ++each)
+            if (each != RegisterModel::Payee && each != RegisterModel::Memo && !isColumnHidden(each))
+                fixed += columnWidth(each);
+        const int spare = viewport()->width() - fixed;
+        if (spare <= 0 || isColumnHidden(RegisterModel::Memo))
+            return;
+        const double payee = column == RegisterModel::Payee ? width : spare - width;
+        settings.setValue(QStringLiteral("payeeShare"), std::clamp(payee / spare, 0.15, 0.85));
+        return;
+    }
+    auto widths = settings.value(QStringLiteral("columnWidths")).toMap();
+    widths.insert(QLatin1String(kNames[column]), width);
+    settings.setValue(QStringLiteral("columnWidths"), widths);
+}
+
+void RegisterView::layoutColumns()
+{
+    if (laying_)
+        return;
+    laying_ = true;
+    const QSettings settings;
+    const auto saved = settings.value(QStringLiteral("columnWidths")).toMap();
+    int fixed = 0;
+    for (int column = 0; column < RegisterModel::ColumnCount; ++column) {
+        if (column == RegisterModel::Payee || column == RegisterModel::Memo || isColumnHidden(column))
+            continue;
+        const int width = saved.value(QLatin1String(kNames[column]), naturalWidth(column)).toInt();
+        setColumnWidth(column, width);
+        fixed += width;
+    }
+    int spare = viewport()->width() - fixed;
+    const int leastPayee = naturalWidth(RegisterModel::Payee);
+    const int leastMemo = isColumnHidden(RegisterModel::Memo) ? 0 : naturalWidth(RegisterModel::Memo);
+    // Short of room, Category gives way first, down to a short name, unless
+    // the user set its width.
+    if (const int missing = leastPayee + leastMemo - spare;
+        missing > 0 && !isColumnHidden(RegisterModel::Category) && !saved.contains(QLatin1String(kNames[RegisterModel::Category]))) {
+        const int now = columnWidth(RegisterModel::Category);
+        const int least = fontMetrics().horizontalAdvance(QStringLiteral("Groceries")) + fontMetrics().averageCharWidth();
+        const int width = std::max(least, now - missing);
+        setColumnWidth(RegisterModel::Category, width);
+        spare += now - width;
+    }
+    if (isColumnHidden(RegisterModel::Memo)) {
+        setColumnWidth(RegisterModel::Payee, std::max(leastPayee, spare));
+    } else {
+        const double share = std::clamp(settings.value(QStringLiteral("payeeShare"), 0.55).toDouble(), 0.15, 0.85);
+        const int payee = std::max(leastPayee, int(spare * share));
+        setColumnWidth(RegisterModel::Payee, payee);
+        setColumnWidth(RegisterModel::Memo, std::max(leastMemo, spare - payee));
+    }
+    laying_ = false;
+}
+
+void RegisterView::resizeEvent(QResizeEvent* event)
+{
+    QTableView::resizeEvent(event);
+    layoutColumns();
 }
 
 // Right-clicking the header: tick columns on or off, and choose one Amount
@@ -116,6 +212,15 @@ QMenu* RegisterView::columnMenu()
             applyColumns();
         });
     }
+    menu.addSeparator();
+    auto* reset = menu.addAction(tr("Reset Column Widths"));
+    reset->setObjectName(QStringLiteral("resetWidths"));
+    connect(reset, &QAction::triggered, this, [this] {
+        QSettings saved;
+        saved.remove(QStringLiteral("columnWidths"));
+        saved.remove(QStringLiteral("payeeShare"));
+        layoutColumns();
+    });
     return chooser;
 }
 
@@ -151,6 +256,17 @@ bool RegisterView::record()
         QApplication::beep();
         reopenRejected();
         return false;
+    }
+    if (const QStringList warnings = model_->warnings(); !warnings.isEmpty()) {
+        QMessageBox box(QMessageBox::Warning, tr("Record this transaction?"),
+                        warnings.join(QStringLiteral("\n\n")) + QStringLiteral("\n\n") + tr("Record it anyway?"),
+                        QMessageBox::Cancel, this);
+        box.setObjectName(QStringLiteral("recordWarning"));
+        auto* go = box.addButton(tr("&Record"), QMessageBox::AcceptRole);
+        box.setDefaultButton(QMessageBox::Cancel);
+        box.exec();
+        if (box.clickedButton() != go)
+            return false; // The changes stay, to correct.
     }
     const bool added = model_->isBlank(row);
     const int column = currentIndex().isValid() ? currentIndex().column() : int(RegisterModel::Date);
@@ -362,7 +478,10 @@ void RegisterView::deleteCurrent()
     const auto& line = model_->line(row);
     const auto answer = QMessageBox::question(
         this, tr("Delete transaction"),
-        tr("Delete this transaction?\n\n%1   %2   %3").arg(line.date, line.payee, line.amount),
+        (line.cleared == 2 ? tr("This transaction has been reconciled: deleting it can make the statement it was "
+                                "reconciled against no longer add up.\n\n")
+                           : QString())
+            + tr("Delete this transaction?\n\n%1   %2   %3").arg(RegisterModel::shownDate(line.date), line.payee, line.amount),
         QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
     if (answer != QMessageBox::Yes)
         return;

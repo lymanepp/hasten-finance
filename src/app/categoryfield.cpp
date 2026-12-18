@@ -5,6 +5,7 @@
 
 #include <QAbstractItemView>
 #include <QCompleter>
+#include <QCoreApplication>
 #include <QKeyEvent>
 #include <QLineEdit>
 #include <QStandardItemModel>
@@ -22,6 +23,37 @@ void showMatches(QCompleter* matches, const QString& typed)
 } // namespace
 
 namespace {
+// Payees and categories get a capital first letter as typed (and each
+// subcategory's, after ":"): a lowercase letter typed where a name starts
+// is typed as a capital instead. Watches the list of matches too, which
+// passes keys to the field past its filters.
+class Capitals : public QObject {
+public:
+    using QObject::QObject;
+
+protected:
+    bool eventFilter(QObject* object, QEvent* event) override
+    {
+        if (event->type() != QEvent::KeyPress)
+            return false;
+        auto* key = static_cast<QKeyEvent*>(event);
+        auto* edit = qobject_cast<QLineEdit*>(object);
+        if (!edit)
+            edit = qobject_cast<QLineEdit*>(object->property("categoryField").value<QObject*>());
+        const QString typed = key->text();
+        if (!edit || typed.size() != 1 || !typed.front().isLower()
+            || (key->modifiers() & ~(Qt::ShiftModifier | Qt::KeypadModifier)) != Qt::NoModifier)
+            return false;
+        const int at = edit->hasSelectedText() ? edit->selectionStart() : edit->cursorPosition();
+        const QString before = edit->text().left(at);
+        if (!before.isEmpty() && !(edit->property("category").toBool() && before.endsWith(QLatin1Char(':'))))
+            return false;
+        QKeyEvent capital(QEvent::KeyPress, key->key(), key->modifiers(), typed.toUpper(), key->isAutoRepeat());
+        QCoreApplication::sendEvent(edit, &capital);
+        return true;
+    }
+};
+
 // The fill as you type, and a short list of what matches, over `choices`:
 // each item's UserRole is what's matched.
 void complete(QLineEdit* edit, QStandardItemModel* choices, QObject* keys)
@@ -40,6 +72,10 @@ void complete(QLineEdit* edit, QStandardItemModel* choices, QObject* keys)
     matches->setWidget(edit);
     matches->popup()->setProperty("categoryField", QVariant::fromValue<QObject*>(edit));
     matches->popup()->installEventFilter(keys);
+    // Installed last, so it sees a key first.
+    auto* capitals = new Capitals(edit);
+    edit->installEventFilter(capitals);
+    matches->popup()->installEventFilter(capitals);
     // Moving through the list puts the item in the field; it's spelled as
     // listed when the field closes.
     QObject::connect(matches, qOverload<const QString&>(&QCompleter::highlighted), edit, &QLineEdit::setText);

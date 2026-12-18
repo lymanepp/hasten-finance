@@ -82,6 +82,7 @@ void sample(core::Database& db)
 
 MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
 {
+    DateEdit::reload();
     resize(1160, 720);
     auto* file = menuBar()->addMenu(tr("&File"));
     auto* create = file->addAction(tr("&New…"), this, [this] {
@@ -291,6 +292,25 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
         });
     }
     configure(standard);
+    // Dates: the system's short format, or ISO.
+    auto* dates = view->addMenu(tr("&Date Format"));
+    auto* formats = new QActionGroup(this);
+    for (bool iso : {false, true}) {
+        const QDate sample(2026, 1, 2);
+        auto* action = dates->addAction(
+            iso ? tr("ISO (%1)").arg(sample.toString(Qt::ISODate))
+                : tr("System (%1)").arg(sample.toString(DateEdit::formatFor(QLocale()))));
+        action->setObjectName(iso ? QStringLiteral("isoDates") : QStringLiteral("systemDates"));
+        formats->addAction(action);
+        action->setCheckable(true);
+        action->setChecked(DateEdit::isoChosen() == iso);
+        connect(action, &QAction::triggered, this, [this, iso] {
+            DateEdit::chooseIso(iso);
+            model_->refreshShown();
+            table_->applyColumns(); // The Date column's width.
+            refreshBalances();      // The status bar's date.
+        });
+    }
     menuBar()->addMenu(tr("&Help"))->addAction(tr("&About %1").arg(product::name()), this, &MainWindow::showAbout);
     // A group heading has no account: clicking it does nothing, and Enter folds or unfolds it.
     connect(accounts_, &QTreeWidget::itemClicked, this, [this](QTreeWidgetItem* item) {
@@ -763,7 +783,7 @@ bool MainWindow::showVisit(Visit visit)
     else
         table_->setFocus();
     QString message = tr("%1 transactions   •   Account balances as of %2")
-                          .arg(model_->transactions()).arg(QDate::currentDate().toString(Qt::ISODate));
+                          .arg(model_->transactions()).arg(QDate::currentDate().toString(DateEdit::format()));
     if (row < 0 && visit.split) {
         message = tr("The selected line is unavailable.");
     } else if (row >= 0 && visit.split && model_->line(row).isSplit()) {
@@ -943,7 +963,7 @@ void MainWindow::refreshBalances()
     if (!inList)
         table_->setFocus();
     statusBar()->showMessage(tr("%1 transactions   •   Account balances as of %2")
-                                 .arg(model_->transactions()).arg(today.toString(Qt::ISODate)));
+                                 .arg(model_->transactions()).arg(today.toString(DateEdit::format())));
     updateActions();
     updateHistory();
 }
