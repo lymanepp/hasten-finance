@@ -85,3 +85,6 @@ Testing/
 __pycache__/
 
 .claude
+
+# Hand-offs between agents (docs/README.md)
+docs/TEMP_*

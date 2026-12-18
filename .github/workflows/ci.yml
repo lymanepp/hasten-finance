@@ -108,3 +108,11 @@ jobs:
             echo "::error::Files that may hold financial data or secrets are in the repository."
             exit 1
           fi
+      - name: Docs follow the documentation list
+        run: |
+          listed=$(grep -oE '\]\([A-Z]+\.md\)' docs/README.md | sed -E 's/.*\((.*)\)/\1/' | sort -u)
+          tracked=$(git ls-files 'docs/*.md' | sed 's|^docs/||' | sort -u)
+          bad=0
+          for f in $tracked; do echo "$listed" | grep -qxF "$f" || { echo "::error::docs/$f isn't in docs/README.md"; bad=1; }; done
+          for f in $listed; do [ -f "docs/$f" ] || { echo "::error::docs/README.md lists $f, which doesn't exist"; bad=1; }; done
+          exit $bad

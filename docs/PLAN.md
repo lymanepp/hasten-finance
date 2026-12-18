@@ -9,6 +9,7 @@
 | [Application shell](SHELL.md) | Register behavior, shortcuts, preferences and navigation checks |
 | [Investments](INVESTMENTS.md) | Lots, valuation, quote provider research and pilot tests |
 | [Build and test](../README.md#building) | Linux Docker, Windows and local development |
+| [Contributing](CONTRIBUTING.md) | Branches, tests, migrations, privacy and hand-offs; the [documentation list](README.md) |
 
 ## Release scope
 

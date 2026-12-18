@@ -137,6 +137,8 @@ Typing a payee you've used before fills in the category and amount from the last
 
 ## Contributing
 
+See [Contributing](docs/CONTRIBUTING.md) for how work is done, and the [documentation list](docs/README.md) for what each document covers.
+
 **Never commit or attach real financial data,** including QIF files, databases, logs and screenshots. Use made-up data in tests and bug reports.
 
 ## License
