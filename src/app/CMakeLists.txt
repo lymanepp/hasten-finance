@@ -26,7 +26,7 @@ if(BUILD_TESTING)
     add_test(NAME shell COMMAND shell_test -o -,txt -o shell-timing.xml,xml)
     # One timeout covers all GUI functions, including ledger creation and
     # backups. Allow slower runners headroom while bounding modal hangs.
-    set_tests_properties(shell PROPERTIES TIMEOUT 60
+    set_tests_properties(shell PROPERTIES RUN_SERIAL TRUE TIMEOUT 60
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;LSAN_OPTIONS=suppressions=${PROJECT_SOURCE_DIR}/tests/lsan.supp")
 endif()
 

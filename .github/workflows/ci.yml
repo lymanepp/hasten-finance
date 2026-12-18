@@ -13,14 +13,47 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-# sccache keeps compiled objects in GitHub's cache, so unchanged files (SQLite
-# above all) aren't compiled again; Qt's download is cached the same way.
+# Cache Qt archives and compiler outputs across pushes. Parallel CTest keeps the
+# required test set intact while independent test processes share the runner.
+# Keep app deployment verification on Windows after the full test suite.
 env:
   SCCACHE_GHA_ENABLED: "true"
 
 jobs:
+  changes:
+    name: Detect relevant changes
+    runs-on: ubuntu-24.04
+    outputs:
+      run-builds: ${{ steps.filter.outputs.builds }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Check changed paths
+        id: filter
+        env:
+          BEFORE: ${{ github.event.before }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.sha }}
+        run: |
+          base="$BEFORE"
+          if [ -n "$PR_BASE" ]; then base="$PR_BASE"; fi
+          if [ -z "$base" ] || [[ "$base" =~ ^0+$ ]]; then
+            base="$(git merge-base origin/main "$HEAD")"
+          fi
+          builds=false
+          while IFS= read -r path; do
+            case "$path" in
+              *.md|LICENSE) ;;
+              *) builds=true; break ;;
+            esac
+          done < <(git diff --name-only "$base" "$HEAD")
+          echo "builds=$builds" >> "$GITHUB_OUTPUT"
+
   linux:
     name: Linux (${{ matrix.name }})
+    needs: changes
+    if: needs.changes.outputs.run-builds == 'true'
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -41,18 +74,22 @@ jobs:
           version: "6.12.*"
           arch: linux_gcc_64
           cache: true
+          archives: qtbase icu
+          modules: ''
       - uses: mozilla-actions/sccache-action@v0.0.9
       - run: >
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.type }} -DENABLE_SANITIZERS=${{ matrix.sanitizers }}
           -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
-      - run: cmake --build build
+      - run: cmake --build build --parallel
       # Speed budgets are measured on the target machines, not on shared runners
       # (docs/PLAN.md, "Speed"); CI still builds speed_test.
-      - run: ctest --test-dir build --output-on-failure -LE speed
+      - run: ctest --test-dir build --output-on-failure -LE speed -j "$(nproc)"
 
   windows:
     name: Windows
     # windows-2025 ships Visual Studio 2026. Qt's MSVC 2022 libraries work with it.
+    needs: changes
+    if: needs.changes.outputs.run-builds == 'true'
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@v5
@@ -64,6 +101,8 @@ jobs:
           # which Qt now stores per compiler. Use a later commit until a release has the fix.
           aqtsource: git+https://github.com/miurahr/aqtinstall.git@4c759852b1108cc801d8e24979136b895b5155d4
           cache: true
+          archives: qtbase
+          modules: ''
       - uses: mozilla-actions/sccache-action@v0.0.9
       # Ninja, rather than a Visual Studio solution, builds in parallel and works
       # with sccache. It needs the compiler's environment set up first.
@@ -73,8 +112,9 @@ jobs:
       - run: >
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
           -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
-      - run: cmake --build build
-      - run: ctest --test-dir build --output-on-failure -LE speed
+      - run: cmake --build build --parallel
+      - run: ctest --test-dir build --output-on-failure -LE speed -j $env:NUMBER_OF_PROCESSORS
+        shell: pwsh
 
       - name: Show slowest GUI checks
         if: always()
@@ -89,7 +129,7 @@ jobs:
               Format-Table
           }
 
-      - name: Verify Windows network deployment
+      - name: Verify Windows Qt deployment
         shell: pwsh
         run: |
           windeployqt --release --dir build/deploy build/src/app/hasten.exe
