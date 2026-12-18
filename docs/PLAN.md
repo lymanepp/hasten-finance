@@ -1,6 +1,6 @@
 # Hasten implementation plan
 
-**Next work — Phase 3b, step 4.** Make split lines editable from the keyboard. Steps 1–3 passed review at `a4ab159`. Continue the [SimpleFIN trial](#check-2-one-month-feed-trial) and [desktop checks](#check-4-register-prototype) in parallel.
+**Next work — Phase 3b, step 5.** Payee autofill. Steps 1–3 passed review at `a4ab159`; step 4 is done and awaits review. Continue the [SimpleFIN trial](#check-2-one-month-feed-trial) and [desktop checks](#check-4-register-prototype) in parallel.
 
 | Reference | What it covers |
 | --- | --- |
@@ -55,7 +55,7 @@ Use the [register design](SHELL.md#register-editing-phase-3b) for behavior. Comp
 - [x] 1. Save each recorded transaction, lock the ledger and keep ten daily backups per ledger. [Backup tests](../tests/ledger_test.cpp#L315) cover replacement, collisions and unidentified files.
 - [x] 2. Enter, edit and delete transactions inline. [Register tests](../tests/shell_test.cpp#L928) cover invalid drafts, correction and the minimum signed split total.
 - [x] 3. Complete categories and transfer accounts. Protect matched and reconciled counterparts, preserve distinct dates and payees, and allow edits to imported opening balances. See [transfer tests](../tests/ledger_test.cpp#L430).
-- [ ] 4. **Editable Split window.** Extend [the current viewer](SHELL.md#split-transactions) to add, change and remove lines. Test keyboard navigation, recalculated totals, linked transfers, cancellation, refused writes and persistence after reopening.
+- [x] 4. **Editable Split window.** The [Split window](SHELL.md#split-transactions) adds, changes and deletes lines, with amounts as Quicken shows them, and returns them to the register's row to be recorded. [Split tests](../tests/shell_test.cpp) cover keyboard entry, recalculated totals, a transfer line, a new transaction split before its payee, cancellation, a refused change and reopening; [ledger tests](../tests/ledger_test.cpp) cover saving every line, each transfer's other side, and refusals.
 - [ ] 5. **Payee autofill.** Suggest payees used in the last 12 months and memorize new ones. Test category and memo recall, including split lines and imported memorized payees. Never populate amounts.
 - [ ] 6. **Undo and redo.** Replay one user action at a time, including both sides of transfers, tags, review exceptions and matches. Test ordering, rollback and persistence across restarts.
 - [ ] 7. **Finish register behavior and measure speed.** Complete the checklist below and run the full-data checks on Linux and Windows.

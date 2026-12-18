@@ -22,6 +22,25 @@ QString payment(qint64 cents)
 }
 } // namespace
 
+std::pair<QStringList, QHash<QString, qint64>> RegisterModel::categoriesOf(core::Database& db)
+{
+    // Every category by its full path, such as "Auto:Fuel".
+    QStringList names;
+    QHash<QString, qint64> ids;
+    auto categories = db.prepare(R"(
+        WITH RECURSIVE path(id, name) AS (
+            SELECT id, name FROM category WHERE parent_id IS NULL
+            UNION ALL SELECT c.id, p.name || ':' || c.name FROM category c JOIN path p ON c.parent_id = p.id
+        )
+        SELECT id, name FROM path ORDER BY name COLLATE NOCASE)");
+    while (categories.step()) {
+        const auto name = QString::fromStdString(categories.text(1));
+        names << name;
+        ids.insert(name.toCaseFolded(), categories.integer(0));
+    }
+    return {std::move(names), std::move(ids)};
+}
+
 void RegisterModel::load(core::Ledger& ledger, qint64 account)
 {
     core::Database& db = ledger.database();
@@ -92,23 +111,12 @@ void RegisterModel::load(core::Ledger& ledger, qint64 account)
         rows.back().parts.push_back({query.integer(1), query.integer(2), query.integer(3),
                                      QString::fromStdString(query.text(6)), QString::fromStdString(query.text(7)),
                                      query.isNull(9) ? QString{} : money(amount.cents()), query.integer(10) != 0,
-                                     query.integer(13), query.integer(15) != 0, query.integer(16) != 0});
+                                     query.integer(13), query.integer(15) != 0, query.integer(16) != 0,
+                                     query.isNull(9) ? 0 : amount.cents()});
     }
     finish();
 
-    QStringList names;
-    QHash<QString, qint64> ids;
-    auto categories = db.prepare(R"(
-        WITH RECURSIVE path(id, name) AS (
-            SELECT id, name FROM category WHERE parent_id IS NULL
-            UNION ALL SELECT c.id, p.name || ':' || c.name FROM category c JOIN path p ON c.parent_id = p.id
-        )
-        SELECT id, name FROM path ORDER BY name COLLATE NOCASE)");
-    while (categories.step()) {
-        const auto name = QString::fromStdString(categories.text(1));
-        names << name;
-        ids.insert(name.toCaseFolded(), categories.integer(0));
-    }
+    auto [names, ids] = categoriesOf(db);
     // Transfers go to any account but this one; closed ones aren't offered.
     QHash<QString, qint64> accounts;
     QHash<QString, QString> spelled;
@@ -275,6 +283,9 @@ Qt::ItemFlags RegisterModel::flags(const QModelIndex& index) const
     const int column = index.column();
     const bool lineField = column == Category || column == Payment || column == Deposit || column == Amount;
     const bool headerField = column == Date || column == Num || column == Payee || column == Memo;
+    // Lines from the Split window change there until they're recorded.
+    if (draft_ && draft_->row == index.row() && draft_->lines)
+        return headerField ? flags | Qt::ItemIsEditable : flags;
     if (isBlank(index.row()))
         return lineField || headerField ? flags | Qt::ItemIsEditable : flags;
     const Row& item = line(index.row());
@@ -344,26 +355,7 @@ bool RegisterModel::setData(const QModelIndex& index, const QVariant& value, int
     case Date: draft.date = value.toDate().toString(Qt::ISODate); break;
     case Num: draft.num = value.toString().trimmed(); break;
     case Payee: draft.payee = value.toString().trimmed(); break;
-    case Category: {
-        // As the lists spell it. A category comes first; then an account,
-        // with or without its brackets: "card" and "[card]" become "[Card]".
-        const QString text = value.toString().trimmed();
-        const auto found = std::find_if(categoryNames_.begin(), categoryNames_.end(),
-                                        [&](const QString& name) { return name.compare(text, Qt::CaseInsensitive) == 0; });
-        QString name = text;
-        if (name.startsWith(QLatin1Char('[')))
-            name.remove(0, 1);
-        if (name.endsWith(QLatin1Char(']')))
-            name.chop(1);
-        const auto account = accountNames_.constFind(name.trimmed().toCaseFolded());
-        if (found != categoryNames_.end())
-            draft.category = *found;
-        else if (account != accountNames_.constEnd())
-            draft.category = QLatin1Char('[') + *account + QLatin1Char(']');
-        else
-            draft.category = text;
-        break;
-    }
+    case Category: draft.category = canonicalCategory(value.toString()); break;
     case Memo: draft.memo = value.toString().trimmed(); break;
     case Payment:
         // Clearing the payment leaves a deposit alone, and the reverse.
@@ -377,6 +369,124 @@ bool RegisterModel::setData(const QModelIndex& index, const QVariant& value, int
     return true;
 }
 
+namespace {
+
+// A category path as stored: each level trimmed, so "Home: Repairs" is
+// "Home:Repairs" whether it's looked up or created.
+QString categoryPath(const QString& text)
+{
+    QStringList parts = text.split(QLatin1Char(':'));
+    for (QString& part : parts)
+        part = part.trimmed();
+    return parts.join(QLatin1Char(':'));
+}
+
+} // namespace
+
+QString RegisterModel::canonicalCategory(const QString& typed) const
+{
+    // A category comes first; then an account, with or without its
+    // brackets: "card" and "[card]" become "[Card]".
+    const QString text = typed.trimmed();
+    const QString path = categoryPath(text);
+    const auto found = std::find_if(categoryNames_.begin(), categoryNames_.end(),
+                                    [&](const QString& name) { return name.compare(path, Qt::CaseInsensitive) == 0; });
+    if (found != categoryNames_.end())
+        return *found;
+    QString name = text;
+    if (name.startsWith(QLatin1Char('[')))
+        name.remove(0, 1);
+    if (name.endsWith(QLatin1Char(']')))
+        name.chop(1);
+    const auto account = accountNames_.constFind(name.trimmed().toCaseFolded());
+    if (account != accountNames_.constEnd())
+        return QLatin1Char('[') + *account + QLatin1Char(']');
+    return text.startsWith(QLatin1Char('[')) ? text : path;
+}
+
+bool RegisterModel::splitEditable(int row) const
+{
+    return ledger_ && row >= 0 && row <= transactions() && (isBlank(row) || !line(row).invest);
+}
+
+std::vector<RegisterModel::SplitLine> RegisterModel::splitLines(int row) const
+{
+    const bool drafted = draft_ && draft_->row == row;
+    if (drafted && draft_->lines)
+        return *draft_->lines;
+    std::vector<SplitLine> lines;
+    if (isBlank(row)) {
+        // A new transaction: what's been typed, if anything.
+        if (drafted && (!draft_->category.isEmpty() || draft_->cents))
+            lines.push_back({0, draft_->category, {}, draft_->cents});
+        return lines;
+    }
+    const Row& item = line(row);
+    if (item.isSplit()) {
+        for (const Part& part : item.parts)
+            lines.push_back({part.split, part.category, part.memo, part.cents, part.partnerFixed,
+                             part.transfer && part.unpaired});
+        return lines;
+    }
+    // A simple transaction: its line, as the register shows it now.
+    const Part& part = item.parts.front();
+    SplitLine only{part.split, drafted ? draft_->category : part.category, part.memo,
+                   drafted ? draft_->cents : part.cents, part.partnerFixed, part.transfer && part.unpaired};
+    if (item.memoOnLine)
+        only.memo = drafted ? draft_->memo : item.memo;
+    lines.push_back(only);
+    return lines;
+}
+
+void RegisterModel::setSplitLines(int row, const std::vector<SplitLine>& lines)
+{
+    if (!splitEditable(row) || lines == splitLines(row))
+        return;
+    core::Money total; // Throws, rather than wrapping, past what fits.
+    for (const SplitLine& each : lines)
+        total += core::Money::fromCents(each.cents);
+    Draft& draft = draftFor(row);
+    draft.cents = total.cents();
+    // A simple transaction's memo shown on its line moves into the line;
+    // the register shows the transaction's own.
+    if (!draft.lines && !isBlank(row) && line(row).memoOnLine)
+        draft.memo = line(row).txnMemo;
+    draft.lines = lines;
+    draft.category = lines.size() > 1 ? tr("--Split--") : lines.empty() ? QString{} : lines.front().category;
+    emit dataChanged(index(row, 0), index(row, ColumnCount - 1));
+}
+
+bool RegisterModel::draftIsIncome(const QString& category) const
+{
+    if (!draft_)
+        return false;
+    if (draft_->lines) {
+        for (const SplitLine& line : *draft_->lines)
+            if (line.category.compare(category, Qt::CaseInsensitive) == 0)
+                return line.cents > 0;
+    }
+    return draft_->cents > 0;
+}
+
+void RegisterModel::resolve(const QString& text, core::EntryLine& part) const
+{
+    if (text.startsWith(QLatin1Char('['))) {
+        QString name = text.mid(1);
+        if (name.endsWith(QLatin1Char(']')))
+            name.chop(1);
+        const auto found = accountIds_.constFind(name.trimmed().toCaseFolded());
+        if (found == accountIds_.constEnd())
+            throw std::runtime_error(tr("There's no account named “%1”.").arg(name.trimmed()).toStdString());
+        part.transfer = *found;
+    } else if (!text.isEmpty()) {
+        const QString path = categoryPath(text);
+        const auto found = categoryIds_.constFind(path.toCaseFolded());
+        if (found == categoryIds_.constEnd())
+            throw UnknownCategory(path);
+        part.category = *found;
+    }
+}
+
 qint64 RegisterModel::record()
 {
     if (!draft_ || !ledger_)
@@ -384,7 +494,7 @@ qint64 RegisterModel::record()
     const Draft draft = *draft_;
     const bool blank = isBlank(draft.row);
     if (blank && draft.num.isEmpty() && draft.payee.isEmpty() && draft.category.isEmpty() && draft.memo.isEmpty()
-        && draft.cents == 0) {
+        && draft.cents == 0 && (!draft.lines || draft.lines->empty())) {
         discard(); // Nothing was typed.
         return 0;
     }
@@ -401,25 +511,26 @@ qint64 RegisterModel::record()
     entry.memo = (onLine ? item->txnMemo : draft.memo).toStdString();
     const bool fixed = item && std::any_of(item->parts.begin(), item->parts.end(),
                                            [](const Part& p) { return p.partnerFixed; });
-    if (blank || (!item->isSplit() && !item->invest && !fixed)) {
+    if (draft.lines) {
+        // Every line, from the Split window; the memo is the transaction's.
+        entry.memo = draft.memo.toStdString();
+        std::vector<core::EntryLine> lines;
+        for (const SplitLine& each : *draft.lines) {
+            core::EntryLine part;
+            part.id = each.split;
+            part.amount = each.cents;
+            part.memo = each.memo.toStdString();
+            resolve(each.category, part);
+            lines.push_back(part);
+        }
+        if (lines.empty())
+            throw std::runtime_error(tr("A transaction needs at least one line.").toStdString());
+        entry.lines = lines;
+    } else if (blank || (!item->isSplit() && !item->invest && !fixed)) {
         core::EntryLine part;
         part.amount = draft.cents;
         part.memo = onLine ? draft.memo.toStdString() : (item ? item->parts.front().memo.toStdString() : std::string{});
-        const QString& text = draft.category;
-        if (text.startsWith(QLatin1Char('['))) {
-            QString name = text.mid(1);
-            if (name.endsWith(QLatin1Char(']')))
-                name.chop(1);
-            const auto found = accountIds_.constFind(name.trimmed().toCaseFolded());
-            if (found == accountIds_.constEnd())
-                throw std::runtime_error(tr("There's no account named “%1”.").arg(name.trimmed()).toStdString());
-            part.transfer = *found;
-        } else if (!text.isEmpty()) {
-            const auto found = categoryIds_.constFind(text.toCaseFolded());
-            if (found == categoryIds_.constEnd())
-                throw UnknownCategory(text);
-            part.category = *found;
-        }
+        resolve(draft.category, part);
         entry.line = part;
     }
     const qint64 id = core::saveEntry(*ledger_, entry);
@@ -437,16 +548,12 @@ void RegisterModel::createCategory(const QString& path, bool income)
 {
     if (!ledger_)
         return;
-    QStringList parts = path.split(QLatin1Char(':'));
-    for (QString& part : parts)
-        part = part.trimmed();
-    core::createCategory(*ledger_, parts.join(QLatin1Char(':')).toStdString(), income ? "income" : "expense");
-    // Reloading would drop the draft, so keep it.
-    const auto draft = draft_;
-    reload();
-    draft_ = draft;
-    if (draft_ && draft_->row < rowCount())
-        emit dataChanged(index(draft_->row, 0), index(draft_->row, ColumnCount - 1));
+    core::createCategory(*ledger_, categoryPath(path).toStdString(), income ? "income" : "expense");
+    // Only the names change: reloading the rows would reset the register
+    // under the transaction being recorded, moving its current row.
+    auto [names, ids] = categoriesOf(ledger_->database());
+    categoryNames_ = std::move(names);
+    categoryIds_ = std::move(ids);
 }
 
 void RegisterModel::discard()

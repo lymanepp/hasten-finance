@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "registerview.h"
 
+#include "categoryfield.h"
 #include "dateedit.h"
 #include "registermodel.h"
 
@@ -24,16 +25,6 @@ namespace {
 const std::pair<int, const char*> kOptional[] = {
     {RegisterModel::Num, "Num"}, {RegisterModel::Memo, "Memo"},
     {RegisterModel::Cleared, "Clr"}, {RegisterModel::Balance, "Balance"}};
-
-// Shows what starts with the text typed, if anything does.
-void showMatches(QCompleter* matches, const QString& typed)
-{
-    matches->setCompletionPrefix(typed);
-    if (typed.isEmpty() || matches->completionCount() == 0)
-        matches->popup()->hide();
-    else
-        matches->complete();
-}
 
 bool isAmount(int column)
 {
@@ -164,12 +155,21 @@ bool RegisterView::record()
     const int column = currentIndex().isValid() ? currentIndex().column() : int(RegisterModel::Date);
     qint64 id = 0;
     try {
-        try {
+        // Each category that isn't one yet is offered in turn: a split's
+        // lines can name several. Each is offered once; one still unknown
+        // after it's created is an error, not another offer.
+        QStringList offered;
+        for (;;) try {
             id = model_->record();
+            break;
         } catch (const RegisterModel::UnknownCategory& unknown) {
+            if (offered.contains(unknown.path, Qt::CaseInsensitive))
+                throw;
+            offered << unknown.path;
             // Offer to create it, as income or an expense by which way the
-            // money goes.
-            const bool income = model_->draftIsIncome();
+            // money on its line goes: in a paycheck's split, withholding is
+            // an expense though the paycheck is a deposit.
+            const bool income = model_->draftIsIncome(unknown.path);
             QMessageBox box(QMessageBox::Question, tr("New category"),
                             income ? tr("“%1” isn't a category yet. Create it as an income category?").arg(unknown.path)
                                    : tr("“%1” isn't a category yet. Create it as an expense category?").arg(unknown.path),
@@ -179,7 +179,6 @@ bool RegisterView::record()
             if (box.exec() != QMessageBox::Yes)
                 return false;
             model_->createCategory(unknown.path, income);
-            id = model_->record();
         }
     } catch (const std::exception& error) {
         QMessageBox::warning(this, tr("Can't record this transaction"), QString::fromUtf8(error.what()));
@@ -285,6 +284,14 @@ void RegisterView::currentChanged(const QModelIndex& current, const QModelIndex&
     const qint64 target = model_->isBlank(current.row()) ? -1 : model_->line(current.row()).txn;
     const int column = current.column();
     QTimer::singleShot(0, this, [this, target, column] { leaveRow(target, column); });
+}
+
+void RegisterView::commitField()
+{
+    if (state() == EditingState && delegate_->editor()) {
+        commitData(delegate_->editor());
+        closeEditor(delegate_->editor(), QAbstractItemDelegate::NoHint);
+    }
 }
 
 void RegisterView::newTransaction()
@@ -457,48 +464,18 @@ QWidget* RegisterDelegate::makeEditor(QWidget* parent, const QStyleOptionViewIte
         editor_ = edit;
         return edit;
     }
-    auto* edit = new QLineEdit(parent);
-    edit->installEventFilter(const_cast<RegisterDelegate*>(this));
+    auto* keys = const_cast<RegisterDelegate*>(this);
+    QLineEdit* edit = nullptr;
+    if (column == RegisterModel::Category) {
+        edit = makeCategoryField(parent, *model_, keys);
+    } else {
+        edit = new QLineEdit(parent);
+        edit->installEventFilter(keys);
+    }
     edit->setFrame(false);
     if (isAmount(column))
         edit->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     editor_ = edit;
-    if (column == RegisterModel::Category) {
-        // Categories, then accounts for transfers, which match typed with or
-        // without the bracket and are shown as "[Card]".
-        auto* choices = new QStandardItemModel(edit);
-        const auto add = [choices](const QString& shown, const QString& typed) {
-            auto* item = new QStandardItem(shown);
-            item->setData(typed, Qt::UserRole); // What's matched; an item's edit text is its display text.
-            choices->appendRow(item);
-        };
-        for (const QString& path : model_->categories())
-            add(path, path);
-        for (const QString& name : model_->transferAccounts())
-            add(QLatin1Char('[') + name + QLatin1Char(']'), name);
-        for (const QString& name : model_->transferAccounts())
-            add(QLatin1Char('[') + name + QLatin1Char(']'), QLatin1Char('[') + name + QLatin1Char(']'));
-        // The fill as you type, and a short list of what matches.
-        auto* completer = new QCompleter(choices, edit);
-        completer->setCompletionRole(Qt::UserRole);
-        completer->setCaseSensitivity(Qt::CaseInsensitive);
-        completer->setCompletionMode(QCompleter::InlineCompletion);
-        edit->setCompleter(completer);
-        auto* matches = new QCompleter(choices, edit);
-        matches->setObjectName(QStringLiteral("matches"));
-        matches->setCompletionRole(Qt::UserRole);
-        matches->setCaseSensitivity(Qt::CaseInsensitive);
-        matches->setCompletionMode(QCompleter::PopupCompletion);
-        matches->setMaxVisibleItems(10);
-        matches->setWidget(edit);
-        matches->popup()->setProperty("categoryField", QVariant::fromValue<QObject*>(edit));
-        matches->popup()->installEventFilter(const_cast<RegisterDelegate*>(this));
-        // Moving through the list puts the item in the field; it's spelled
-        // as listed when the field closes.
-        connect(matches, qOverload<const QString&>(&QCompleter::highlighted), edit, &QLineEdit::setText);
-        connect(matches, qOverload<const QString&>(&QCompleter::activated), edit, &QLineEdit::setText);
-        connect(edit, &QLineEdit::textEdited, matches, [matches](const QString& typed) { showMatches(matches, typed); });
-    }
     return edit;
 }
 
@@ -515,29 +492,12 @@ bool RegisterDelegate::eventFilter(QObject* object, QEvent* event)
                 || (key->key() == Qt::Key_X && !QSettings().value(QStringLiteral("windowsKeys"), true).toBool())))
             return true; // Not taken by the field, so the shortcut runs.
     }
-    // In the category, ":" accepts the completed name, as in Quicken:
-    // "Char" showing "Charity" becomes "Charity:", so C, h, a, r, :, C, a
-    // reaches "Charity:Cash Contrib". While the list of matches is open it
-    // gets the keys first, and passes them on past this filter, so it's
-    // watched too.
-    if (event->type() == QEvent::KeyPress) {
-        auto* key = static_cast<QKeyEvent*>(event);
-        auto* edit = qobject_cast<QLineEdit*>(object);
-        if (!edit)
-            edit = qobject_cast<QLineEdit*>(object->property("categoryField").value<QObject*>());
-        if (key->text() == QStringLiteral(":") && edit && edit->completer() && edit->hasSelectedText()
-            && edit->selectionEnd() == edit->text().size()) {
-            const QString full = edit->text();
-            const qsizetype end = full.indexOf(QLatin1Char(':'), edit->selectionStart());
-            edit->setText((end < 0 ? full : full.left(end)) + QLatin1Char(':'));
-            if (auto* matches = edit->findChild<QCompleter*>(QStringLiteral("matches")))
-                showMatches(matches, edit->text());
-            return true;
-        }
-    }
-    // The list of matches gets only that; the field gets the delegate's own
+    // In the category, ":" accepts the completed name, as in Quicken. The
+    // list of matches gets only that; the field gets the delegate's own
     // handling of Tab, Enter and Escape.
-    if (object->property("categoryField").isValid())
+    if (categoryKey(object, event))
+        return true;
+    if (isCategoryList(object))
         return false;
     return QStyledItemDelegate::eventFilter(object, event);
 }

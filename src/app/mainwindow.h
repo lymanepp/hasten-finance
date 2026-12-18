@@ -42,7 +42,7 @@ private:
     void find(int direction, bool fromCurrent);
     void goToDate();
     void followTransfer();
-    void showSplit(int row, int part);
+    void showSplit(int row, int part, bool choosing = false);
     QAction* split_;
     QAction* remove_;
     QWidget* findBar_;
