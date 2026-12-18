@@ -437,6 +437,20 @@ std::vector<ItemSuggestion> suggestMatches(Database& db, std::int64_t accountId)
         }
     }
 
+    // Another item in this account necessarily has a different connection
+    // or transaction ID (the inbox unique key). Compare bank dates.
+    std::map<std::pair<std::int64_t, int>, Candidate> previous;
+    if (std::any_of(prepared.begin(), prepared.end(), [](const auto& p) { return p.edges.empty(); })) {
+        auto q = db.prepare("SELECT t.id,t.date,t.payee,f.posted,(SELECT sum(amount) FROM split WHERE txn_id=t.id) "
+                            "FROM feed_item f JOIN feed_match m ON m.feed_item_id=f.id JOIN txn t ON t.id=m.txn_id "
+                            "WHERE t.account_id=?1 AND f.account_id=?1 AND " + kContributes +
+                            " AND f.posted BETWEEN ?2 AND ?3 ORDER BY t.id");
+        q.bind(1, accountId).bind(2, dateString(firstDay - 3)).bind(3, dateString(lastDay + 3));
+        while (q.step())
+            previous.try_emplace(std::make_pair(q.integer(4), dayNumber(q.text(3))),
+                                 Candidate{q.integer(0), q.text(1), q.text(2)});
+    }
+
     std::vector<ItemSuggestion> result;
     for (std::size_t i = 0; i < items.size(); ++i) {
         const Prepared& prep = prepared[i];
@@ -461,7 +475,14 @@ std::vector<ItemSuggestion> suggestMatches(Database& db, std::int64_t accountId)
             out.candidates.push_back({t.id, t.date, t.payee, e->gap, t.cents == 0 && items[i].cents != 0, e->cost});
         }
         if (out.candidates.empty()) {
-            out.outcome = MatchOutcome::NoCandidate;
+            for (int offset : {0, -1, 1, -2, 2, -3, 3}) {
+                auto found = previous.find({items[i].cents, items[i].day + offset});
+                if (found != previous.end()) {
+                    out.duplicate = found->second;
+                    out.outcome = MatchOutcome::PossibleDuplicate;
+                    break;
+                }
+            }
         } else {
             const Edge* pick = order.front(); // The chosen one; or, if none, the cheapest
             out.suggestedTxnId = txns[pick->txn].id;

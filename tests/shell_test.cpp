@@ -3723,6 +3723,47 @@ private slots:
         QVERIFY2(error.isEmpty(), qPrintable(error));
     }
 
+    void duplicateDownload()
+    {
+        QTemporaryDir dir;
+        const auto path = dir.filePath(QStringLiteral("Duplicate.hasten"));
+        core::Database db(path.toStdString());
+        core::Ledger schema(db);
+        db.exec(R"(
+            INSERT INTO account(id,name,kind) VALUES(1,'Home','bank');
+            INSERT INTO txn(id,account_id,date,payee,cleared) VALUES(1,1,'2026-01-01','Cafe',1);
+            INSERT INTO split(txn_id,seq,amount) VALUES(1,0,-300);
+            INSERT INTO feed_item(id,account_id,provider,provider_txn_id,posted,amount,description,raw)
+              VALUES(1,1,'p','a','2026-01-01',-300,'Cafe','raw'),(2,1,'q','b','2026-01-02',-300,'Cafe','raw');
+            INSERT INTO feed_match VALUES(1,1);
+        )");
+        MainWindow window;
+        QTimer poll;
+        int questions = 0;
+        poll.callOnTimeout([&] {
+            if (auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget())) {
+                if (auto* box = qobject_cast<QMessageBox*>(dialog);
+                    box && box->windowTitle() == QStringLiteral("Possible duplicate") && questions < 2)
+                    box->button(++questions == 1 ? QMessageBox::No : QMessageBox::Yes)->click();
+                else
+                    dialog->reject();
+            }
+        });
+        poll.start(10);
+        window.show();
+        QVERIFY(window.openLedger(path));
+        auto* list = window.findChild<QTableWidget*>(QStringLiteral("downloads"));
+        auto* accept = window.findChild<QPushButton*>(QStringLiteral("acceptDownload"));
+        QVERIFY(list && accept && list->rowCount() == 1);
+        QVERIFY(list->item(0, 3)->text().contains(QStringLiteral("#1")));
+        accept->click();
+        QCOMPARE(questions, 1);
+        QCOMPARE(db.queryInt("SELECT count(*) FROM txn"), 1);
+        accept->click();
+        QCOMPARE(questions, 2);
+        QCOMPARE(db.queryInt("SELECT count(*) FROM txn"), 2);
+    }
+
     void downloadedPanel()
     {
         QTemporaryDir dir;

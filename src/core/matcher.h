@@ -25,6 +25,7 @@ struct Candidate {
 };
 
 enum class MatchOutcome {
+    PossibleDuplicate,
     NoCandidate, // Accept only
     Review, // Candidates, but too uncertain to take without asking
     Suggested, // confidence >= kAutoAcceptConfidence
@@ -37,6 +38,7 @@ struct ItemSuggestion {
     std::optional<std::int64_t> categoryId; // From a renaming rule
     std::vector<Candidate> candidates; // The suggestion first, then by cost
     std::optional<std::int64_t> suggestedTxnId; // Set for Review and Suggested
+    std::optional<Candidate> duplicate; // Already matched, never selectable
     double confidence = 0; // 0..1
     MatchOutcome outcome = MatchOutcome::NoCandidate;
 };

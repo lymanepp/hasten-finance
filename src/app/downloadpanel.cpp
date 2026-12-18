@@ -148,7 +148,8 @@ void DownloadPanel::reload(core::Database& db, qint64 account)
         } else {
             const auto& s = suggestions_.at(i);
             name = text(s.name);
-            suggestion = s.candidates.empty() ? tr("New · %1").arg(text(s.payee))
+            suggestion = s.duplicate ? tr("Possible duplicate · %1").arg(candidate(*s.duplicate))
+                : s.candidates.empty() ? tr("New · %1").arg(text(s.payee))
                 : tr("%1% · %2").arg(qRound(s.confidence * 100)).arg(candidate(s.candidates.front()));
         }
         auto* payee = new QTableWidgetItem(name);

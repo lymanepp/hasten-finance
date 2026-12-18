@@ -146,6 +146,35 @@ void changedTotals()
     CHECK(b.db.queryInt("SELECT count(*) FROM feed_match") == 1);
 }
 
+void overlap()
+{
+    for (int scenario : {0, 1, 2, 3}) {
+        Book b;
+        b.learn();
+        if (!scenario) {
+            b.db.exec("INSERT INTO feed_connection VALUES('q','simplefin','second','2026-01-02T00:00:00Z');"
+                      "INSERT INTO feed_link VALUES('q','A',1,'2026-01-01')");
+            b.batch.provider = "q";
+        } else {
+            if (scenario == 2) {
+                b.db.exec("UPDATE feed_link SET external_account_id='B'");
+                b.batch.accounts[0].externalId = "B";
+            }
+            auto& item = b.batch.accounts[0].items[0];
+            item.transactionId = "different";
+            item.posted = scenario == 3 ? "2026-02-05" : "2026-02-04";
+        }
+        core::storeDownload(b.db, b.batch);
+        const auto suggestion = core::suggestMatches(b.db, 1).at(0);
+        CHECK((suggestion.outcome == core::MatchOutcome::PossibleDuplicate) == (scenario != 3));
+        if (scenario != 3)
+            CHECK(suggestion.duplicate && suggestion.duplicate->txnId == 1);
+        CHECK(core::acceptAll(b.ledger, 1) == 0);
+        core::accept(b.ledger, suggestion.feedItemId);
+        CHECK(core::cashBalance(b.db, 1, today) == -2000);
+    }
+}
+
 } // namespace
 
 int main()
@@ -162,5 +191,6 @@ int main()
     run("payeeEvidence", payeeEvidence);
     run("voidAmounts", voidAmounts);
     run("changedTotals", changedTotals);
+    run("overlap", overlap);
     return failures;
 }

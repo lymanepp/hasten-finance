@@ -1081,7 +1081,18 @@ void MainWindow::handleDownload(DownloadPanel::Action action, qint64 item)
     qint64 txn = row < 0 ? 0 : model_->line(row).txn;
     try {
         switch (action) {
-        case Action::Accept: txn = core::accept(*ledger_, item); break;
+        case Action::Accept:
+            for (const auto& s : core::suggestMatches(*db_, active_)) {
+                if (s.feedItemId == item && s.duplicate &&
+                    QMessageBox::question(this, tr("Possible duplicate"),
+                        tr("Entry #%1 (%2, %3) already matches a download for this amount. Add another purchase?")
+                            .arg(s.duplicate->txnId).arg(QString::fromStdString(s.duplicate->date),
+                                                        QString::fromStdString(s.duplicate->payee)),
+                        QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
+                    return;
+            }
+            txn = core::accept(*ledger_, item);
+            break;
         case Action::Match:
             if (!downloads_->chooseMatch(*ledger_, item))
                 return;
