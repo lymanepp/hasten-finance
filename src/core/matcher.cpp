@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The matcher (docs/PLAN.md "Matching downloads to your entries"; candidate
+// The matcher (docs/DATABASE.md "Matching downloads to your entries"; candidate
 // rules in decision 10 of docs/DATABASE.md). All dates are day numbers; a
 // "gap" is the item's posted day minus the transaction's day, so a mailed
 // payment that clears later has a positive gap.
@@ -18,6 +18,7 @@
 //            * (1 - exp(-delta/3))                 delta: how much worse the best
 //              whole assignment gets if this pair is forbidden. A tie gives 0.
 #include "core/matcher.h"
+#include "core/transfer_pairing.h"
 #include "core/balances.h"
 
 #include "core/database.h"
@@ -179,9 +180,8 @@ struct Edge {
     int gap;
 };
 
-} // namespace
 
-std::vector<ItemSuggestion> suggestMatches(Database& db, std::int64_t accountId)
+std::vector<ItemSuggestion> accountMatches(Database& db, std::int64_t accountId)
 {
     const std::vector<RenameRule> rules = loadRenameRules(db);
 
@@ -513,4 +513,73 @@ std::vector<ItemSuggestion> suggestMatches(Database& db, std::int64_t accountId)
     return result;
 }
 
+} // namespace
+
+std::vector<ItemSuggestion> suggestMatches(Database& db, std::int64_t accountId)
+{
+    auto result = accountMatches(db, accountId);
+    if (std::none_of(result.begin(), result.end(), [](const auto& s) {
+            return s.outcome == MatchOutcome::NoCandidate;
+        }))
+        return result;
+
+    // Only current links count. Older inbox rows may lack a source ID.
+    // A reconciled transfer cannot be matched again or recreated.
+    auto q = db.prepare(R"(
+        SELECT f.id,f.account_id,a.name,f.posted,f.description,f.amount
+        FROM feed_item f JOIN account a ON a.id=f.account_id
+        JOIN feed_link l ON l.provider=f.provider AND l.account_id=f.account_id
+            AND (f.external_account_id IS NULL OR f.external_account_id=l.external_account_id)
+        WHERE f.amount<>0 AND NOT EXISTS (SELECT 1 FROM feed_match WHERE feed_item_id=f.id)
+          AND NOT EXISTS (SELECT 1 FROM feed_ignore WHERE feed_item_id=f.id)
+          AND NOT EXISTS (SELECT 1 FROM feed_conflict WHERE feed_item_id=f.id)
+          AND NOT EXISTS (SELECT 1 FROM review WHERE kind='not_transfer' AND state=CAST(f.id AS TEXT))
+          AND NOT EXISTS (SELECT 1 FROM txn t JOIN split s ON s.txn_id=t.id
+              WHERE t.account_id=f.account_id AND t.cleared=2 AND t.void=0
+                AND t.date BETWEEN date(f.posted,'-'||?1||' days') AND date(f.posted,'+'||?1||' days')
+                AND s.partner_id IS NOT NULL AND s.amount=f.amount)
+        ORDER BY f.id
+    )");
+    q.bind(1, kFeedTransferTolerance);
+    using Id = std::int64_t;
+    std::map<Id, DownloadTransfer> details;
+    std::map<Id, std::vector<TransferLine>> accounts;
+    while (q.step()) {
+        const auto id = q.integer(0), account = q.integer(1), amount = q.integer(5);
+        accounts[account].push_back({id, account, std::nullopt, amount, dayNumber(q.text(3))});
+        details.emplace(id, DownloadTransfer{id, q.text(2), q.text(3), q.text(4), amount > 0});
+    }
+    if (!accounts.count(accountId) || accounts.size() < 2)
+        return result;
+
+    std::vector<TransferLine> lines;
+    for (const auto& [account, rows] : accounts) {
+        std::unordered_set<Id> eligible;
+        auto collect = [&](const auto& suggestions) {
+            for (const auto& s : suggestions)
+                if (s.outcome == MatchOutcome::NoCandidate)
+                    eligible.insert(s.feedItemId);
+        };
+        if (account == accountId)
+            collect(result);
+        else
+            collect(accountMatches(db, account));
+        for (const auto& row : rows)
+            if (eligible.count(row.key))
+                lines.push_back(row);
+    }
+    std::map<Id, ItemSuggestion*> current;
+    for (auto& s : result)
+        current.emplace(s.feedItemId, &s);
+    for (const auto& line : pairTransfers(std::move(lines), kFeedTransferTolerance)) {
+        if (line.account != accountId)
+            continue;
+        auto& s = *current.at(line.key);
+        if (line.partner)
+            s.transfer = details.at(*line.partner);
+        else if (line.status == PairStatus::Ambiguous)
+            s.outcome = MatchOutcome::Review;
+    }
+    return result;
+}
 } // namespace core

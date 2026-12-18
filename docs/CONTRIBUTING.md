@@ -32,6 +32,21 @@ How work on Hasten is done, by people or agents. The [documentation list](README
 - At the end, one at a time, because speed tests distort under load: `tools/dev/run test checked`, then `tools/dev/run test release`.
 - Check Windows through CI. `tools/dev/run-windows` shares one build folder on the user's machine, so only one thing may use it at a time.
 
+A phase is never complete until its automated tests are written, registered in the test suite and passing. Record the test command and results with the phase review. Manual checks supplement the automated tests.
+
+Run the following from the repository root. Use generated fixtures in the repository. Keep real financial records and trial responses private.
+
+```sh
+tools/dev/run test debug
+tools/dev/run test checked
+tools/dev/run test release
+tools/dev/run-windows test
+```
+
+The [Windows CI job](../.github/workflows/ci.yml) lists the eight slowest GUI checks. The 60-second CTest timeout covers the complete `shell` suite. Qt records individual durations in `src/app/shell-timing.xml` under the build directory.
+
+After building, run `tools/dev/run ctest --test-dir build/debug -L phase1 --output-on-failure` for the database subset. Use `build/checked` for sanitizers or `build/release` for speed checks.
+
 ## Hand-offs
 
 - Instructions and reports go in `docs/TEMP_*.md`. They are never committed.

@@ -172,6 +172,129 @@ void batch()
     f.ledger.write([](auto& d){d.exec("DELETE FROM feed_ignore; INSERT INTO feed_ignore VALUES(4)");},core::Ledger::Mode::Bulk);
     refused([&]{f.undo();});
 }
+struct Transfers : Fixture {
+    Transfers()
+    {
+        db.exec(R"(
+            UPDATE account SET kind='credit_card' WHERE id=2;
+            INSERT INTO feed_link VALUES('p','B',2,'2025-01-01');
+            INSERT INTO feed_item(id,account_id,provider,provider_txn_id,posted,amount,description,raw)
+                VALUES(5,2,'p','e','2026-01-04',300,'PAYMENT','raw');
+        )");
+    }
+    core::ItemSuggestion first(int account = 1) { return core::suggestMatches(db, account).at(0); }
+};
+
+void transferAcceptance()
+{
+    Transfers f;
+    f.db.exec("INSERT INTO rename_rule(pattern,match_kind,payee,category_id) VALUES('Payment','exact','Autopay',1)");
+    CHECK(f.first().transfer && f.first(2).transfer);
+    CHECK(f.first().transfer->item == 5 && f.first(2).transfer->item == 1);
+    CHECK(f.first().transfer->outgoing && !f.first(2).transfer->outgoing);
+    const auto txn = core::accept(f.ledger, 1);
+    CHECK(f.count("SELECT count(*) FROM txn WHERE cleared=1")==2);
+    CHECK(f.count("SELECT count(*) FROM txn WHERE account_id=1 AND date='2026-01-02' AND payee='Other'")==1);
+    CHECK(f.count("SELECT count(*) FROM txn WHERE account_id=2 AND date='2026-01-04' AND payee='Autopay'")==1);
+    CHECK(f.count("SELECT count(*) FROM split s JOIN split p ON p.id=s.partner_id AND p.partner_id=s.id "
+                  "JOIN txn t ON t.id=p.txn_id AND t.account_id=s.transfer_account_id "
+                  "WHERE s.amount=-p.amount AND s.category_id IS NULL")==2);
+    CHECK(f.count("SELECT count(*) FROM feed_match")==2);
+    f.undo();
+    CHECK(!f.count("SELECT count(*) FROM txn") && !f.count("SELECT count(*) FROM feed_match"));
+    f.redo();
+    CHECK(f.count("SELECT count(*) FROM feed_match")==2);
+    core::Entry e;
+    e.id = txn;
+    e.account = 1;
+    e.date = "2026-01-03";
+    e.payee = "New name";
+    core::saveEntry(f.ledger, e);
+    CHECK(f.count("SELECT count(*) FROM txn WHERE date='2026-01-04' AND payee='Autopay'")==1);
+    CHECK(f.count("SELECT count(*) FROM feed_match")==2);
+    e.line = core::EntryLine{{}, 2, {}, -301};
+    core::saveEntry(f.ledger, e);
+    CHECK(!f.count("SELECT count(*) FROM feed_match"));
+    f.undo();
+    CHECK(f.count("SELECT count(*) FROM feed_match")==2);
+    f.db.exec("UPDATE txn SET cleared=2 WHERE account_id=2");
+    refused([&]{ core::saveEntry(f.ledger, e); });
+    CHECK(f.count("SELECT count(*) FROM feed_match")==2);
+}
+
+void transferReview()
+{
+    Transfers f;
+    f.db.exec("DELETE FROM feed_link WHERE account_id=2");
+    CHECK(!f.first().transfer);
+    f.db.exec("INSERT INTO feed_link VALUES('p','B',2,'2025-01-01')");
+    core::ignore(f.ledger, 5);
+    CHECK(!f.first().transfer);
+    refused([&]{ core::acceptReviewed(f.ledger, 1, 5); });
+    f.undo();
+    core::rejectTransfer(f.ledger, 5, 1);
+    CHECK(!f.first().transfer && !f.first(2).transfer);
+    f.undo();
+    CHECK(f.first().transfer);
+    f.redo();
+    CHECK(!core::acceptAll(f.ledger, 1));
+    core::accept(f.ledger, 1);
+    CHECK(f.count("SELECT count(*) FROM txn")==1 && !f.first(2).transfer);
+
+    for (int account : {2, 3}) {
+        Transfers g;
+        g.db.exec("INSERT INTO account(id,name,kind) VALUES"
+                  "(3,'Savings','bank')");
+        g.db.exec("INSERT INTO feed_link VALUES('p','C',3,'2025-01-01')");
+        g.db.prepare("INSERT INTO feed_item(id,account_id,provider,provider_txn_id,posted,amount,raw) "
+                     "VALUES(6,?1,'p','f','2026-01-04',300,'raw')").bind(1, account).run();
+        CHECK(g.first().outcome == core::MatchOutcome::Review);
+        CHECK(g.first(account).outcome == core::MatchOutcome::Review);
+        CHECK(!core::acceptAll(g.ledger, 1) && !core::acceptAll(g.ledger, account));
+    }
+}
+
+void transferBatch()
+{
+    Transfers f;
+    f.db.exec(R"(
+        UPDATE account SET kind='bank',name='Savings' WHERE id=2;
+        INSERT INTO feed_item(id,account_id,provider,provider_txn_id,posted,amount,raw) VALUES
+          (6,2,'p','f','2026-01-02',400,'raw'),
+          (7,2,'p','g','2026-01-08',500,'raw'),
+          (8,1,'p','h','2026-02-02',-300,'raw'),
+          (9,2,'p','i','2026-02-07',300,'raw');
+    )");
+    CHECK(core::acceptAll(f.ledger, 2)==3);
+    CHECK(f.count("SELECT count(*) FROM feed_match")==6);
+    CHECK(!f.first(2).transfer && f.first(2).feedItemId==7);
+    f.undo();
+    CHECK(!f.count("SELECT count(*) FROM txn"));
+    f.redo();
+    CHECK(f.count("SELECT count(*) FROM txn")==6);
+}
+
+void manualTransfers()
+{
+    Transfers f;
+    core::Entry e;
+    e.account = 1;
+    e.date = "2026-01-02";
+    e.payee = "Manual";
+    e.line = core::EntryLine{{}, 2, {}, -300};
+    auto id = core::saveEntry(f.ledger, e);
+    CHECK(!f.first().transfer && !f.first(2).transfer);
+    core::match(f.ledger, 1, id);
+    CHECK(f.first(2).candidates.size()==1);
+    core::match(f.ledger, 5, f.first(2).candidates.front().txnId);
+    CHECK(f.count("SELECT count(*) FROM txn")==2 && f.count("SELECT count(*) FROM feed_match")==2);
+    f.undo();
+    f.undo();
+    f.db.exec("UPDATE txn SET cleared=2");
+    CHECK(!f.first().transfer && !f.first(2).transfer);
+    CHECK(!core::acceptAll(f.ledger, 1));
+    CHECK(f.count("SELECT count(*) FROM txn")==2);
+}
 } // namespace
 
 int main()
@@ -180,6 +303,10 @@ int main()
         accepting();
         matching();
         batch();
+        transferAcceptance();
+        transferReview();
+        transferBatch();
+        manualTransfers();
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
         return 1;

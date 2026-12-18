@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "core/qif_import.h"
+#include "core/transfer_pairing.h"
 
 #include "core/balances.h"
 #include "core/money.h"
@@ -98,7 +99,6 @@ struct Transfer {
     int day = 0;
     std::string payee;
     bool paired = false;
-    Transfer* choice = nullptr; // Set only after the transfer vector is complete.
     bool tie = false;
     bool combinedAmbiguous = false;
 };
@@ -575,114 +575,25 @@ void Importer::pairTransfers()
     transferReviews();
 }
 
-using Lines = std::vector<Transfer*>;
-
-// A path ends at a pair of positions in the two sorted lists. Maximize
-// the number of pairs first, then minimize the sum of their date gaps.
-// Keep only improvements to the best path for each prefix of the right
-// list. This avoids a dense matrix for recurring transfers.
-void orderedPairs(const Lines& left, const Lines& right)
-{
-    struct Path {
-        Transfer* a;
-        Transfer* b;
-        std::size_t previous;
-        int count;
-        int64_t cost;
-        bool better(const Path& other) const
-        {
-            return count != other.count ? count > other.count : cost < other.cost;
-        }
-    };
-    std::vector<Path> paths{{nullptr, nullptr, 0, 0, 0}};
-    std::map<std::size_t, std::size_t> best{{0, 0}}; // right prefix length -> path index
-    for (Transfer* a : left) {
-        // Descending positions prevent using this same left line twice.
-        auto end = std::upper_bound(right.begin(), right.end(), a->day + kTransferDateTolerance,
-                                    [](int day, const Transfer* b) { return day < b->day; });
-        while (end != right.begin()) {
-            Transfer* b = *--end;
-            if (b->day < a->day - kTransferDateTolerance)
-                break;
-            const auto pos = static_cast<std::size_t>(end - right.begin()) + 1;
-            auto at = best.lower_bound(pos);
-            const auto prior = std::prev(at)->second;
-            const Path next{a, b, prior, paths[prior].count + 1, paths[prior].cost + std::abs(a->day - b->day)};
-            if (at != best.end() && at->first == pos && !next.better(paths[at->second]))
-                continue;
-            while (at != best.end() && !paths[at->second].better(next))
-                at = best.erase(at);
-            best.emplace_hint(at, pos, paths.size());
-            paths.push_back(next);
-        }
-    }
-    for (auto i = best.rbegin()->second; i; i = paths[i].previous) {
-        const auto& path = paths[i];
-        path.a->choice = path.b;
-        path.b->choice = path.a;
-    }
-}
-
-// An equal alternative is ambiguous even when file order broke the tie.
-// A closer alternative matters if it remains available. Rejecting one
-// pair can free an alternative to another, so check until stable.
-bool rejectAmbiguous(const Lines& from, const Lines& to)
-{
-    bool changed = false;
-    for (Transfer* a : from) {
-        if (!a->choice)
-            continue;
-        const int gap = std::abs(a->day - a->choice->day);
-        auto it = std::lower_bound(to.begin(), to.end(), a->day - gap,
-                                   [](const Transfer* b, int day) { return b->day < day; });
-        for (; it != to.end() && (*it)->day <= a->day + gap; ++it) {
-            Transfer* b = *it;
-            if (b == a->choice)
-                continue;
-            if (std::abs(a->day - b->day) == gap)
-                a->tie = b->tie = a->choice->tie = true;
-            else if (b->choice)
-                continue;
-            a->choice->choice = nullptr;
-            a->choice = nullptr;
-            changed = true;
-            break;
-        }
-    }
-    return changed;
-}
-
 void Importer::pairNearby()
 {
-    // Normalize the sign to the lower account ID, including zero amounts.
-    std::map<std::tuple<int64_t, int64_t, int64_t>, std::pair<Lines, Lines>> groups;
+    std::vector<TransferLine> lines;
+    std::map<int64_t, Transfer*> pending;
     for (auto& t : transfers_) {
-        if (t.paired)
-            continue;
-        if (t.account < t.other)
-            groups[{t.account, t.other, t.cents}].first.push_back(&t);
-        else
-            groups[{t.other, t.account, -t.cents}].second.push_back(&t);
+        if (!t.paired) {
+            lines.push_back({t.split, t.account, t.other, t.cents, t.day});
+            pending.emplace(t.split, &t);
+        }
     }
     auto link = db_.prepare("UPDATE split SET partner_id = ?2 WHERE id = ?1");
-    const auto byDay = [](const Transfer* a, const Transfer* b) { return a->day < b->day; };
-    for (auto& [key, sides] : groups) {
-        auto& [left, right] = sides;
-        if (left.empty() || right.empty())
-            continue;
-        std::stable_sort(left.begin(), left.end(), byDay);
-        std::stable_sort(right.begin(), right.end(), byDay);
-        orderedPairs(left, right);
-        while (rejectAmbiguous(left, right) || rejectAmbiguous(right, left)) {
-            // Each change removes at least one choice.
-        }
-        for (Transfer* a : left) {
-            if (Transfer* b = a->choice) {
-                link.bind(1, a->split).bind(2, b->split).run();
-                link.bind(1, b->split).bind(2, a->split).run();
-                a->paired = b->paired = true;
-                ++result_.transferPairs;
-            }
+    for (const auto& line : core::pairTransfers(std::move(lines), kTransferDateTolerance)) {
+        auto& t = *pending.at(line.key);
+        t.tie = line.status == PairStatus::Ambiguous;
+        if (line.partner && !t.paired) {
+            link.bind(1, line.key).bind(2, *line.partner).run();
+            link.bind(1, *line.partner).bind(2, line.key).run();
+            t.paired = pending.at(*line.partner)->paired = true;
+            ++result_.transferPairs;
         }
     }
 }

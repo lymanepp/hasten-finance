@@ -17,7 +17,7 @@ Replace Quicken for personal use on Linux and Windows while preserving decades o
 
 **In the first release:** registers, splits, transfers, categories, tags, payee autofill, reconciliation, bank feeds, core reports and investment accounts.
 
-Ship the first Linux release as an **AppImage** with Qt 6.12 bundled. This keeps ledger and backup access, system credential storage and scheduled sync straightforward. Reconsider Flatpak after cutover.
+See [platform and delivery](DESIGN.md#platform-and-delivery) for Linux packaging.
 
 **Left out:** bank-file import (OFX, QFX, CSV) until after cutover, bill pay, tax filing, mobile apps, and budgeting or forecasting.
 
@@ -36,18 +36,7 @@ Ship the first Linux release as an **AppImage** with Qt 6.12 bundled. This keeps
 
 ## Completion and verification
 
-A phase is never complete until its automated tests are written, registered in the test suite and passing. Record the test command and results with the phase review. Manual checks supplement the automated tests.
-
-Run the following from the repository root. Use generated fixtures in the repository. Keep real financial records and trial responses private.
-
-```sh
-tools/dev/run test debug
-tools/dev/run test checked
-tools/dev/run test release
-tools/dev/run-windows test
-```
-
-The [Windows CI job](../.github/workflows/ci.yml) lists the eight slowest GUI checks. The 60-second CTest timeout covers the complete `shell` suite. Qt records individual durations in `src/app/shell-timing.xml` under the build directory. Two consecutive [CI runs](https://github.com/lymanepp/hasten-finance/actions/runs/50368712395) passed on `8c7e6df`. Windows ran 39 tests in each. Each Linux job passed 38 and skipped the credential test.
+Follow the [test procedure](CONTRIBUTING.md#tests). Two consecutive[CI runs](https://github.com/lymanepp/hasten-finance/actions/runs/50368712395) passed on `8c7e6df`. Windows ran 39 tests in each. Each Linux job passed 38 and skipped the credential test.
 
 Phase 1 passed on Linux and Windows 11 after migration 3, including the release speed budgets. The Linux Docker review of `a4ab159` passed 31/31 debug, 31/31 checked and 33/33 release tests, including the 1× and 10× [speed checks](DESIGN.md#speed). The independent checked Qt probe displayed the minimum signed split total safely. Each fix in that review also passed `tools/dev/run-windows test` on Windows 11 and the shell tests on the Kubuntu VM.
 
@@ -92,51 +81,25 @@ Phase 1 passed on Linux and Windows 11 after migration 3, including the release 
 
 Automatic aggregation is a first-release requirement. Users can work offline without connecting an account. Bank-file import (OFX, QFX, CSV) is deferred until after cutover: it isn't needed to replace Quicken. Avoid maintaining separate integrations for individual banks.
 
-Steps 1–3 and 5 are complete. The [feed interface](../src/core/feed.h), SimpleFIN downloads, account linking and the Downloaded panel are in place. Step 4 is partially complete. Matching still needs the bank balance check and validation against the private trial. Transfer detection, statement reconciliation, background sync and disconnect remain open.
+Steps 1–3, 5 and 6 are complete. The [feed interface](../src/core/feed.h), SimpleFIN downloads, account linking and the Downloaded panel are in place. Step 4 is partially complete. Matching still needs the bank balance check and validation against the private trial. Statement reconciliation, background sync and disconnect remain open.
 
-Use one aggregation provider for all institutions. Start with SimpleFIN behind the [FeedProvider interface](../src/core/feed.h). Keep authentication, request limits and response parsing in the adapter. Fetch on a worker and pass posted transactions to the shared inbox. Keep external account mappings and sync progress separate for each connection. On a provider switch, confirm links to existing local accounts and review overlapping downloads before creating ledger entries. Different providers may assign different IDs to the same purchase. Keep prior downloads and matches intact.
-
-Finish matching and add background sync and statement reconciliation. Keep credentials in the OS credential store and out of logs and raw inbox records. Disconnecting must stop sync and remove local credentials while preserving local history. Explain that provider-side deletion is separate. Under the [SimpleFIN privacy policy](https://beta-bridge.simplefin.org/info/privacy), MX retains banking data indefinitely while connected and removes associated data within two weeks of account or connection deletion.
-
-Linking feed accounts to your accounts, and the Downloaded panel for accepting, matching and ignoring downloads, are designed in the [database design](DATABASE.md#phase-4-linking-feed-accounts-and-handling-downloads) (decisions 9 and 10, approved). Candidate matches are narrowed to the same amount, or none entered, within the payee's or account's usual delay; everything else is hidden.
+See [provider architecture, sync and privacy](DESIGN.md#planned-network-access) and [linking and download rules](DATABASE.md#phase-4-linking-feed-accounts-and-handling-downloads).
 
 Complete and test each step before the next; independent steps may run in parallel.
 
-- [x] 1. **Description cleanup and capitals** (`core/description`), the first two items below. Tested in [tests/description_test.cpp](../tests/description_test.cpp).
+- [x] 1. **Description cleanup and capitals** (`core/description`). Tested in [tests/description_test.cpp](../tests/description_test.cpp).
 - [x] 2. **Migration 7:** `feed_link`, `feed_ignore` and renaming rules (decisions 6, 9 and 10), logged for undo; downloads follow links and start dates. [Link tests](../tests/ledger_integrity_test.cpp) cover constraints, the upgrade, undo and outside changes; [feed tests](../tests/feed_test.cpp) cover links and start dates.
 - [x] 3. **SimpleFIN adapter:** credentials in the OS store, fetch on a worker, and the Connect Accounts window, with a notice of new accounts and a remembered ignore (migration 8). Tested in [simplefin tests](../tests/simplefin_test.cpp), [link tests](../tests/link_test.cpp) and the Connect Accounts [shell tests](../tests/shell_test.cpp). The connection lives in the ledger (`feed_connection`). Still to do: offering to move a link when a bank issues new account IDs, Disconnect (step 9), downloading every connection rather than the newest (step 9), and an automated test of the web requests.
 - [ ] 4. **Renaming rules and the matcher** in the core (`core/rename`, `core/matcher`). Tested on generated fixtures in [tests/matcher_test.cpp](../tests/matcher_test.cpp); still to do: the private check against the trial data, and the check against the bank's balance (matching rule 4), now that step 3 stores them (`feed_balance`).
 - [x] 5. **[Downloaded panel](SHELL.md#reviewing-downloads)** with Accept, Match, Ignore, Restore, Accept All, Unmatch and Renaming Rules. Tested in [download tests](../tests/download_test.cpp), [shell tests](../tests/shell_test.cpp) and the [release speed checks](../tests/download_speed.cpp). [Audit regressions](../tests/audit_test.cpp) cover duplicate and conflicting downloads, undo, matching evidence, amount edits, voids, parsing and the account window.
-- [ ] 6. **Detect transfers between two downloaded bank items.** The [QIF importer](DATABASE.md#pairing-qif-transfers) already pairs transfers explicitly identified in an export. Downloaded items still need their own detection and review flow.
+- [x] 6. **[Detect transfers between downloads](SHELL.md#reviewing-downloads).** Covered by [download tests](../tests/download_test.cpp), [panel tests](../tests/shell_test.cpp) and the [QIF importer tests](../tests/import_test.cpp).
 - [ ] 7. **OFX, QFX and CSV import.** Deferred until after cutover (2026-12-18); not needed to replace Quicken.
 - [ ] 8. **Statement reconciliation.**
-- [ ] 9. **Background sync and disconnect,** then the full statement cycle for every account. Sync runs on demand in the app and in the background on a schedule (Windows Task Scheduler, a systemd user timer), also while Hasten is closed. A background fetch never writes to the ledger: it saves each response in an inbox folder next to the ledger. At startup Hasten reads the inbox in, then shows one notice, without a modal box, with new downloads for linked accounts and any new accounts to link or ignore. It deletes each inbox file once it has been read. An on-demand sync uses the same fetch code.
+- [ ] 9. **Background sync and disconnect,** then the full statement cycle for every account.
 
-From the review of Quicken's preferences, fixed behavior with no setting:
+Only posted items enter [cleanup and renaming](DATABASE.md#download-cleanup-and-renaming). The [five matching rules and trial results](DATABASE.md#matching-downloads-to-your-entries) guide review. See [transfer behavior](SHELL.md#preferences-and-fixed-behavior).
 
-- [x] **Description cleanup.** Before anything else uses a bank description, a fixed cleanup takes off what never names the payee, so one payee isn't dozens of near-identical names. In order:
-  1. A payment processor's prefix: `PAYPAL *`, `PP*`, `SQ *`, `TST*` and the like, from a list kept in the code. Bank wording such as `DEBIT CARD PURCHASE` goes the same way.
-  2. Reference codes after `*`: a run of mixed letters and digits, such as `*4K7Q2X9M3`, that changes with every purchase.
-  3. Trailing noise that is plainly not a name: phone numbers, authorization and card or virtual-account numbers, date stamps and markers such as `(Cash)`.
-
-  The city and state stay: nothing marks where a merchant's name ends and its city begins, and a renaming rule matching the name's start covers them.
-
-  What's left is what the renaming rules and the matcher see, and what a new payee is named. Nothing is taken that would leave the name empty: then the description is used as it is. The bank's text stays untouched in `feed_item`, and the Downloaded panel shows it on hover. Tests use made-up descriptions in the same shapes, never real ones.
-- [x] ALL-CAPS bank descriptions get a capital first letter only, after cleanup and before renaming rules apply.
-- [x] Renaming a downloaded payee creates its rule at once; rules are listed and can be edited or removed (decision 6). A rule matches the cleaned name exactly or by its start, so one rule can cover a merchant's several forms (for example, "Shopmart.com" and "Shopmart mktpl" both to Shopmart).
-- [ ] Transfer detection: opposite downloads in two of your accounts, a few days apart with no other candidate, are entered as one transfer; less certain pairs wait for you.
-
-Import only posted transactions, and never show pending ones. SimpleFIN returns pending items only when asked, and doesn't promise that one keeps its ID when it posts, so a pending item could vanish or reappear under another ID, with a different amount, without any trail. **Done when** one full statement cycle reconciles for every bank and card account.
-
-**Matching downloads to your entries** can't rely on the amount and a fixed date window. In a test against 20 months of a real checking account's bank history, more than half of the bank's rows shared their amount with another row, because recurring bills repeat. Matching on the amount and nearest date paired many bills with the wrong month. Each payee also has its own delay: direct debits post the same day, mailed bill payments clear 6 to 24 days after the date entered, and some payers take longer still. The matcher works like this:
-
-1. **Learn payee names.** A unique candidate can help rank the current batch. Only a renaming rule or an unambiguous link from previously confirmed matches counts toward high confidence. Refreshing the panel does not turn a guess into a rule.
-2. **Learn each payee's delay.** Record the usual gap between your date and the bank's date for each payee, and its direction. The match window for a payee follows its history, not a fixed limit. Without payee history the account window starts at 30 days before through 7 days after posting. It can narrow after five confirmed matches in that account.
-3. **Assign as a whole.** Among entries with the same amount, choose the set of pairs with the lowest total cost, rather than taking the nearest match one row at a time. The cost combines the date gap measured against the payee's usual delay, whether the payee names agree, and whether the gap runs in the expected direction.
-4. **Check against the balance (pending).** After matching, the account's running balance must equal the bank's on each day the bank reports one, apart from items still in transit. Any difference left over shows up as an unmatched item, never as an adjustment.
-5. **Ask when unsure.** A match below the confidence threshold goes on a review list with its candidates, and is never accepted silently.
-
-In the earlier research test, these rules raised payee agreement to 590 of 596 matches. The only rows left over were genuine errors.
+**Done when** one full statement cycle reconciles for every bank and card account.
 
 ### Phase 5: Reports
 
@@ -162,7 +125,7 @@ The [eight decisions](DATABASE.md#the-eight-decisions-from-the-plan) were approv
 
 The database tests use synthetic records. [Ledger scenarios](../tests/database_test.cpp) cover the documented hard cases. [Integrity tests](../tests/ledger_integrity_test.cpp) compare generated trades with exact integer calculations, exercise accepted and rejected writes, check the search index and history, and compare a populated file with its upgrade and backup. [Recovery tests](../tests/ledger_crash.cmake) stop a writer before and after commit and reopen the file twice.
 
-After building, run `tools/dev/run ctest --test-dir build/debug -L phase1 --output-on-failure` for the database subset. Use `build/checked` for sanitizers or `build/release` for speed checks.
+See [database test commands](CONTRIBUTING.md#tests).
 
 ### Phase 2: Importer
 
@@ -217,9 +180,3 @@ Also track [account editing](DATABASE.md#account-details), [category merges and 
 3. When a payee's category changes, offer to recategorize that payee's past uncategorized transactions (as Quicken's "Offer to update past transactions" does)? Only if it's actually used.
 4. **App-layer queries:** should the app layer stop running SQL and call the core instead? Today `registermodel`, `mainwindow`, `downloadpanel` and other app files run queries directly, skipping the core's rules and undo grouping. Recommended. Decide before phase 5, because reports would add more queries there.
 5. **Core queries:** should the core's SQL move into a separate data-access layer, one class per area (accounts, transactions, feeds, history, imports), each with its own tests? About 230 statements are spread across the core's files. Weigh the cost of moving tested code against clearer boundaries and focused tests. If done, go one area at a time, after the app-layer query decision. Triggers and migrations stay in SQL files.
-
-## Feed references
-
-- [SimpleFIN Bridge](https://beta-bridge.simplefin.org/): price and limits
-- [SimpleFIN developer notes](https://beta-bridge.simplefin.org/info/developers): request limits and access URL
-- [SimpleFIN protocol](https://www.simplefin.org/protocol.html): transaction IDs and pending items
