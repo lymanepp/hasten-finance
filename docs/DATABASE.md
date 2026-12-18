@@ -154,8 +154,7 @@ An early development build of version 6 kept each row by one key column (`row_id
 | `start_date` | Items posted before it are skipped, because the history already holds them. Defaults to the day after the account's newest transaction |
 
 - **Connections.** The `provider` value in `feed_item`, `feed_link`, `feed_account_ignore`, `feed_balance` and `feed_sync` is a connection ID, made when a connection is claimed ("simplefin:" and a random part), never derived from the access URL. Connections are rows of `feed_connection` (`id`, `kind`, `credential_name`, `created`; migration 8), in the edit history like links, because the app's settings hold only preferences, never data; the feed tables can't reference it (migration 7's can't be rebuilt), so storing a download or a link refuses an unknown ID. `credential_name` is the OS credential store target. Each new connection uses `Hasten/SimpleFIN/<connection id>` across all ledgers. Existing connections keep their stored target, including the trial’s `Hasten/SimpleFIN`. Links are therefore per connection: two connections whose accounts reuse an external ID stay apart, and claiming a new token starts a new connection whose accounts are linked afresh.
-- **New accounts.** The status bar reports accounts that are neither linked nor ignored. Review opens Connect Accounts for those accounts.
-- **Choosing.** A Connect Accounts window lists the new feed accounts with their institution, name, last four digits and balance. Each can be linked to an existing Hasten account, linked to a new account, or ignored; until you choose, it stays new. An ignored account is remembered in `feed_account_ignore` (`provider`, `external_account_id`, together the key), so it isn't new again. "Show ignored" lists them too, so one can be linked later; linking it removes its ignore in the same undoable change. Nothing is linked without your choice, however strong the evidence. Names alone are too easily confused across many accounts, so the suggestion weighs, strongest first:
+- **Choosing.** See [Connect Accounts](SHELL.md#connect-accounts). An ignored account is remembered in `feed_account_ignore` (`provider`, `external_account_id`, together the key), so it isn't new again. "Show ignored" lists them too, so one can be linked later; linking it removes its ignore in the same undoable change. Nothing is linked without your choice, however strong the evidence. Names alone are too easily confused across many accounts, so the suggestion weighs, strongest first:
   - **Recent transactions:** the feed account's last few weeks of items have the same amounts, on nearby dates, as entries in the Hasten account. This works even when names and balances don't help.
   - **Last four digits:** SimpleFIN has no account-number field, so they come from the feed account's name, and agree if they appear in the Hasten account's name or number.
   - **Balance:** the Hasten balance on the provider's balance date equals the provider's. Items still in transit can make them differ, so this only supports the others.
@@ -180,9 +179,40 @@ An early development build of version 6 kept each row by one key column (`row_id
 
 - It is in the item's account, not void, not reconciled, and not already matched to another item.
 - Its amount equals the item's, or it has none yet (entered with a zero amount).
-- Its date is within the window for that payee and account. The window comes from the [plan's matching rules](PLAN.md#phase-4-feeds-and-reconciliation): the payee's usual delay between your date and the bank's, and its direction, once there is history. Without payee history, the account window runs from 30 days before the item's posted date through 7 days after. Only after at least five confirmed matches in that account can its observed delays plus a margin narrow the account window.
+- Its date is within the window for that payee and account. The window comes from the [matching rules](#matching-downloads-to-your-entries): the payee's usual delay between your date and the bank's, and its direction, once there is history. Without payee history, the account window runs from 30 days before the item's posted date through 7 days after. Only after at least five confirmed matches in that account can its observed delays plus a margin narrow the account window.
 
 Rank candidates by date relative to the expected delay and by payee agreement. Only a renaming rule or an unambiguous prior confirmed description-to-payee link can support high confidence. A blank description or a first-time guess stays for review. Without candidates, Match is unavailable. Correct a mistyped amount in the register before trying again.
+
+### Download cleanup and renaming
+
+From the review of Quicken's preferences, fixed behavior with no setting:
+
+- **Description cleanup.** Before anything else uses a bank description, a fixed cleanup takes off what never names the payee, so one payee isn't dozens of near-identical names. In order:
+  1. A payment processor's prefix: `PAYPAL *`, `PP*`, `SQ *`, `TST*` and the like, from a list kept in the code. Bank wording such as `DEBIT CARD PURCHASE` goes the same way.
+  2. Reference codes after `*`: a run of mixed letters and digits, such as `*4K7Q2X9M3`, that changes with every purchase.
+  3. Trailing noise that is plainly not a name: phone numbers, authorization and card or virtual-account numbers, date stamps and markers such as `(Cash)`.
+
+  For example, "PP*CORNER CAFE*X7Q2 SPRINGFIELD IL" becomes "CORNER CAFE SPRINGFIELD IL" before capitalization. The city and state stay: nothing marks where a merchant's name ends and its city begins, and a renaming rule matching the name's start covers them.
+
+  What's left is what the renaming rules and the matcher see, and what a new payee is named. Nothing is taken that would leave the name empty: then the description is used as it is. The bank's text stays untouched in `feed_item`, and the Downloaded panel shows it on hover. Tests use made-up descriptions in the same shapes, never real ones.
+- ALL-CAPS bank descriptions get a capital first letter only, after cleanup and before renaming rules apply.
+- Renaming a downloaded payee creates its rule at once; rules are listed and can be edited or removed (decision 6). A rule matches the cleaned name exactly or by its start, so one rule can cover a merchant's several forms (for example, "Shopmart.com" and "Shopmart mktpl" both to Shopmart).
+
+Import only posted transactions, and never show pending ones. SimpleFIN returns pending items only when asked, and doesn't promise that one keeps its ID when it posts, so a pending item could vanish or reappear under another ID, with a different amount, without any trail.
+
+### Matching downloads to your entries
+
+Matching can't rely on the amount and a fixed date window. In a test against 20 months of a real checking account's bank history, more than half of the bank's rows shared their amount with another row, because recurring bills repeat. Matching on the amount and nearest date paired many bills with the wrong month. Each payee also has its own delay: direct debits post the same day, mailed bill payments clear 6 to 24 days after the date entered, and some payers take longer still. The matcher works like this:
+
+1. **Learn payee names.** A unique candidate can help rank the current batch. Only a renaming rule or an unambiguous link from previously confirmed matches counts toward high confidence. Refreshing the panel does not turn a guess into a rule.
+2. **Learn each payee's delay.** Record the usual gap between your date and the bank's date for each payee, and its direction. The match window for a payee follows its history, not a fixed limit. Without payee history the account window starts at 30 days before through 7 days after posting. It can narrow after five confirmed matches in that account.
+3. **Assign as a whole.** Among entries with the same amount, choose the set of pairs with the lowest total cost, rather than taking the nearest match one row at a time. The cost combines the date gap measured against the payee's usual delay, whether the payee names agree, and whether the gap runs in the expected direction.
+4. **Check against the balance (pending).** After matching, the account's running balance must equal the bank's on each day the bank reports one, apart from items still in transit. Any difference left over shows up as an unmatched item, never as an adjustment.
+5. **Ask when unsure.** A match below the confidence threshold goes on a review list with its candidates, and is never accepted silently.
+
+In the earlier research test, these rules raised payee agreement to 590 of 596 matches. The only rows left over were genuine errors.
+
+The [matcher](../src/core/matcher.cpp) leaves interchangeable candidates for review, skips repeated confidence calculations above 50 competing items and uses a review-only greedy assignment above 150 items or candidates.
 
 ## Account details
 

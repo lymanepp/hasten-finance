@@ -29,6 +29,10 @@ When importing Quicken data, **File → New…** shows [transfer review notes](D
 
 Right-click an account in the account bar, or press the Menu key on it, and choose **Details…**. The window shows the account's name, type, description and status, its balance today, how many transactions it has and their date range, and its last reconciliation. It is read-only for now; the details you'd enter, such as institution and account number, are in the [database design](DATABASE.md#account-details) (decision 11, approved).
 
+## Connect Accounts
+
+**New accounts.** The status bar reports accounts that are neither linked nor ignored. Review opens Connect Accounts for those accounts. A Connect Accounts window lists the new feed accounts with their institution, name, last four digits and balance. Each can be linked to an existing Hasten account, linked to a new account, or ignored; until you choose, it stays new. See [linking rules](DATABASE.md#phase-4-linking-feed-accounts-and-handling-downloads).
+
 ## Reviewing downloads
 
 The **Downloaded** panel appears below the register when the account has pending items, ignored items or conflicting bank records. In both keyboard schemes, use **View → Downloaded** to focus the list. Move with the arrow keys, Tab or Shift+Tab between controls, and press Space to activate a button or toggle **Show Ignored**. Escape returns to the register. Hover over a downloaded name for the bank's original wording.
@@ -130,13 +134,13 @@ Fixed behavior, with no setting:
 | Payee autofill | Completes from previous entries and recalls the memorized payee's category and memo, never the amount. New payees are memorized automatically. Only payees used in the last 12 months are suggested; nothing is deleted | 3b |
 | Warnings | Before recording a date more than a year back or more than three months ahead; a check number (digits only) already used in the account; changing or deleting a reconciled transaction, or a transfer whose other side the change reaches is reconciled, naming that account (decision 5); moving the other side of a transfer to another account, or deleting it, naming both; leaving an edited row unsaved (save or discard). Only what the row changes is checked; Cancel keeps the changes to correct (built). Moving a transaction to another account warns when moving is built | 3b |
 | Downloads | Never added to a register without you (decision 10). Categorized from the memorized payee. Your date is kept when matching | 4 |
-| Downloads | A bank description loses a payment processor's prefix, per-purchase reference codes and trailing number noise such as phone and authorization numbers ("PP*CORNER CAFE*X7Q2 SPRINGFIELD IL" becomes "CORNER CAFE SPRINGFIELD IL"), then, if ALL-CAPS, gets a capital first letter only, before renaming rules apply; a rule matching its start covers the city and state. The bank's text is kept, shown on hover | 4 |
+| Downloads | Show the [cleaned name](DATABASE.md#download-cleanup-and-renaming) and the original on hover | 4 |
 | Renaming rules | Renaming a downloaded payee creates its rule at once, without a confirmation. Rules are listed and can be edited or removed | 4 |
 | Transfers | Downloads in two of your accounts with opposite amounts, a few days apart and no other candidate, are entered as one transfer. Anything less certain waits in the Downloaded panel | 4 |
 
 Not carried over: Quicken's display choices (classic menus, tabs, toolbar, sidebar, sounds, animation, pop-up registers, row height, fonts and colors, which follow the system), startup downloads (feeds sync daily in the background), a startup password, automatic split data, the automatic decimal point, remembered register filters, Quicken's suggested payee names, calendar and address book payee lists, money market funds as cash, and investment download options (lot assignment, split detection and portfolio comparison, to reconsider in phase 6).
 
-Pending transactions are never shown: SimpleFIN doesn't promise a pending item keeps its ID when it posts. Open, in the [plan's open decisions](PLAN.md#open-decisions): whether to offer recategorizing past uncategorized transactions when a payee's category changes.
+Only [posted transactions](DATABASE.md#download-cleanup-and-renaming) appear. Open, in the [plan's open decisions](PLAN.md#open-decisions): whether to offer recategorizing past uncategorized transactions when a payee's category changes.
 
 ## Acceptance checks
 

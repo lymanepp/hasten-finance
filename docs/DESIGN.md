@@ -30,6 +30,18 @@ A Quicken conversion builds a separate ledger. The user reviews validation resul
 
 Use replaceable providers for [posted bank transactions](PLAN.md#phase-4-feeds-and-reconciliation) and [end-of-day prices](INVESTMENTS.md). Keep keys and access URLs in the OS credential store. Perform network work outside ledger transactions. Keep downloaded bank records separate from user entries until matched or accepted.
 
+Use one aggregation provider for all institutions. Start with SimpleFIN behind the [FeedProvider interface](../src/core/feed.h). Keep authentication, request limits and response parsing in the adapter. Fetch on a worker and pass posted transactions to the shared inbox. Keep external account mappings and sync progress separate for each connection. On a provider switch, confirm links to existing local accounts and review overlapping downloads before creating ledger entries. Different providers may assign different IDs to the same purchase. Keep prior downloads and matches intact.
+
+Finish matching and add background sync and statement reconciliation. Keep credentials in the OS credential store and out of logs and raw inbox records. Disconnecting must stop sync and remove local credentials while preserving local history. Explain that provider-side deletion is separate. Under the [SimpleFIN privacy policy](https://beta-bridge.simplefin.org/info/privacy), MX retains banking data indefinitely while connected and removes associated data within two weeks of account or connection deletion.
+
+Sync runs on demand in the app and in the background on a schedule (Windows Task Scheduler, a systemd user timer), also while Hasten is closed. A background fetch never writes to the ledger: it saves each response in an inbox folder next to the ledger. At startup Hasten reads the inbox in, then shows one notice, without a modal box, with new downloads for linked accounts and any new accounts to link or ignore. It deletes each inbox file once it has been read. An on-demand sync uses the same fetch code.
+
+## Feed references
+
+- [SimpleFIN Bridge](https://beta-bridge.simplefin.org/): price and limits
+- [SimpleFIN developer notes](https://beta-bridge.simplefin.org/info/developers): request limits and access URL
+- [SimpleFIN protocol](https://www.simplefin.org/protocol.html): transaction IDs and pending items
+
 ## Name and open-source rules
 
 - **Easy to rename:** The name is defined in one place in the code. Ledger files use the .hasten extension.
@@ -49,7 +61,7 @@ Use C++20 with Qt 6.12 Widgets, GCC on Linux and MSVC on Windows. Support light 
 | Windows 11, native build | Permanent target | Full: the same tests and the same standard |
 | WSLg | Development only | Functional: cosmetic flaws found only here are not fixed |
 
-Build and run automated tests on both permanent targets for each change. A failure on either platform blocks the change. Ship a Windows installer and a [Linux AppImage](PLAN.md#release-scope) with Qt 6.12 bundled.
+Build and run automated tests on both permanent targets for each change. A failure on either platform blocks the change. Ship a Windows installer and a Linux AppImage with Qt 6.12 bundled. This keeps ledger and backup access, system credential storage and scheduled sync straightforward. Reconsider Flatpak after cutover.
 
 ## Speed
 
@@ -77,6 +89,6 @@ These are median database times in a release build on Linux, leaving out screen 
 5. **Store money as whole cents.** Shares and prices are stored as scaled whole numbers. This is both exact and fast.
 6. **Test speed on every change.** The release build's tests fail if an operation exceeds its budget on a generated dataset the size of the reference file, or twice its budget on a 10× copy (`tests/speed_test`). They run on the target machines, with `tools/dev/run test release` and `tools/dev/run-windows test`, ideally idle. CI builds them but skips them: shared runners' times vary too much to judge a budget.
 
-The [Downloaded panel release tests](../tests/download_speed.cpp) time 200 pending items against 7,600 transactions. Both the ordinary case and a group of 150 equal amounts on one date must open in under 100 ms. The [matcher](../src/core/matcher.cpp) leaves interchangeable candidates for review, skips repeated confidence calculations above 50 competing items and uses a review-only greedy assignment above 150 items or candidates.
+The [Downloaded panel release tests](../tests/download_speed.cpp) time 200 pending items against 7,600 transactions. Both the ordinary case and a group of 150 equal amounts on one date must open in under 100 ms. See [matching limits](DATABASE.md#matching-downloads-to-your-entries).
 
 See [Qt supported platforms](https://doc.qt.io/qt-6/supported-platforms.html) and the [speed tests](../tests/speed_test.cpp).
