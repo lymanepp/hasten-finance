@@ -1580,6 +1580,90 @@ private slots:
         QVERIFY(!model->index(0, RegisterModel::Payee).data(Qt::ForegroundRole).isValid());
     }
 
+    // Column widths: at a 1920-pixel screen's width at 100%, 150% and 200%,
+    // Payee and Memo share what the fixed columns leave, and the columns
+    // fill the register without scrolling. Widths the user sets are kept,
+    // in a new window too, until reset.
+    void columnWidths()
+    {
+        QTemporaryDir settings, dir;
+        QVERIFY(settings.isValid() && dir.isValid());
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+        const auto path = dir.filePath(QStringLiteral("Widths.hasten"));
+        {
+            core::Database db(path.toStdString());
+            core::Ledger ledger(db);
+            ledger.write([](core::Database& file) {
+                file.exec("INSERT INTO account(id,name,kind) VALUES (1,'Checking','bank');");
+            }, core::Ledger::Mode::Bulk);
+        }
+        const auto open = [&](MainWindow& window, int width) {
+            window.resize(width, 700);
+            window.show();
+            QVERIFY(QTest::qWaitForWindowExposed(&window));
+            QVERIFY(window.openLedger(path));
+        };
+        const auto widthOf = [](QTableView* table, int column) { return table->columnWidth(column); };
+        const auto total = [](QTableView* table) {
+            int sum = 0;
+            for (int column = 0; column < table->model()->columnCount(); ++column)
+                if (!table->isColumnHidden(column))
+                    sum += table->columnWidth(column);
+            return sum;
+        };
+        for (const int width : {1920, 1280, 960}) {
+            MainWindow window;
+            open(window, width);
+            auto* table = window.findChild<QTableView*>();
+            QTRY_VERIFY(table->viewport()->width() > 0);
+            const int payee = widthOf(table, RegisterModel::Payee), memo = widthOf(table, RegisterModel::Memo);
+            const int least = table->fontMetrics().horizontalAdvance(QStringLiteral("Corner cafe & bak"));
+            QVERIFY2(payee >= least, qPrintable(QStringLiteral("%1: payee %2 < %3").arg(width).arg(payee).arg(least)));
+            QVERIFY2(memo > table->fontMetrics().horizontalAdvance(QStringLiteral("Memo")),
+                     qPrintable(QStringLiteral("%1: memo %2").arg(width).arg(memo)));
+            if (total(table) <= table->viewport()->width() + 1) // It fits: no spare left over, none missing.
+                QVERIFY2(std::abs(total(table) - table->viewport()->width()) <= 1,
+                         qPrintable(QStringLiteral("%1: %2 of %3").arg(width).arg(total(table)).arg(table->viewport()->width())));
+            if (width >= 1280)
+                QVERIFY2(!table->horizontalScrollBar()->isVisible(), qPrintable(QString::number(width)));
+        }
+        // The user widens Category and Payee: kept, in a new window too.
+        int category = 0, payeeShare = 0;
+        {
+            MainWindow window;
+            open(window, 1280);
+            auto* table = window.findChild<QTableView*>();
+            category = widthOf(table, RegisterModel::Category) + 40;
+            table->horizontalHeader()->resizeSection(RegisterModel::Category, category);
+            QCOMPARE(widthOf(table, RegisterModel::Category), category);
+            QVERIFY(std::abs(total(table) - table->viewport()->width()) <= 1);
+            const int wider = widthOf(table, RegisterModel::Payee) + 60;
+            table->horizontalHeader()->resizeSection(RegisterModel::Payee, wider);
+            QVERIFY(std::abs(widthOf(table, RegisterModel::Payee) - wider) <= 1);
+            payeeShare = widthOf(table, RegisterModel::Payee);
+        }
+        {
+            MainWindow window;
+            open(window, 1280);
+            auto* table = window.findChild<QTableView*>();
+            QCOMPARE(widthOf(table, RegisterModel::Category), category);
+            QVERIFY(std::abs(widthOf(table, RegisterModel::Payee) - payeeShare) <= 2);
+            // Memo hidden: Payee takes it all.
+            QSettings().setValue(QStringLiteral("hiddenColumns"), QStringList{QStringLiteral("Memo")});
+            static_cast<RegisterView*>(table)->applyColumns();
+            QVERIFY(std::abs(total(table) - table->viewport()->width()) <= 1);
+            QSettings().remove(QStringLiteral("hiddenColumns"));
+            static_cast<RegisterView*>(table)->applyColumns();
+            // Reset: as at first.
+            std::unique_ptr<QMenu> menu(static_cast<RegisterView*>(table)->columnMenu());
+            auto* reset = menu->findChild<QAction*>(QStringLiteral("resetWidths"));
+            QVERIFY(reset);
+            reset->trigger();
+            QVERIFY(widthOf(table, RegisterModel::Category) < category);
+            QVERIFY(!QSettings().contains(QStringLiteral("columnWidths")));
+        }
+    }
+
     // Payees and categories get a capital first letter as typed, and each
     // subcategory's; the rest is as typed, and a capital typed stays.
     void capitalsAsTyped()

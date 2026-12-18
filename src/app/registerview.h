@@ -56,12 +56,20 @@ protected:
     bool isOpen(QWidget* editor) const;
     void currentChanged(const QModelIndex& current, const QModelIndex& previous) override;
     void focusInEvent(QFocusEvent* event) override;
+    void resizeEvent(QResizeEvent* event) override;
 
 private:
     bool opensSplits(const QModelIndex& index) const;
     void leaveRow(qint64 target, int column);
     int nextField(int row, int column, int step) const;
     void chooseColumns(const QPoint& at);
+    // Column widths: the fixed columns as wide as what they show, in the
+    // font in use, or as the user set them; Payee and Memo share the rest,
+    // in the proportion the user last set.
+    void layoutColumns();
+    int naturalWidth(int column) const;
+    void rememberWidth(int column, int width);
+    bool laying_ = false;
 
     RegisterModel* model_;
     RegisterDelegate* delegate_;
