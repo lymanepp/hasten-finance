@@ -69,7 +69,7 @@ int main()
         CHECK(batch.accounts[1].balanceDate.empty());
     }
     // An answer with nothing in it is fine.
-    CHECK(core::parseSimpleFin("{}").accounts.empty());
+    CHECK(refuses([] { core::parseSimpleFin("{}"); }));
     CHECK(core::parseSimpleFin("  {\"accounts\": [], \"errors\": []} ").accounts.empty());
 
     // Malformed input is refused with a message that quotes nothing.

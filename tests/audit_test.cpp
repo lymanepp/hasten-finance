@@ -268,6 +268,36 @@ void reconciledReplay()
     }
 }
 
+void strictParser()
+{
+    for (const char* value : {"1", "null", R"("true")", "[]", "{}"}) {
+        const std::string json = std::string(R"({"accounts":[{"id":"a","transactions":[{"id":"t","amount":1,"posted":5,"pending":)")
+                                 + value + "}]}]}";
+        refused([&] { core::parseSimpleFin(json); });
+    }
+    Book b;
+    refused([] { core::parseSimpleFin("{}"); });
+    b.db.exec("DELETE FROM feed_sync");
+    refused([&] {
+        auto parsed = core::parseSimpleFin("{}");
+        parsed.provider = "p";
+        core::storeDownload(b.db, parsed);
+    });
+    CHECK(b.db.queryInt("SELECT count(*) FROM feed_sync") == 0);
+    refused([] { core::parseSimpleFin(R"({"accounts":null})"); });
+    CHECK(core::parseSimpleFin(R"({"accounts":[]})").accounts.empty());
+    const auto batch = core::parseSimpleFin(R"({"accounts":[{"id":"a","name":"Euro","currency":"EUR"},
+        {"id":"b","name":"Units","currency":"https://example.invalid/unit"},{"id":"c","name":"Home","currency":"USD"}]})");
+    CHECK(batch.accounts.size() == 1 && batch.accounts.front().externalId == "c");
+    CHECK(batch.messages.size() == 2);
+    auto valid = batch;
+    valid.provider = "p";
+    core::storeDownload(b.db, valid);
+    CHECK(b.db.queryInt("SELECT count(*) FROM feed_sync") == 1);
+    CHECK(batch.messages.front().find("Euro") != std::string::npos);
+    CHECK(batch.messages.back().find("Units") != std::string::npos);
+}
+
 } // namespace
 
 int main()
@@ -288,5 +318,6 @@ int main()
     run("conflicts", conflicts);
     run("keptAccount", keptAccount);
     run("reconciledReplay", reconciledReplay);
+    run("strictParser", strictParser);
     return failures;
 }

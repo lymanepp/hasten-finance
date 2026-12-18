@@ -437,7 +437,10 @@ FeedBatch parseSimpleFin(std::string_view json)
             malformed();
     }
     std::set<std::string> seen;
-    for (const auto& entry : arrayOf(root.find("accounts"))) {
+    const auto* accounts = root.find("accounts");
+    if (!accounts || accounts->type != Json::Type::Array)
+        throw FeedError("SimpleFIN did not send an accounts list.");
+    for (const auto& entry : arrayOf(accounts)) {
         if (entry.type != Json::Type::Object)
             malformed();
         FeedAccount account;
@@ -447,6 +450,15 @@ FeedBatch parseSimpleFin(std::string_view json)
         if (!seen.insert(account.externalId).second)
             throw FeedError("SimpleFIN sent the same account ID twice, so nothing was used.");
         account.name = stringOf(entry.find("name"));
+        const auto& transactions = arrayOf(entry.find("transactions"));
+        for (const auto& transaction : transactions)
+            if (const auto* pending = transaction.find("pending"); pending && pending->type != Json::Type::Bool)
+                throw FeedError("SimpleFIN sent a pending flag that was not true or false.");
+        if (const auto* currency = entry.find("currency"); currency && stringOf(currency) != "USD") {
+            batch.messages.push_back("Skipped " + (account.name.empty() ? account.externalId : account.name)
+                                     + " because its currency is not USD.");
+            continue;
+        }
         if (const Json* org = entry.find("org"); org && org->type == Json::Type::Object) {
             account.institution = stringOf(org->find("name"));
             if (account.institution.empty())
@@ -456,7 +468,7 @@ FeedBatch parseSimpleFin(std::string_view json)
             account.balance = amountOf(*balance);
         if (const Json* when = entry.find("balance-date"); when && when->type != Json::Type::Null && wholeNumber(*when) != 0)
             account.balanceDate = dateFromUnix(wholeNumber(*when));
-        for (const auto& transaction : arrayOf(entry.find("transactions"))) {
+        for (const auto& transaction : transactions) {
             if (transaction.type != Json::Type::Object)
                 malformed();
             const Json* posted = transaction.find("posted");
@@ -464,7 +476,7 @@ FeedBatch parseSimpleFin(std::string_view json)
                 malformed();
             const std::int64_t when = wholeNumber(*posted);
             const Json* pending = transaction.find("pending");
-            if (when == 0 || (pending && pending->type == Json::Type::Bool && pending->flag))
+            if (when == 0 || (pending && pending->flag))
                 continue; // Pending: never imported, whatever else it says.
             PostedItem item;
             item.transactionId = stringOf(transaction.find("id"));
