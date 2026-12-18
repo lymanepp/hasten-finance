@@ -14,8 +14,8 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-# sccache keeps compiled objects in GitHub's cache, so unchanged files (SQLite
-# above all) aren't compiled again; Qt's download is cached the same way.
+# Cache Qt archives and compiler outputs across pushes. Parallel CTest keeps the
+# required test set intact while independent test processes share the runner.
 env:
   SCCACHE_GHA_ENABLED: "true"
 
