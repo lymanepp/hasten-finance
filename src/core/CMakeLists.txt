@@ -20,6 +20,7 @@ add_library(core STATIC
     database.cpp database.h
     description.cpp description.h
     download.cpp download.h
+    transfer_pairing.cpp transfer_pairing.h
     matcher.cpp matcher.h
     rename.cpp rename.h
     feed.cpp feed.h

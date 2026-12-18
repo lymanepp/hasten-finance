@@ -3866,6 +3866,46 @@ private slots:
         QCOMPARE(db.queryInt("SELECT count(*) FROM txn"), 2);
     }
 
+    void transferDownloads()
+    {
+        for (const auto& profile : {QStringLiteral("Windows Standard"), QStringLiteral("Quicken Standard")}) {
+            QTemporaryDir dir;
+            const auto path = dir.filePath(QStringLiteral("Transfers.hasten"));
+            core::Database db(path.toStdString());
+            core::Ledger ledger(db);
+            ledger.write([](auto& d) {
+                d.exec(R"(
+                    INSERT INTO account(id,name,kind) VALUES(1,'Checking','bank'),(2,'Visa','credit_card');
+                    INSERT INTO feed_link VALUES('p','A',1,'2025-01-01'),('p','B',2,'2025-01-01');
+                    INSERT INTO feed_item(id,account_id,provider,provider_txn_id,posted,amount,description,raw)
+                      VALUES(1,1,'p','a','2026-01-01',-300,'Debit','raw'),
+                            (2,2,'p','b','2026-01-03',300,'Payment','raw');
+                )");
+            }, core::Ledger::Mode::Bulk);
+            MainWindow window;
+            window.show();
+            QVERIFY(QTest::qWaitForWindowActive(&window));
+            QVERIFY(window.openLedger(path));
+            for (auto* action : window.findChildren<QAction*>())
+                if (action->text() == profile)
+                    action->trigger();
+            auto* list = window.findChild<QTableWidget*>(QStringLiteral("downloads"));
+            auto* reject = window.findChild<QPushButton*>(QStringLiteral("rejectTransfer"));
+            auto* all = window.findChild<QPushButton*>(QStringLiteral("acceptAllDownloads"));
+            QVERIFY(list && reject && all && all->isEnabled() && reject->isVisible());
+            const auto detail = list->item(0, 3)->text();
+            QVERIFY(detail.contains(QStringLiteral("Transfer to Visa")) && detail.contains(QStringLiteral("Payment")));
+            if (profile == QStringLiteral("Windows Standard")) {
+                QTest::keyClick(reject, Qt::Key_Space);
+                QVERIFY(!reject->isVisible() && !all->isEnabled());
+                QCOMPARE(db.queryInt("SELECT count(*) FROM txn"), 0);
+            } else {
+                QTest::keyClick(all, Qt::Key_Space);
+                QCOMPARE(db.queryInt("SELECT count(*) FROM feed_match"), 2);
+            }
+        }
+    }
+
     void downloadedPanel()
     {
         QTemporaryDir dir;

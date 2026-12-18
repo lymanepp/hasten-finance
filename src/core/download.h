@@ -7,6 +7,8 @@ class Ledger;
 
 // Each call commits a single edit group or throws without changing the ledger.
 std::int64_t accept(Ledger& ledger, std::int64_t item);
+std::int64_t acceptReviewed(Ledger& ledger, std::int64_t item, std::optional<std::int64_t> partner);
+void rejectTransfer(Ledger& ledger, std::int64_t item, std::int64_t other);
 void match(Ledger& ledger, std::int64_t item, std::int64_t txn);
 void ignore(Ledger& ledger, std::int64_t item);
 void restore(Ledger& ledger, std::int64_t item);

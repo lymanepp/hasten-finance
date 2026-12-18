@@ -65,6 +65,43 @@ void applyMatch(Database& db, const ItemSuggestion& suggestion, Id txn)
     link(db, suggestion.feedItemId, txn, false);
 }
 
+Id acceptTransfer(Database& db, Id item, Id other)
+{
+    const auto a = pending(db, item), b = pending(db, other);
+    auto side = [&](Id id, const Item& row, Id destination) {
+        auto name = renameDownload(db, row.description);
+        if (!name.byRule) {
+            auto q = db.prepare("SELECT name FROM account WHERE id=?1");
+            q.bind(1, destination);
+            if (!q.step())
+                throw std::invalid_argument("Transfer account unavailable.");
+            name.payee = q.text(0);
+        }
+        db.prepare("INSERT INTO txn(account_id,date,payee) VALUES(?1,?2,?3)")
+            .bind(1, row.account).bind(2, row.date).bind(3, name.payee).run();
+        const Id txn = db.lastInsertId();
+        db.prepare("INSERT INTO split(txn_id,seq,amount,transfer_account_id) VALUES(?1,0,?2,?3)")
+            .bind(1, txn).bind(2, row.amount).bind(3, destination).run();
+        const Id split = db.lastInsertId();
+        link(db, id, txn, true);
+        return std::pair{txn, split};
+    };
+    const auto left = side(item, a, b.account);
+    const auto right = side(other, b, a.account);
+    auto pair = db.prepare("UPDATE split SET partner_id=?2 WHERE id=?1");
+    pair.bind(1, left.second).bind(2, right.second).run();
+    pair.bind(1, right.second).bind(2, left.second).run();
+    return left.first;
+}
+
+std::optional<Id> transferPartner(Database& db, Id account, Id item)
+{
+    for (const auto& s : suggestMatches(db, account))
+        if (s.feedItemId == item && s.transfer)
+            return s.transfer->item;
+    return std::nullopt;
+}
+
 void requireChange(Database& db)
 {
     if (!db.changes())
@@ -72,11 +109,18 @@ void requireChange(Database& db)
 }
 } // namespace
 
-std::int64_t accept(Ledger& ledger, Id item)
+static Id acceptItem(Ledger& ledger, Id item, const std::optional<Id>* expected)
 {
     Id txn = 0;
     ledger.write([&](Database& db) {
         const auto row = pending(db, item);
+        const auto partner = transferPartner(db, row.account, item);
+        if (expected && partner != *expected)
+            throw std::invalid_argument("This transfer suggestion has changed.");
+        if (partner) {
+            txn = acceptTransfer(db, item, *partner);
+            return;
+        }
         auto name = renameDownload(db, row.description);
         if (!name.categoryId) {
             auto memory = db.prepare("SELECT l.category_id FROM memorized_payee p JOIN memorized_line l "
@@ -93,6 +137,27 @@ std::int64_t accept(Ledger& ledger, Id item)
         link(db, item, txn, true);
     });
     return txn;
+}
+
+Id accept(Ledger& ledger, Id item)
+{
+    return acceptItem(ledger, item, nullptr);
+}
+
+Id acceptReviewed(Ledger& ledger, Id item, std::optional<Id> partner)
+{
+    return acceptItem(ledger, item, &partner);
+}
+
+void rejectTransfer(Ledger& ledger, Id item, Id other)
+{
+    ledger.write([&](Database& db) {
+        if (transferPartner(db, pending(db, item).account, item) != other)
+            throw std::invalid_argument("This transfer suggestion has changed.");
+        for (Id id : {item, other})
+            db.prepare("INSERT INTO review(kind,state,resolved) VALUES('not_transfer',?1,1)")
+                .bind(1, std::to_string(id)).run();
+    });
 }
 
 void match(Ledger& ledger, Id item, Id txn)
@@ -114,7 +179,10 @@ std::size_t acceptAll(Ledger& ledger, Id account)
     ledger.write([&](Database& db) {
         // Score once. An earlier match in this batch must not train the next.
         for (const auto& suggestion : suggestMatches(db, account)) {
-            if (suggestion.outcome == MatchOutcome::Suggested && suggestion.confidence >= kAutoAcceptConfidence
+            if (suggestion.transfer) {
+                acceptTransfer(db, suggestion.feedItemId, suggestion.transfer->item);
+                ++count;
+            } else if (suggestion.outcome == MatchOutcome::Suggested && suggestion.confidence >= kAutoAcceptConfidence
                 && suggestion.suggestedTxnId) {
                 applyMatch(db, suggestion, *suggestion.suggestedTxnId);
                 ++count;
