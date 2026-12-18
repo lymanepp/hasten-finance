@@ -13,11 +13,9 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-# Cache Qt archives and compiler outputs across pushes. Parallel CTest keeps the
-# required test set intact while independent test processes share the runner.
+# Cache Qt packages, apt packages and compiler outputs across pushes. Parallel
+# CTest keeps the required test set intact while independent processes share the runner.
 # Keep app deployment verification on Windows after the full test suite.
-env:
-  SCCACHE_GHA_ENABLED: "true"
 
 jobs:
   changes:
@@ -39,15 +37,23 @@ jobs:
           base="$BEFORE"
           if [ -n "$PR_BASE" ]; then base="$PR_BASE"; fi
           if [ -z "$base" ] || [[ "$base" =~ ^0+$ ]]; then
-            base="$(git merge-base origin/main "$HEAD")"
+            if ! base="$(git merge-base origin/main "$HEAD" 2>/dev/null)"; then
+              base=""
+            fi
           fi
-          builds=false
-          while IFS= read -r path; do
-            case "$path" in
-              *.md|LICENSE) ;;
-              *) builds=true; break ;;
-            esac
-          done < <(git diff --name-only "$base" "$HEAD")
+          builds=true
+          if [ -n "$base" ] && git cat-file -e "${base}^{commit}" 2>/dev/null; then
+            if changed="$(git diff --name-only "$base" "$HEAD")"; then
+              builds=false
+              while IFS= read -r path; do
+                [ -z "$path" ] && continue
+                case "$path" in
+                  *.md|LICENSE) ;;
+                  *) builds=true; break ;;
+                esac
+              done <<< "$changed"
+            fi
+          fi
           echo "builds=$builds" >> "$GITHUB_OUTPUT"
 
   linux:
@@ -61,13 +67,33 @@ jobs:
         include:
           - { name: release, type: Release, sanitizers: "OFF" }
           - { name: checked, type: Debug, sanitizers: "ON" }
+    env:
+      SCCACHE_DIR: ${{ github.workspace }}/.cache/sccache
+      SCCACHE_CACHE_SIZE: 2G
+      SCCACHE_GHA_ENABLED: "false"
     steps:
       - uses: actions/checkout@v5
-      # The package index is refreshed only if installing from the runner's copy fails.
-      - run: |
-          packages="ninja-build libgl1-mesa-dev libxkbcommon-dev"
-          sudo apt-get install -y --no-install-recommends $packages \
-            || (sudo apt-get update && sudo apt-get install -y --no-install-recommends $packages)
+      - name: Read runner image version for the apt cache
+        id: runner-image
+        run: |
+          echo "version=${ImageOS}-${ImageVersion}" >> "$GITHUB_OUTPUT"
+      - name: Cache apt packages
+        id: apt-cache
+        uses: awalsh128/cache-apt-pkgs-action@v2.0.4
+        continue-on-error: true
+        with:
+          packages: ninja-build libgl1-mesa-dev libxkbcommon-dev
+          version: ${{ steps.runner-image.outputs.version }}
+          execute_install_scripts: true
+      - name: Verify apt package cache or install with fallback
+        run: |
+          if ! command -v ninja >/dev/null || \
+             ! test -f /usr/include/xkbcommon/xkbcommon.h || \
+             ! test -f /usr/include/GL/gl.h; then
+            packages="ninja-build libgl1-mesa-dev libxkbcommon-dev"
+            sudo apt-get install -y --no-install-recommends $packages \
+              || (sudo apt-get update && sudo apt-get install -y --no-install-recommends $packages)
+          fi
       # Use the same Qt release as Windows, not the older one Ubuntu packages.
       - uses: jurplel/install-qt-action@v4
         with:
@@ -76,6 +102,12 @@ jobs:
           cache: true
           archives: qtbase icu
           modules: ''
+      - uses: actions/cache@v4
+        with:
+          path: .cache/sccache
+          key: sccache-${{ runner.os }}-${{ matrix.name }}-${{ hashFiles('src/**', 'tests/**', 'CMakeLists.txt', 'cmake/**') }}
+          restore-keys: |
+            sccache-${{ runner.os }}-${{ matrix.name }}-
       - uses: mozilla-actions/sccache-action@v0.0.9
       - run: >
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.type }} -DENABLE_SANITIZERS=${{ matrix.sanitizers }}
@@ -84,6 +116,9 @@ jobs:
       # Speed budgets are measured on the target machines, not on shared runners
       # (docs/PLAN.md, "Speed"); CI still builds speed_test.
       - run: ctest --test-dir build --output-on-failure -LE speed -j "$(nproc)"
+      - name: Show compiler cache stats
+        if: always()
+        run: sccache --show-stats
 
   windows:
     name: Windows
@@ -91,6 +126,10 @@ jobs:
     needs: changes
     if: needs.changes.outputs.run-builds == 'true'
     runs-on: windows-2025
+    env:
+      SCCACHE_DIR: ${{ github.workspace }}/.cache/sccache
+      SCCACHE_CACHE_SIZE: 2G
+      SCCACHE_GHA_ENABLED: "false"
     steps:
       - uses: actions/checkout@v5
       - uses: jurplel/install-qt-action@v4
@@ -101,8 +140,14 @@ jobs:
           # which Qt now stores per compiler. Use a later commit until a release has the fix.
           aqtsource: git+https://github.com/miurahr/aqtinstall.git@4c759852b1108cc801d8e24979136b895b5155d4
           cache: true
-          archives: qtbase
+          archives: qtbase qttools
           modules: ''
+      - uses: actions/cache@v4
+        with:
+          path: .cache/sccache
+          key: sccache-${{ runner.os }}-windows-${{ hashFiles('src/**', 'tests/**', 'CMakeLists.txt', 'cmake/**') }}
+          restore-keys: |
+            sccache-${{ runner.os }}-windows-
       - uses: mozilla-actions/sccache-action@v0.0.9
       # Ninja, rather than a Visual Studio solution, builds in parallel and works
       # with sccache. It needs the compiler's environment set up first.
@@ -114,6 +159,10 @@ jobs:
           -DCMAKE_C_COMPILER_LAUNCHER=sccache -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
       - run: cmake --build build --parallel
       - run: ctest --test-dir build --output-on-failure -LE speed -j $env:NUMBER_OF_PROCESSORS
+        shell: pwsh
+      - name: Show compiler cache stats
+        if: always()
+        run: sccache --show-stats
         shell: pwsh
 
       - name: Show slowest GUI checks
