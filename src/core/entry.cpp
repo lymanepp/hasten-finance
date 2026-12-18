@@ -117,9 +117,10 @@ std::int64_t saveEntry(Ledger& ledger, const Entry& entry)
     std::int64_t id = entry.id;
     ledger.write([&](Database& db) {
         const auto& line = entry.line;
-        // The other side holds the opposite amount, so it has to exist.
-        if (line && line->transfer && line->amount == std::numeric_limits<std::int64_t>::min())
-            throw std::runtime_error("That amount is too large for a transfer.");
+        // The smallest amount there is has no opposite: it couldn't be shown
+        // as a payment, or be a transfer's other side.
+        if (line && line->amount == std::numeric_limits<std::int64_t>::min())
+            throw std::runtime_error("That amount is too large.");
         if (line && line->transfer) {
             auto query = db.prepare("SELECT kind FROM account WHERE id = ?1");
             query.bind(1, *line->transfer);

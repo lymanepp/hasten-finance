@@ -924,6 +924,72 @@ private slots:
             QVERIFY(view->isColumnHidden(RegisterModel::Num) && view->isColumnHidden(RegisterModel::Payment));
             QVERIFY(!view->isColumnHidden(RegisterModel::Amount));
         }
+
+        // 8. A field that refuses what was typed (steps 1-3 re-review): Enter
+        //    and Tab leave it open with the text, to correct, and nothing is
+        //    recorded meanwhile, not even the transaction's other changes.
+        const auto saved = [&] { return value("SELECT group_concat(payee || ':' || amount, ',') FROM txn "
+                                              "JOIN split ON txn_id = txn.id ORDER BY txn.id"); };
+        const auto before = saved();
+        table->setCurrentIndex(model->index(rowOf(QStringLiteral("Refund")), RegisterModel::Payee));
+        QTest::keyClick(table, Qt::Key_F2);
+        type(QStringLiteral("Refund 2"));
+        tab();
+        tab();
+        tab();
+        QCOMPARE(table->currentIndex().column(), int(RegisterModel::Amount));
+        type(QStringLiteral("12..50"));
+        QTest::keyClick(keys(), Qt::Key_Return);
+        QCOMPARE(saved(), before);
+        QVERIFY(field());
+        QCOMPARE(field()->text(), QStringLiteral("12..50"));
+        QCOMPARE(table->currentIndex().column(), int(RegisterModel::Amount));
+        QTest::keyClick(keys(), Qt::Key_Tab);
+        QVERIFY(field());
+        QCOMPARE(field()->text(), QStringLiteral("12..50"));
+        QCOMPARE(table->currentIndex().column(), int(RegisterModel::Amount));
+        // Moving away offers only to discard; Cancel goes back to the text.
+        auto refusedTexts = answer({QMessageBox::Cancel}, [&] {
+            table->setCurrentIndex(model->index(rowOf(QStringLiteral("Opening")), RegisterModel::Memo));
+        });
+        QVERIFY2(refusedTexts.value(0).contains(QStringLiteral("isn't valid")), qPrintable(refusedTexts.join(u'|')));
+        QCOMPARE(saved(), before);
+        QCOMPARE(table->currentIndex().row(), rowOf(QStringLiteral("Refund 2")));
+        QVERIFY(field());
+        QCOMPARE(field()->text(), QStringLiteral("12..50"));
+        QCOMPARE(table->currentIndex().column(), int(RegisterModel::Amount));
+        // Corrected, it records.
+        type(QStringLiteral("8"));
+        QTest::keyClick(keys(), Qt::Key_Return);
+        QTRY_COMPARE(value("SELECT amount FROM split JOIN txn ON txn.id = txn_id WHERE payee = 'Refund 2'"),
+                     QStringLiteral("800"));
+        // The same for a date, on a new transaction: nothing is added.
+        // (Opened directly: a window shortcut needs an active window, which
+        // a slow Wayland desktop can take a moment to give back.)
+        const auto count = value("SELECT count(*) FROM txn");
+        table->setCurrentIndex(model->index(static_cast<RegisterModel*>(model)->transactions(), RegisterModel::Date));
+        QTest::keyClick(table, Qt::Key_F2);
+        QCOMPARE(table->currentIndex().column(), int(RegisterModel::Date));
+        type(QStringLiteral("99/99/9999"));
+        QTest::keyClick(keys(), Qt::Key_Return);
+        QVERIFY(field());
+        QCOMPARE(field()->text(), QStringLiteral("99/99/9999"));
+        QCOMPARE(table->currentIndex().column(), int(RegisterModel::Date));
+        QCOMPARE(value("SELECT count(*) FROM txn"), count);
+        QTest::keyClick(keys(), Qt::Key_Escape);
+        QCOMPARE(value("SELECT count(*) FROM txn"), count);
+
+        // 9. The smallest amount there is has no opposite, so it couldn't be
+        //    shown as a payment: refused, and the field keeps it to correct.
+        //    (The overflow it would cause shows under the sanitizers.)
+        auto* register_ = static_cast<RegisterModel*>(model);
+        const int newRow = register_->transactions();
+        QVERIFY(!model->setData(model->index(newRow, RegisterModel::Amount), QStringLiteral("-92233720368547758.08")));
+        QVERIFY(model->setData(model->index(newRow, RegisterModel::Amount), QStringLiteral("-92233720368547758.07")));
+        QVERIFY(model->index(newRow, RegisterModel::Payment).data().toString().contains(QStringLiteral("758.07")));
+        register_->discard();
+        QCOMPARE(value("SELECT count(*) FROM txn"), count);
+
         QCOMPARE(value("SELECT count(*) FROM review"), QStringLiteral("0"));
         QVERIFY(window.openLedger({}));
     }

@@ -151,8 +151,15 @@ int RegisterView::nextField(int row, int column, int step) const
 bool RegisterView::record()
 {
     const int row = model_->draftRow();
-    if (row < 0)
+    if (row < 0) {
+        rejected_.reset();
         return true;
+    }
+    if (rejected_) {
+        QApplication::beep();
+        reopenRejected();
+        return false;
+    }
     const bool added = model_->isBlank(row);
     const int column = currentIndex().isValid() ? currentIndex().column() : int(RegisterModel::Date);
     qint64 id = 0;
@@ -198,27 +205,60 @@ bool RegisterView::settle()
     if (auto* editor = QApplication::focusWidget(); state() == EditingState && editor) {
         // Keep what's being typed in the open field.
         commitData(editor);
-        QTableView::closeEditor(editor, QAbstractItemDelegate::NoHint);
+        closeEditor(editor, QAbstractItemDelegate::NoHint);
     }
+    // A field that refused what was typed can't be recorded: correct it, or
+    // discard the changes.
     QMessageBox box(QMessageBox::Question, tr("Unrecorded changes"),
-                    tr("This transaction has changes that haven't been recorded."),
-                    QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, this);
+                    rejected_ ? tr("This transaction has changes that haven't been recorded, and “%1” isn't valid "
+                                   "there. Correct it, or discard the changes.").arg(rejected_->text)
+                              : tr("This transaction has changes that haven't been recorded."),
+                    rejected_ ? QMessageBox::Discard | QMessageBox::Cancel
+                              : QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, this);
     box.setObjectName(QStringLiteral("unrecorded"));
-    box.setDefaultButton(QMessageBox::Save);
-    box.button(QMessageBox::Save)->setText(tr("&Record"));
+    if (!rejected_) {
+        box.setDefaultButton(QMessageBox::Save);
+        box.button(QMessageBox::Save)->setText(tr("&Record"));
+    } else {
+        box.setDefaultButton(QMessageBox::Cancel);
+    }
     const int answer = box.exec();
     settling_ = true;
     bool settled = false;
     if (answer == QMessageBox::Save) {
         settled = record();
     } else if (answer == QMessageBox::Discard) {
+        rejected_.reset();
         model_->discard();
         settled = true;
     }
-    if (!settled)
+    if (!settled) {
         setCurrentIndex(model_->index(model_->draftRow(), std::max(currentIndex().column(), 0)));
+        reopenRejected();
+    }
     settling_ = false;
     return settled;
+}
+
+// Back to the field that refused what was typed, with that text, to correct.
+void RegisterView::reopenRejected()
+{
+    if (!rejected_ || model_->draftRow() < 0)
+        return;
+    const auto rejected = *rejected_;
+    const QModelIndex index = model_->index(model_->draftRow(), rejected.column);
+    if (state() == EditingState)
+        if (auto* open = indexWidget(currentIndex()); open && currentIndex() != index)
+            QTableView::closeEditor(open, QAbstractItemDelegate::NoHint);
+    setCurrentIndex(index);
+    if (!indexWidget(index))
+        QTableView::edit(index, EditKeyPressed, nullptr);
+    if (auto* line = qobject_cast<QLineEdit*>(indexWidget(index))) {
+        line->setText(rejected.text);
+        line->selectAll();
+        line->setProperty("rejected", true);
+        line->setFocus();
+    }
 }
 
 void RegisterView::leaveRow(qint64 target, int column)
@@ -345,6 +385,23 @@ void RegisterView::closeEditor(QWidget* editor, QAbstractItemDelegate::EndEditHi
     // that row closes the field opened on another one the same way.
     const bool onDraft = current.isValid() && current.row() == model_->draftRow()
         && editor && editor->property("registerRow").toInt() == model_->draftRow();
+    // A field that refused what was typed stays open with it, to correct,
+    // unless the changes are abandoned. Leaving it another way keeps the
+    // text, so the transaction can't be recorded until it's corrected.
+    const bool refused = editor && editor->property("rejected").toBool();
+    if (editor && hint != QAbstractItemDelegate::RevertModelCache) {
+        const int column = editor->property("registerColumn").toInt();
+        if (refused) {
+            if (hint == QAbstractItemDelegate::SubmitModelCache || hint == QAbstractItemDelegate::EditNextItem
+                || hint == QAbstractItemDelegate::EditPreviousItem)
+                return;
+            if (auto* line = qobject_cast<QLineEdit*>(editor); line && model_->draftRow() >= 0
+                && editor->property("registerRow").toInt() == model_->draftRow())
+                rejected_ = Rejected{column, line->text()};
+        } else if (rejected_ && rejected_->column == column) {
+            rejected_.reset();
+        }
+    }
     switch (hint) {
     case QAbstractItemDelegate::EditNextItem:
     case QAbstractItemDelegate::EditPreviousItem: {
@@ -367,6 +424,8 @@ void RegisterView::closeEditor(QWidget* editor, QAbstractItemDelegate::EndEditHi
     case QAbstractItemDelegate::RevertModelCache:
         // Escape abandons the transaction's changes, not just the field's.
         QTableView::closeEditor(editor, QAbstractItemDelegate::NoHint);
+        if (onDraft || refused)
+            rejected_.reset();
         if (onDraft)
             model_->discard();
         return;
@@ -384,6 +443,7 @@ QWidget* RegisterDelegate::createEditor(QWidget* parent, const QStyleOptionViewI
 {
     QWidget* editor = makeEditor(parent, option, index);
     editor->setProperty("registerRow", index.row()); // Editors close when the rows reload.
+    editor->setProperty("registerColumn", index.column());
     return editor;
 }
 
@@ -495,15 +555,17 @@ void RegisterDelegate::setModelData(QWidget* editor, QAbstractItemModel* model, 
 {
     if (auto* date = qobject_cast<DateEdit*>(editor)) {
         // Text that isn't a date leaves the date as it was.
-        if (date->date().isValid()) {
-            if (date->date() != index.data(Qt::EditRole).toDate())
-                model->setData(index, date->date());
-        }
-        else
+        const bool valid = date->date().isValid();
+        if (valid && date->date() != index.data(Qt::EditRole).toDate())
+            model->setData(index, date->date());
+        editor->setProperty("rejected", !valid);
+        if (!valid)
             QApplication::beep();
     } else if (auto* line = qobject_cast<QLineEdit*>(editor)) {
         // So does an amount that isn't one.
-        if (index.data(Qt::EditRole).toString() != line->text() && !model->setData(index, line->text()))
+        const bool valid = index.data(Qt::EditRole).toString() == line->text() || model->setData(index, line->text());
+        editor->setProperty("rejected", !valid);
+        if (!valid)
             QApplication::beep();
     }
 }

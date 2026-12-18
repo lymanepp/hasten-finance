@@ -4,6 +4,7 @@
 #include <QPointer>
 #include <QStyledItemDelegate>
 #include <QTableView>
+#include <optional>
 
 class QMenu;
 class RegisterDelegate;
@@ -55,6 +56,15 @@ private:
     RegisterModel* model_;
     RegisterDelegate* delegate_;
     bool settling_ = false;
+    // Text a field refused, such as an amount that isn't one, on the
+    // changed row: until it's corrected or the changes are discarded, the
+    // transaction can't be recorded.
+    struct Rejected {
+        int column;
+        QString text;
+    };
+    std::optional<Rejected> rejected_;
+    void reopenRejected();
 };
 
 // The register's editors: Quicken's date keys in the date, completion over

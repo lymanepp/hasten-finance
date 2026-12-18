@@ -6,6 +6,7 @@
 #include "core/money.h"
 
 #include <algorithm>
+#include <limits>
 #include <stdexcept>
 
 namespace {
@@ -319,7 +320,10 @@ bool RegisterModel::setData(const QModelIndex& index, const QVariant& value, int
             parsed = 0;
         } else {
             const auto money = core::Money::parse(text.toStdString());
-            if (!money || (column != Amount && money->cents() < 0))
+            // The smallest amount there is has no opposite, so it couldn't be
+            // shown as a payment, or be a transfer's other side.
+            if (!money || (column != Amount && money->cents() < 0)
+                || money->cents() == std::numeric_limits<std::int64_t>::min())
                 return false;
             parsed = money->cents();
         }
