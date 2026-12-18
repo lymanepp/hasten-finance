@@ -8,7 +8,7 @@
 #include <stdexcept>
 #include <vector>
 
-namespace core { class Ledger; }
+namespace core { class Ledger; struct EntryLine; }
 
 // One account's register: a row per transaction, as in Quicken, and a blank
 // row at the bottom for a new one. A split transaction shows "--Split--" and
@@ -35,6 +35,21 @@ public:
         // The other side is a line of a split, or an investment action,
         // so it can't follow a change of amount or date from here.
         bool partnerFixed = false;
+        qint64 cents = 0;
+    };
+    // A line as the Split window edits it: its category or "[Account]"
+    // transfer, as typed or listed, memo and amount (negative for money out).
+    struct SplitLine {
+        qint64 split = 0; // The existing line, or 0 for a new one.
+        QString category, memo;
+        qint64 cents = 0;
+        // Its other side is a split's line or an investment action, so its
+        // category and amount change there.
+        bool fixed = false;
+        // A transfer whose other side isn't linked: its amount is checked
+        // against the review list.
+        bool unpaired = false;
+        bool operator==(const SplitLine&) const = default;
     };
     struct Row {
         std::vector<Part> parts;
@@ -99,6 +114,20 @@ public:
     void createCategory(const QString& path, bool income);
     // Whether the draft is money coming in, for a new category's kind.
     bool draftIsIncome() const { return draft_ && draft_->cents > 0; }
+    // A category as the lists spell it: "groceries" becomes "Groceries", and
+    // an account, typed with or without its brackets, "[Card]". Anything
+    // else stays as typed.
+    QString canonicalCategory(const QString& text) const;
+    // Whether the row's lines can be changed in the Split window: not an
+    // investment action.
+    bool splitEditable(int row) const;
+    // The row's lines, with any unrecorded changes: those from the Split
+    // window, or the register's category, memo and amount.
+    std::vector<SplitLine> splitLines(int row) const;
+    // Puts lines from the Split window into the row's draft, recorded with
+    // the rest of it by record(). While they're there, the register's
+    // category and amount are locked.
+    void setSplitLines(int row, const std::vector<SplitLine>& lines);
     // The date a new transaction starts with: the last one entered, or today.
     QDate newDate() const { return lastDate_.isValid() ? lastDate_ : QDate::currentDate(); }
 
@@ -107,7 +136,12 @@ private:
         int row = -1;
         QString date, num, payee, category, memo; // date is ISO.
         qint64 cents = 0;
+        // From the Split window: every line. memo is then the transaction's.
+        std::optional<std::vector<SplitLine>> lines = std::nullopt;
     };
+    // Sets a line's category or transfer from what's typed. Throws
+    // UnknownCategory, or for an account that isn't there.
+    void resolve(const QString& text, core::EntryLine& line) const;
     Draft& draftFor(int row);
     void reload();
 

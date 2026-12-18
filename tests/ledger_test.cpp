@@ -477,6 +477,114 @@ void seedTransfer(Ledger& ledger)
 }
 } // namespace review
 
+// Phase 3b step 4: a split saved from its Split window. Each line keeps
+// its own transfer in step; lines left out go with their other sides; the
+// order is the window's. Checked after reopening.
+void testSplitEntries()
+{
+    namespace fs = std::filesystem;
+    using review::refused;
+    const fs::path path = fs::temp_directory_path() / "hasten-split-entries.hasten";
+    fs::remove(path);
+    // Each line in order: category or [account], amount, memo; and for a
+    // transfer, its other side's account and amount.
+    const auto shape = [](Database& db, std::int64_t txn) {
+        auto query = db.prepare(
+            "SELECT group_concat(ifnull(s.category_id, '[' || s.transfer_account_id || ']') || ' ' || s.amount || ' '"
+            " || s.memo || ifnull(' -> ' || pt.account_id || ' ' || p.amount, ''), ', ') FROM "
+            "(SELECT * FROM split WHERE txn_id = ?1 ORDER BY seq) s "
+            "LEFT JOIN split p ON p.id = s.partner_id LEFT JOIN txn pt ON pt.id = p.txn_id");
+        query.bind(1, txn);
+        return query.step() ? query.text(0) : std::string();
+    };
+    const auto lineIds = [](Database& db, std::int64_t txn) {
+        std::vector<std::int64_t> ids;
+        for (auto q = db.prepare("SELECT id FROM split WHERE txn_id = " + std::to_string(txn) + " ORDER BY seq"); q.step();)
+            ids.push_back(q.integer(0));
+        return ids;
+    };
+    std::int64_t id = 0;
+    {
+        Database db(core::utf8Path(path));
+        Ledger ledger(db);
+        setUp(ledger);
+        ledger.write([](Database& d) { d.exec("INSERT INTO account (id, name, kind) VALUES (4, 'Savings', 'bank');"); });
+        // A new split: groceries, a card payment and a refund.
+        core::Entry entry{0, 1, "2024-06-01", "", "Market", "", std::nullopt};
+        entry.lines = std::vector<core::EntryLine>{{1, std::nullopt, "food", -3000},
+                                                   {std::nullopt, 2, "card", -5000},
+                                                   {1, std::nullopt, "refund", 700}};
+        id = core::saveEntry(ledger, entry);
+        check(shape(db, id) == "1 -3000 food, [2] -5000 card -> 2 5000, 1 700 refund", "a new split, with its transfer's other side");
+        check(db.queryInt("SELECT sum(amount) FROM split WHERE txn_id = " + std::to_string(id)) == -7300,
+              "its total is its lines'");
+
+        // Changed: the card line's amount, the refund gone, a transfer to
+        // savings added first; the card's other side follows.
+        auto ids = lineIds(db, id);
+        entry.id = id;
+        entry.lines = std::vector<core::EntryLine>{{std::nullopt, 4, "save", -1000, 0},
+                                                   {1, std::nullopt, "food", -3000, ids[0]},
+                                                   {std::nullopt, 2, "card", -6000, ids[1]}};
+        core::saveEntry(ledger, entry);
+        check(shape(db, id) == "[4] -1000 save -> 4 1000, 1 -3000 food, [2] -6000 card -> 2 6000",
+              "lines change, go and are added, in the window's order");
+        check(lineIds(db, id)[1] == ids[0] && lineIds(db, id)[2] == ids[1], "a line kept keeps its identity");
+
+        // A transfer line left out takes its other side with it.
+        ids = lineIds(db, id);
+        const auto cardSide = db.queryInt("SELECT p.txn_id FROM split s JOIN split p ON p.id = s.partner_id WHERE s.id = "
+                                          + std::to_string(ids[2]));
+        entry.lines = std::vector<core::EntryLine>{{std::nullopt, 4, "save", -1000, ids[0]},
+                                                   {1, std::nullopt, "food", -3000, ids[1]}};
+        core::saveEntry(ledger, entry);
+        check(db.queryInt("SELECT count(*) FROM txn WHERE id = " + std::to_string(cardSide)) == 0,
+              "a transfer line removed takes its other side");
+
+        // A line whose other side is reconciled can't be removed or moved;
+        // nothing changes.
+        ids = lineIds(db, id);
+        ledger.write([&](Database& d) {
+            d.exec("UPDATE txn SET cleared = 2 WHERE id = (SELECT p.txn_id FROM split s JOIN split p ON p.id = s.partner_id "
+                   "WHERE s.id = " + std::to_string(ids[0]) + ")");
+        });
+        const auto before = shape(db, id);
+        entry.lines = std::vector<core::EntryLine>{{1, std::nullopt, "food", -3000, ids[1]}};
+        check(refused([&] { core::saveEntry(ledger, entry); }) && shape(db, id) == before,
+              "a line whose other side is reconciled isn't removed");
+        entry.lines = std::vector<core::EntryLine>{{std::nullopt, 2, "save", -1000, ids[0]}, {1, std::nullopt, "food", -3000, ids[1]}};
+        check(refused([&] { core::saveEntry(ledger, entry); }) && shape(db, id) == before, "nor moved");
+        // A new line to the account itself, a line that isn't this
+        // transaction's, and no lines at all are refused.
+        entry.lines = std::vector<core::EntryLine>{{std::nullopt, 4, "save", -1000, ids[0]}, {std::nullopt, 1, "self", -5, 0}};
+        check(refused([&] { core::saveEntry(ledger, entry); }) && shape(db, id) == before, "a new line to its own account is refused");
+        entry.lines = std::vector<core::EntryLine>{{std::nullopt, 4, "save", -1000, ids[0]}, {1, std::nullopt, "x", -5, 999999}};
+        check(refused([&] { core::saveEntry(ledger, entry); }) && shape(db, id) == before, "a line from elsewhere is refused");
+        entry.lines = std::vector<core::EntryLine>{};
+        check(refused([&] { core::saveEntry(ledger, entry); }) && shape(db, id) == before, "a split with no lines is refused");
+
+        // A date change reaches each transfer's other side, where they agreed.
+        entry.date = "2024-06-03";
+        entry.lines = std::nullopt;
+        core::saveEntry(ledger, entry);
+        check(db.queryInt("SELECT count(*) FROM txn t JOIN split p ON p.txn_id = t.id JOIN split s ON s.partner_id = p.id "
+                          "WHERE s.txn_id = " + std::to_string(id) + " AND t.date = '2024-06-03'") == 1,
+              "the date reaches a split line's other side");
+        // Down to one line, it's a simple transaction again.
+        ids = lineIds(db, id);
+        entry.lines = std::vector<core::EntryLine>{{std::nullopt, 4, "save", -1000, ids[0]}};
+        core::saveEntry(ledger, entry);
+        check(shape(db, id) == "[4] -1000 save -> 4 1000", "one line left is a simple transaction");
+        check(ledger.violations().empty(), "the ledger is clean afterwards");
+    }
+    {
+        Database db(core::utf8Path(path));
+        Ledger ledger(db);
+        check(shape(db, id) == "[4] -1000 save -> 4 1000", "after reopening, as saved");
+    }
+    fs::remove(path);
+}
+
 // High: changing a transfer's account mustn't discard the other side's data.
 void testTransferStatementRecord()
 {
@@ -636,7 +744,8 @@ int main()
     for (const auto& [name, test] : {Test{"statement record", testTransferStatementRecord},
                                      Test{"propagation", testTransferPropagation},
                                      Test{"opening balance memo", testOpeningBalanceMemo},
-                                     Test{"amount limits", testTransferAmountLimits}}) {
+                                     Test{"amount limits", testTransferAmountLimits},
+                                     Test{"split entries", testSplitEntries}}) {
         try {
             test();
         } catch (const std::exception& error) {

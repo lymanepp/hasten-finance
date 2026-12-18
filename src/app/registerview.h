@@ -26,6 +26,9 @@ public:
     bool settle();
     // Records the edited transaction. False, after saying why, if it can't be.
     bool record();
+    // Keeps what's typed in the open field, and closes it: before a window
+    // such as the Split window works on the same transaction.
+    void commitField();
     // Ctrl+N: starts a new transaction in the blank row.
     void newTransaction();
     // Deletes the current transaction, after asking.

@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace core {
 
@@ -16,6 +17,7 @@ struct EntryLine {
     std::optional<std::int64_t> transfer; // The other account.
     std::string memo;
     std::int64_t amount = 0; // Cents; negative for a payment.
+    std::int64_t id = 0;     // The existing line, in `Entry::lines`; 0 for a new one.
 };
 
 // A transaction as typed in the register. Saving goes through the ledger's
@@ -28,6 +30,10 @@ struct Entry {
     // The line of a simple transaction. Absent, an existing transaction's
     // lines are left as they are: a split's lines change in its Split window.
     std::optional<EntryLine> line;
+    // Every line, in order, as the Split window gives them; set instead of
+    // `line`. Each existing line is named by its ID; a line left out is
+    // deleted, and one with ID 0 is added.
+    std::optional<std::vector<EntryLine>> lines = std::nullopt;
 };
 
 // Saves a new or changed transaction and returns its ID. Throws
@@ -35,7 +41,8 @@ struct Entry {
 //
 // A transfer keeps its other side in step: created with it, given its date,
 // payee and opposite amount, moved when the line goes to another account,
-// and deleted when the line stops being a transfer. When the other side is
+// and deleted when the line stops being a transfer, or is deleted. Each
+// line of a split is its own transfer, with its own other side. When the other side is
 // a line of a split, or an investment action, it isn't changed from here:
 // only this side's number and memo, and the payee, can change.
 std::int64_t saveEntry(Ledger& ledger, const Entry& entry);

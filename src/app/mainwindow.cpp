@@ -13,6 +13,7 @@
 #include "core/money.h"
 
 #include <algorithm>
+#include <memory>
 
 #include <QActionGroup>
 #include <QApplication>
@@ -673,23 +674,40 @@ void MainWindow::followTransfer()
         navigate(first->destination, first->partner);
         return;
     }
-    showSplit(row, static_cast<int>(first - parts.begin()));
+    showSplit(row, static_cast<int>(first - parts.begin()), true);
 }
 
-// Opens the Split window on a transaction, with one of its lines selected.
-// Choosing a transfer line there follows it.
-void MainWindow::showSplit(int row, int part)
+// Opens the Split window on a transaction, with one of its lines selected:
+// to edit its lines, or read-only for an investment action. Choosing an
+// unchanged transfer line there follows it.
+void MainWindow::showSplit(int row, int part, bool choosing)
 {
+    const int blank = model_->transactions();
+    if (row < 0 && table_->currentIndex().row() == blank && !choosing)
+        row = blank; // A new transaction can be split too.
     if (row < 0)
         return;
-    const RegisterModel::Row line = model_->line(row); // A copy: following a transfer reloads the model.
-    SplitDialog dialog(line, part, this);
-    if (dialog.exec() == QDialog::Accepted && dialog.chosen() >= 0) {
-        const auto& chosen = line.parts[static_cast<size_t>(dialog.chosen())];
+    const bool editing = !choosing && model_->splitEditable(row);
+    // Copies: following a transfer reloads the model.
+    const auto parts = model_->isBlank(row) ? std::vector<RegisterModel::Part>{} : model_->line(row).parts;
+    if (editing)
+        table_->commitField(); // The Split window starts from what's typed.
+    std::unique_ptr<SplitDialog> dialog = editing ? std::make_unique<SplitDialog>(*model_, row, part, this)
+                                                  : std::make_unique<SplitDialog>(model_->line(row), part, this);
+    const bool accepted = dialog->exec() == QDialog::Accepted;
+    if (accepted && dialog->chosen() >= 0) {
+        const auto& chosen = parts[static_cast<size_t>(dialog->chosen())];
         navigate(chosen.destination, chosen.partner);
-    } else {
-        table_->setFocus();
+        return;
     }
+    if (accepted && editing) {
+        try {
+            model_->setSplitLines(row, dialog->lines());
+        } catch (const std::exception& error) {
+            QMessageBox::warning(this, tr("Cannot split"), QString::fromUtf8(error.what()));
+        }
+    }
+    table_->setFocus();
 }
 
 MainWindow::Visit MainWindow::current() const
@@ -821,7 +839,9 @@ void MainWindow::updateActions()
     forward_->setEnabled(!future_.empty());
     const int row = currentLine();
     transfer_->setEnabled(row >= 0 && (model_->line(row).transfers() > 0 || model_->line(row).unpaired()));
-    split_->setEnabled(row >= 0);
+    // A new transaction, in the blank row, can be split too.
+    const int current = table_->currentIndex().row();
+    split_->setEnabled(row >= 0 || (current >= 0 && model_->isBlank(current) && model_->splitEditable(current)));
     remove_->setEnabled(row >= 0);
 }
 void MainWindow::showAbout()
