@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "core/entry.h"
 
+#include <limits>
 #include <stdexcept>
 #include <vector>
 
@@ -58,6 +59,26 @@ std::runtime_error fixedPartner(Database& db, const Line& line)
                               + accountName(db, *line.transfer) + ". Change it there.");
 }
 
+// A line's other side, when it carries a record of the other account's
+// statement: cleared or reconciled there, or matched to a download. Moving
+// or removing it from here would lose that record, so it's refused, and
+// changed in that account instead. (The warning that lets it go ahead
+// comes with the register's other warnings.)
+void checkStatementRecord(Database& db, const Line& line)
+{
+    auto query = db.prepare("SELECT cleared, EXISTS (SELECT 1 FROM feed_match WHERE txn_id = ?1) FROM txn WHERE id = ?1");
+    query.bind(1, line.partnerTxn);
+    if (!query.step())
+        return;
+    const std::string where = accountName(db, *line.transfer);
+    if (query.integer(0))
+        throw std::runtime_error("The other side of this transfer is " + std::string(query.integer(0) == 2 ? "reconciled" : "cleared")
+                                 + " in " + where + ". Change it there first.");
+    if (query.integer(1))
+        throw std::runtime_error("The other side of this transfer is matched to a downloaded transaction in " + where
+                                 + ". Change it there first.");
+}
+
 // Deletes a line's other side: its whole transaction, which is that one line.
 void removePartner(Database& db, const Line& line)
 {
@@ -65,6 +86,7 @@ void removePartner(Database& db, const Line& line)
         return;
     if (line.partnerFixed)
         throw fixedPartner(db, line);
+    checkStatementRecord(db, line);
     db.prepare("DELETE FROM txn WHERE id = ?1").bind(1, line.partnerTxn).run();
 }
 
@@ -95,17 +117,25 @@ std::int64_t saveEntry(Ledger& ledger, const Entry& entry)
     std::int64_t id = entry.id;
     ledger.write([&](Database& db) {
         const auto& line = entry.line;
-        if (line && line->transfer && *line->transfer == entry.account)
-            throw std::runtime_error("A transfer has to go to another account.");
+        // The other side holds the opposite amount, so it has to exist.
+        if (line && line->transfer && line->amount == std::numeric_limits<std::int64_t>::min())
+            throw std::runtime_error("That amount is too large for a transfer.");
         if (line && line->transfer) {
             auto query = db.prepare("SELECT kind FROM account WHERE id = ?1");
             query.bind(1, *line->transfer);
             if (!query.step())
                 throw std::runtime_error("That account is no longer in the ledger.");
         }
+        // A transfer to its own account can't be made. Quicken's opening
+        // balances are imported that way, and stay as they are.
+        const auto selfTransfer = [&] {
+            if (line && line->transfer && *line->transfer == entry.account)
+                throw std::runtime_error("A transfer has to go to another account.");
+        };
         if (id == 0) {
             if (!line)
                 throw std::runtime_error("A new transaction needs a line.");
+            selfTransfer();
             db.prepare("INSERT INTO txn (account_id, date, num, payee, memo) VALUES (?1, ?2, ?3, ?4, ?5)")
                 .bind(1, entry.account).bind(2, entry.date).bind(3, entry.num).bind(4, entry.payee).bind(5, entry.memo)
                 .run();
@@ -128,9 +158,10 @@ std::int64_t saveEntry(Ledger& ledger, const Entry& entry)
             throw std::runtime_error("That transaction belongs to another account.");
         if (old.integer(3))
             throw std::runtime_error("Investment transactions can't be changed yet.");
-        const bool dateChanged = old.text(1) != entry.date;
-        const bool payeeChanged = old.text(2) != entry.payee;
+        const std::string oldDate = old.text(1), oldPayee = old.text(2);
         auto lines = linesOf(db, id);
+        if (line && lines.size() == 1 && lines.front().transfer != line->transfer)
+            selfTransfer();
 
         db.prepare("UPDATE txn SET date = ?2, num = ?3, payee = ?4, memo = ?5 WHERE id = ?1")
             .bind(1, id).bind(2, entry.date).bind(3, entry.num).bind(4, entry.payee).bind(5, entry.memo)
@@ -149,6 +180,16 @@ std::int64_t saveEntry(Ledger& ledger, const Entry& entry)
                 if (was.partnerTxn && !was.partnerFixed)
                     db.prepare("UPDATE split SET amount = ?2 WHERE id = ?1")
                         .bind(1, *was.partner).bind(2, -line->amount).run();
+            } else if (line->transfer && was.partnerTxn) {
+                // To another account: the other side moves there, keeping its
+                // own number, memo and tags.
+                if (was.partnerFixed)
+                    throw fixedPartner(db, was);
+                checkStatementRecord(db, was);
+                db.prepare("UPDATE txn SET account_id = ?2 WHERE id = ?1").bind(1, was.partnerTxn).bind(2, *line->transfer).run();
+                db.prepare("UPDATE split SET transfer_account_id = ?2, memo = ?3, amount = ?4 WHERE id = ?1")
+                    .bind(1, was.id).bind(2, *line->transfer).bind(3, line->memo).bind(4, line->amount).run();
+                db.prepare("UPDATE split SET amount = ?2 WHERE id = ?1").bind(1, *was.partner).bind(2, -line->amount).run();
             } else {
                 if (was.transfer && !was.partnerTxn)
                     resolveReview(db, was.id);
@@ -164,19 +205,29 @@ std::int64_t saveEntry(Ledger& ledger, const Entry& entry)
             }
         }
 
-        // The other sides follow the date and payee.
+        // The other sides follow a changed date or payee, each on its own,
+        // and only where they agreed with this side: a bank that posted the
+        // transfer a day later, or named it its own way, keeps its record.
         for (const Line& each : lines) {
-            if (!each.partnerTxn || (!dateChanged && !payeeChanged))
+            if (!each.partnerTxn)
                 continue;
+            auto other = db.prepare("SELECT date, payee FROM txn WHERE id = ?1");
+            other.bind(1, each.partnerTxn);
+            if (!other.step())
+                continue;
+            const bool date = entry.date != oldDate && other.text(0) == oldDate;
+            const bool payee = entry.payee != oldPayee && other.text(1) == oldPayee;
             if (each.partnerFixed) {
-                if (dateChanged)
+                if (date)
                     throw std::runtime_error("The other side of a transfer is part of a split or an investment "
                                              "action in " + accountName(db, *each.transfer)
                                              + ", so the date has to change there.");
                 continue; // A split there has its own payee.
             }
-            db.prepare("UPDATE txn SET date = ?2, payee = ?3 WHERE id = ?1")
-                .bind(1, each.partnerTxn).bind(2, entry.date).bind(3, entry.payee).run();
+            if (date)
+                db.prepare("UPDATE txn SET date = ?2 WHERE id = ?1").bind(1, each.partnerTxn).bind(2, entry.date).run();
+            if (payee)
+                db.prepare("UPDATE txn SET payee = ?2 WHERE id = ?1").bind(1, each.partnerTxn).bind(2, entry.payee).run();
         }
     });
     return id;
