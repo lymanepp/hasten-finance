@@ -61,7 +61,7 @@ endforeach()
 
 add_executable(ledger_integrity_test ledger_integrity_test.cpp)
 target_link_libraries(ledger_integrity_test PRIVATE core project_options)
-foreach(scenario mutations arithmetic images migration connections constraints boundaries interrupted)
+foreach(scenario mutations arithmetic images migration connections constraints boundaries interrupted links)
     add_test(NAME ledger_${scenario} COMMAND ledger_integrity_test ${scenario})
     set_tests_properties(ledger_${scenario} PROPERTIES LABELS phase1 TIMEOUT 120)
 endforeach()
