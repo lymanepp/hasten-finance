@@ -96,6 +96,56 @@ void voidAmounts()
     CHECK(!core::priceOn(b.db, 1, today));
 }
 
+void changedTotals()
+{
+    for (bool split : {false, true}) {
+        Book b;
+        core::Entry e;
+        e.id = core::accept(b.ledger, 1);
+        e.account = 1;
+        e.date = "2026-02-01";
+        e.payee = "Cafe";
+        core::EntryLine line;
+        line.amount = -1000;
+        if (split) {
+            line.amount = -500;
+            e.lines = std::vector{line, line};
+        } else {
+            e.line = line;
+        }
+        core::saveEntry(b.ledger, e);
+        CHECK(b.db.queryInt("SELECT count(*) FROM feed_match") == 1);
+        if (split)
+            e.lines->front().amount -= 100;
+        else
+            e.line->amount -= 100;
+        core::saveEntry(b.ledger, e);
+        CHECK(core::suggestMatches(b.db, 1).size() == 1);
+        CHECK(b.db.queryInt("SELECT cleared FROM txn") == 0);
+        core::undo(b.ledger);
+        CHECK(b.db.queryInt("SELECT count(*) FROM feed_match") == 1);
+        CHECK(b.db.queryInt("SELECT cleared FROM txn") == 1);
+        core::redo(b.ledger);
+        CHECK(!b.db.queryInt("SELECT count(*) FROM feed_match"));
+    }
+    Book b;
+    core::Entry e;
+    e.account = 2;
+    e.date = "2026-02-01";
+    e.line.emplace();
+    e.line->transfer = 1;
+    e.line->amount = 1000;
+    e.id = core::saveEntry(b.ledger, e);
+    b.db.exec("UPDATE txn SET cleared=1 WHERE account_id=1");
+    core::match(b.ledger, 1, b.db.queryInt("SELECT id FROM txn WHERE account_id=1"));
+    e.line->amount += 25;
+    core::saveEntry(b.ledger, e);
+    CHECK(core::suggestMatches(b.db, 1).size() == 1);
+    CHECK(b.db.queryInt("SELECT cleared FROM txn WHERE account_id=1") == 1);
+    core::undo(b.ledger);
+    CHECK(b.db.queryInt("SELECT count(*) FROM feed_match") == 1);
+}
+
 } // namespace
 
 int main()
@@ -111,5 +161,6 @@ int main()
     };
     run("payeeEvidence", payeeEvidence);
     run("voidAmounts", voidAmounts);
+    run("changedTotals", changedTotals);
     return failures;
 }
