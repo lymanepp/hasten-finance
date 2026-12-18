@@ -8,6 +8,7 @@
 #include <QAction>
 #include <QActionGroup>
 #include <QAbstractButton>
+#include <QAbstractItemView>
 #include <QApplication>
 #include <QCompleter>
 #include <QHeaderView>
@@ -180,6 +181,11 @@ bool RegisterView::record()
                 return false;
             model_->createCategory(unknown.path, income);
         }
+    } catch (const RegisterModel::Undivided&) {
+        // A payee's split lines, without amounts: divide the amount typed
+        // among them in the Split window, then record.
+        emit splitsRequested(row);
+        return false;
     } catch (const std::exception& error) {
         QMessageBox::warning(this, tr("Can't record this transaction"), QString::fromUtf8(error.what()));
         return false;
@@ -468,6 +474,8 @@ QWidget* RegisterDelegate::makeEditor(QWidget* parent, const QStyleOptionViewIte
     QLineEdit* edit = nullptr;
     if (column == RegisterModel::Category) {
         edit = makeCategoryField(parent, *model_, keys);
+    } else if (column == RegisterModel::Payee) {
+        edit = makePayeeField(parent, *model_, keys);
     } else {
         edit = new QLineEdit(parent);
         edit->installEventFilter(keys);
@@ -497,8 +505,26 @@ bool RegisterDelegate::eventFilter(QObject* object, QEvent* event)
     // handling of Tab, Enter and Escape.
     if (categoryKey(object, event))
         return true;
-    if (isCategoryList(object))
+    if (isCategoryList(object)) {
+        // Tab and Enter take the item and then do what they do in the field:
+        // move to the next field that can be changed, or record. (The list
+        // would hand them to the field past this filter, and the table
+        // would then move to the next column, whether it can be changed or
+        // not.)
+        if (event->type() == QEvent::KeyPress) {
+            const int key = static_cast<QKeyEvent*>(event)->key();
+            auto* list = qobject_cast<QAbstractItemView*>(object);
+            auto* edit = qobject_cast<QLineEdit*>(object->property("categoryField").value<QObject*>());
+            if (list && edit
+                && (key == Qt::Key_Tab || key == Qt::Key_Backtab || key == Qt::Key_Return || key == Qt::Key_Enter)) {
+                if (list->currentIndex().isValid())
+                    edit->setText(list->currentIndex().data().toString());
+                list->hide();
+                return QStyledItemDelegate::eventFilter(edit, event);
+            }
+        }
         return false;
+    }
     return QStyledItemDelegate::eventFilter(object, event);
 }
 

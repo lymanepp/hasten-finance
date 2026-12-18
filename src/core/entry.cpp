@@ -147,6 +147,31 @@ void updateLine(Database& db, const Entry& entry, Line& was, const EntryLine& li
             addPartner(db, was.id, entry.account, entry, line);
     }
 }
+// Memorizes a payee the first time it's saved: the transaction's memo, and
+// its lines and their tags without amounts.
+void memorize(Database& db, std::int64_t txn, const std::string& payee)
+{
+    if (payee.empty())
+        return;
+    db.prepare(R"(
+        INSERT INTO memorized_payee (payee, memo)
+        SELECT ?2, memo FROM txn WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM invest WHERE txn_id = ?1)
+          AND NOT EXISTS (SELECT 1 FROM memorized_payee WHERE payee = ?2))")
+        .bind(1, txn).bind(2, payee).run();
+    if (db.changes() == 0)
+        return;
+    const std::int64_t memorized = db.lastInsertId();
+    db.prepare(R"(
+        INSERT INTO memorized_line (memorized_id, seq, category_id, transfer_account_id, memo)
+        SELECT ?1, seq, category_id, transfer_account_id, memo FROM split WHERE txn_id = ?2 ORDER BY seq)")
+        .bind(1, memorized).bind(2, txn).run();
+    db.prepare(R"(
+        INSERT INTO memorized_line_tag (line_id, tag_id)
+        SELECT l.id, t.tag_id FROM memorized_line l JOIN split s ON s.txn_id = ?2 AND s.seq = l.seq
+        JOIN split_tag t ON t.split_id = s.id WHERE l.memorized_id = ?1)")
+        .bind(1, memorized).bind(2, txn).run();
+}
+
 } // namespace
 
 std::int64_t saveEntry(Ledger& ledger, const Entry& entry)
@@ -201,6 +226,7 @@ std::int64_t saveEntry(Ledger& ledger, const Entry& entry)
                     throw std::runtime_error("A new transaction's lines are all new.");
                 insertLine(given[i], static_cast<int>(i));
             }
+            memorize(db, id, entry.payee);
             return;
         }
 
@@ -294,8 +320,49 @@ std::int64_t saveEntry(Ledger& ledger, const Entry& entry)
             if (payee)
                 db.prepare("UPDATE txn SET payee = ?2 WHERE id = ?1").bind(1, each.partnerTxn).bind(2, entry.payee).run();
         }
+        memorize(db, id, entry.payee);
     });
     return id;
+}
+
+std::optional<Recall> recallPayee(Database& db, std::int64_t account, const std::string& payee)
+{
+    if (payee.empty())
+        return std::nullopt;
+    Recall recall;
+    auto latest = db.prepare(R"(
+        SELECT t.id, t.memo FROM txn t
+        WHERE t.payee = ?2 COLLATE NOCASE AND NOT EXISTS (SELECT 1 FROM invest WHERE txn_id = t.id)
+          AND EXISTS (SELECT 1 FROM split WHERE txn_id = t.id)
+        ORDER BY t.account_id = ?1 DESC, t.date > date('now', 'localtime'), t.date DESC, t.id DESC LIMIT 1)");
+    latest.bind(1, account).bind(2, payee);
+    std::optional<Statement> lines;
+    if (latest.step()) {
+        recall.memo = latest.text(1);
+        lines.emplace(db.prepare("SELECT category_id, transfer_account_id, memo FROM split WHERE txn_id = ?1 ORDER BY seq"));
+        lines->bind(1, latest.integer(0));
+    } else {
+        auto memorized = db.prepare("SELECT id, memo FROM memorized_payee WHERE payee = ?1 COLLATE NOCASE");
+        memorized.bind(1, payee);
+        if (!memorized.step())
+            return std::nullopt;
+        recall.memo = memorized.text(1);
+        lines.emplace(db.prepare(
+            "SELECT category_id, transfer_account_id, memo FROM memorized_line WHERE memorized_id = ?1 ORDER BY seq"));
+        lines->bind(1, memorized.integer(0));
+    }
+    while (lines->step()) {
+        RecalledLine line;
+        if (!lines->isNull(0))
+            line.category = lines->integer(0);
+        // A transfer from the other account's side would come back as one
+        // to this account itself, which can't be made.
+        if (!lines->isNull(1) && lines->integer(1) != account)
+            line.transfer = lines->integer(1);
+        line.memo = lines->text(2);
+        recall.lines.push_back(std::move(line));
+    }
+    return recall;
 }
 
 void deleteEntry(Ledger& ledger, std::int64_t id)

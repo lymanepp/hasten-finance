@@ -21,25 +21,11 @@ void showMatches(QCompleter* matches, const QString& typed)
 }
 } // namespace
 
-QLineEdit* makeCategoryField(QWidget* parent, const RegisterModel& model, QObject* keys)
+namespace {
+// The fill as you type, and a short list of what matches, over `choices`:
+// each item's UserRole is what's matched.
+void complete(QLineEdit* edit, QStandardItemModel* choices, QObject* keys)
 {
-    auto* edit = new QLineEdit(parent);
-    edit->installEventFilter(keys);
-    // Categories, then accounts for transfers, which match typed with or
-    // without the bracket and are shown as "[Card]".
-    auto* choices = new QStandardItemModel(edit);
-    const auto add = [choices](const QString& shown, const QString& typed) {
-        auto* item = new QStandardItem(shown);
-        item->setData(typed, Qt::UserRole); // What's matched; an item's edit text is its display text.
-        choices->appendRow(item);
-    };
-    for (const QString& path : model.categories())
-        add(path, path);
-    for (const QString& name : model.transferAccounts())
-        add(QLatin1Char('[') + name + QLatin1Char(']'), name);
-    for (const QString& name : model.transferAccounts())
-        add(QLatin1Char('[') + name + QLatin1Char(']'), QLatin1Char('[') + name + QLatin1Char(']'));
-    // The fill as you type, and a short list of what matches.
     auto* completer = new QCompleter(choices, edit);
     completer->setCompletionRole(Qt::UserRole);
     completer->setCaseSensitivity(Qt::CaseInsensitive);
@@ -59,6 +45,43 @@ QLineEdit* makeCategoryField(QWidget* parent, const RegisterModel& model, QObjec
     QObject::connect(matches, qOverload<const QString&>(&QCompleter::highlighted), edit, &QLineEdit::setText);
     QObject::connect(matches, qOverload<const QString&>(&QCompleter::activated), edit, &QLineEdit::setText);
     QObject::connect(edit, &QLineEdit::textEdited, matches, [matches](const QString& typed) { showMatches(matches, typed); });
+}
+} // namespace
+
+QLineEdit* makeCategoryField(QWidget* parent, const RegisterModel& model, QObject* keys)
+{
+    auto* edit = new QLineEdit(parent);
+    edit->setProperty("category", true); // ":" accepts the completed name only here.
+    edit->installEventFilter(keys);
+    // Categories, then accounts for transfers, which match typed with or
+    // without the bracket and are shown as "[Card]".
+    auto* choices = new QStandardItemModel(edit);
+    const auto add = [choices](const QString& shown, const QString& typed) {
+        auto* item = new QStandardItem(shown);
+        item->setData(typed, Qt::UserRole); // What's matched; an item's edit text is its display text.
+        choices->appendRow(item);
+    };
+    for (const QString& path : model.categories())
+        add(path, path);
+    for (const QString& name : model.transferAccounts())
+        add(QLatin1Char('[') + name + QLatin1Char(']'), name);
+    for (const QString& name : model.transferAccounts())
+        add(QLatin1Char('[') + name + QLatin1Char(']'), QLatin1Char('[') + name + QLatin1Char(']'));
+    complete(edit, choices, keys);
+    return edit;
+}
+
+QLineEdit* makePayeeField(QWidget* parent, const RegisterModel& model, QObject* keys)
+{
+    auto* edit = new QLineEdit(parent);
+    edit->installEventFilter(keys);
+    auto* choices = new QStandardItemModel(edit);
+    for (const QString& payee : model.payees()) {
+        auto* item = new QStandardItem(payee);
+        item->setData(payee, Qt::UserRole);
+        choices->appendRow(item);
+    }
+    complete(edit, choices, keys);
     return edit;
 }
 
@@ -72,7 +95,8 @@ bool categoryKey(QObject* object, QEvent* event)
     auto* edit = qobject_cast<QLineEdit*>(object);
     if (!edit)
         edit = qobject_cast<QLineEdit*>(object->property("categoryField").value<QObject*>());
-    if (key->text() != QStringLiteral(":") || !edit || !edit->completer() || !edit->hasSelectedText()
+    if (key->text() != QStringLiteral(":") || !edit || !edit->property("category").toBool() || !edit->completer()
+        || !edit->hasSelectedText()
         || edit->selectionEnd() != edit->text().size())
         return false;
     const QString full = edit->text();

@@ -1,6 +1,6 @@
 # Hasten implementation plan
 
-**Next work — Phase 3b, step 5.** Payee autofill. Steps 1–3 passed review at `a4ab159`; step 4 is done and awaits review. Continue the [SimpleFIN trial](#check-2-one-month-feed-trial) and [desktop checks](#check-4-register-prototype) in parallel.
+**Next work — Phase 3b, step 6.** Undo and redo. Steps 1–4 passed review; step 5 is done and awaits review. Continue the [SimpleFIN trial](#check-2-one-month-feed-trial) and [desktop checks](#check-4-register-prototype) in parallel.
 
 | Reference | What it covers |
 | --- | --- |
@@ -56,7 +56,7 @@ Use the [register design](SHELL.md#register-editing-phase-3b) for behavior. Comp
 - [x] 2. Enter, edit and delete transactions inline. [Register tests](../tests/shell_test.cpp#L928) cover invalid drafts, correction and the minimum signed split total.
 - [x] 3. Complete categories and transfer accounts. Protect matched and reconciled counterparts, preserve distinct dates and payees, and allow edits to imported opening balances. See [transfer tests](../tests/ledger_test.cpp#L430).
 - [x] 4. **Editable Split window.** The [Split window](SHELL.md#split-transactions) adds, changes and deletes lines, with amounts as Quicken shows them, and returns them to the register's row to be recorded. [Split tests](../tests/shell_test.cpp) cover keyboard entry, recalculated totals, a transfer line, a new transaction split before its payee, cancellation, a refused change and reopening; [ledger tests](../tests/ledger_test.cpp) cover saving every line, each transfer's other side, and refusals.
-- [ ] 5. **Payee autofill.** Suggest payees used in the last 12 months and memorize new ones. Test category and memo recall, including split lines and imported memorized payees. Never populate amounts.
+- [x] 5. **Payee autofill.** [Payee autofill](SHELL.md#available-now) completes payees used in the last 12 months, fills a new transaction's category and memo, or a split's lines, from the payee's latest transaction or memorized payee, and memorizes new payees; amounts are never filled in. [Autofill tests](../tests/shell_test.cpp) cover completion, the 12-month limit, a simple and a split payee, an imported memorized payee, memorizing and recalling a new payee, and leaving existing transactions alone; [ledger](../tests/ledger_test.cpp) and [import tests](../tests/import_test.cpp) cover recall and memorizing in the core.
 - [ ] 6. **Undo and redo.** Replay one user action at a time, including both sides of transfers, tags, review exceptions and matches. Test ordering, rollback and persistence across restarts.
 - [ ] 7. **Finish register behavior and measure speed.** Complete the checklist below and run the full-data checks on Linux and Windows.
 

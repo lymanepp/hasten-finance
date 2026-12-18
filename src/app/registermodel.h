@@ -69,6 +69,12 @@ public:
         bool anyTransfer() const;
     };
 
+    // Recording a split whose lines, filled in by a payee without amounts,
+    // don't add up to the amount typed: they're divided in the Split window.
+    struct Undivided : std::runtime_error {
+        Undivided();
+    };
+
     // A category typed that isn't in the list yet: it can be created.
     struct UnknownCategory : std::runtime_error {
         explicit UnknownCategory(const QString& path);
@@ -109,6 +115,9 @@ public:
     void remove(int row);
     // Category paths, such as "Auto:Fuel", for completing what's typed.
     const QStringList& categories() const { return categoryNames_; }
+    // Payees used in the last 12 months, in any account, for completing
+    // what's typed, spelled as most recently used.
+    const QStringList& payees() const { return payees_; }
     // The accounts a transfer can go to: open ones, other than this one.
     const QStringList& transferAccounts() const { return transferNames_; }
     // Adds a category and reloads, keeping the draft. Throws if it can't.
@@ -126,6 +135,9 @@ public:
     // The row's lines, with any unrecorded changes: those from the Split
     // window, or the register's category, memo and amount.
     std::vector<SplitLine> splitLines(int row) const;
+    // The amount the row's lines divide up: the register's, with any
+    // unrecorded changes.
+    qint64 splitAmount(int row) const;
     // Puts lines from the Split window into the row's draft, recorded with
     // the rest of it by record(). While they're there, the register's
     // category and amount are locked.
@@ -140,7 +152,18 @@ private:
         qint64 cents = 0;
         // From the Split window: every line. memo is then the transaction's.
         std::optional<std::vector<SplitLine>> lines = std::nullopt;
+        // The lines were filled in by a payee, without amounts: the amount
+        // is typed in the register and divided in the Split window.
+        bool divide = false;
+        // What the payee filled in, while it's untouched: a different payee
+        // replaces it, while what was typed stays.
+        std::optional<QString> filledCategory = std::nullopt, filledMemo = std::nullopt;
+        bool filledLines = false;
     };
+    // Fills a new transaction's empty category and memo, or its lines, from
+    // what the payee filled in last, first taking back what the previous
+    // payee filled in that hasn't been changed since. Never the amount.
+    void autofill(Draft& draft);
     // Sets a line's category or transfer from what's typed. Throws
     // UnknownCategory, or for an account that isn't there.
     void resolve(const QString& text, core::EntryLine& line) const;
@@ -158,5 +181,6 @@ private:
     QHash<QString, qint64> accountIds_;  // Case-folded name to ID.
     QHash<QString, QString> accountNames_; // Case-folded name to its spelling.
     QStringList transferNames_;
+    QStringList payees_;
     QDate lastDate_;
 };
