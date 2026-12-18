@@ -121,8 +121,8 @@ Complete and test each step before the next; independent steps may run in parall
 
 - [x] 1. **Description cleanup and capitals** (`core/description`), the first two items below. Tested in [tests/description_test.cpp](../tests/description_test.cpp).
 - [x] 2. **Migration 7:** `feed_link`, `feed_ignore` and renaming rules (decisions 6, 9 and 10), logged for undo; downloads follow links and start dates. [Link tests](../tests/ledger_integrity_test.cpp) cover constraints, the upgrade, undo and outside changes; [feed tests](../tests/feed_test.cpp) cover links and start dates.
-- [ ] 3. **SimpleFIN adapter:** credentials in the OS store, fetch on a worker, and the Connect Accounts window.
-- [x] 4. **Renaming rules and the matcher** in the core (`core/rename`, `core/matcher`). Tested on generated fixtures in [tests/matcher_test.cpp](../tests/matcher_test.cpp); still to do: the private check against the trial data, and the check against the bank's balance (matching rule 4), once step 3 stores balances.
+- [x] 3. **SimpleFIN adapter:** credentials in the OS store, fetch on a worker, and the Connect Accounts window, with a notice of new accounts and a remembered ignore (migration 8). Tested in [simplefin tests](../tests/simplefin_test.cpp), [link tests](../tests/link_test.cpp) and the Connect Accounts [shell tests](../tests/shell_test.cpp).
+- [x] 4. **Renaming rules and the matcher** in the core (`core/rename`, `core/matcher`). Tested on generated fixtures in [tests/matcher_test.cpp](../tests/matcher_test.cpp); still to do: the private check against the trial data, and the check against the bank's balance (matching rule 4), now that step 3 stores them (`feed_balance`).
 - [ ] 5. **Downloaded panel:** accept, match, ignore, accept all and unmatch; the list of renaming rules.
 - [ ] 6. **Transfer detection.**
 - [ ] 7. **OFX, QFX and CSV import.** Deferred until after cutover (2026-12-18); not needed to replace Quicken.

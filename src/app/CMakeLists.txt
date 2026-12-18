@@ -3,7 +3,7 @@ find_package(Qt6 6.12 REQUIRED COMPONENTS Widgets)
 
 configure_file(product.h.in ${CMAKE_CURRENT_BINARY_DIR}/product.h @ONLY)
 
-set(shell_sources accountdialog.cpp accountdialog.h categoryfield.cpp categoryfield.h newledgerdialog.cpp newledgerdialog.h dateedit.cpp dateedit.h mainwindow.cpp mainwindow.h
+set(shell_sources accountdialog.cpp accountdialog.h connectdialog.cpp connectdialog.h categoryfield.cpp categoryfield.h newledgerdialog.cpp newledgerdialog.h dateedit.cpp dateedit.h mainwindow.cpp mainwindow.h
     registermodel.cpp registermodel.h registerview.cpp registerview.h splitdialog.cpp splitdialog.h)
 qt_add_executable(app WIN32 main.cpp ${shell_sources})
 set_target_properties(app PROPERTIES AUTOMOC ON)
@@ -11,7 +11,7 @@ string(TOLOWER "${PRODUCT_NAME}" product_binary)
 set_target_properties(app PROPERTIES OUTPUT_NAME "${product_binary}")
 target_compile_definitions(app PRIVATE QT_NO_CAST_FROM_ASCII QT_NO_CAST_TO_ASCII)
 target_include_directories(app PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
-target_link_libraries(app PRIVATE core project_options Qt6::Widgets)
+target_link_libraries(app PRIVATE core feedclient project_options Qt6::Widgets)
 
 install(TARGETS app RUNTIME DESTINATION bin)
 
@@ -21,7 +21,7 @@ if(BUILD_TESTING)
     # A console program on Windows too, so CI shows which check failed.
     set_target_properties(shell_test PROPERTIES AUTOMOC ON WIN32_EXECUTABLE FALSE)
     target_include_directories(shell_test PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ${CMAKE_CURRENT_SOURCE_DIR})
-    target_link_libraries(shell_test PRIVATE core project_options Qt6::Widgets Qt6::Test)
+    target_link_libraries(shell_test PRIVATE core feedclient project_options Qt6::Widgets Qt6::Test)
     add_test(NAME shell COMMAND shell_test)
     set_tests_properties(shell PROPERTIES TIMEOUT 30
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;LSAN_OPTIONS=suppressions=${PROJECT_SOURCE_DIR}/tests/lsan.supp")

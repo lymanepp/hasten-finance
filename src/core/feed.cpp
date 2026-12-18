@@ -1,18 +1,79 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "core/feed.h"
 
+#include "core/balances.h"
 #include "core/database.h"
+#include "core/ledger.h"
+#include "core/simplefin.h"
 
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <ctime>
+#include <map>
+#include <tuple>
+#include <set>
 #include <stdexcept>
 
 namespace core {
+namespace {
+
+std::string lower(std::string text)
+{
+    std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return text;
+}
+
+std::chrono::sys_days dayOf(const std::string& iso)
+{
+    const auto year = std::stoi(iso.substr(0, 4));
+    const auto month = std::stoi(iso.substr(5, 2));
+    const auto day = std::stoi(iso.substr(8, 2));
+    return std::chrono::sys_days{std::chrono::year_month_day{std::chrono::year{year}, std::chrono::month{static_cast<unsigned>(month)},
+                                                              std::chrono::day{static_cast<unsigned>(day)}}};
+}
+
+// YYYY-MM-DD naming a day that exists, leap days included.
+bool realDate(const std::string& iso)
+{
+    if (iso.size() != 10 || iso[4] != '-' || iso[7] != '-')
+        return false;
+    for (std::size_t i = 0; i < iso.size(); ++i)
+        if (i != 4 && i != 7 && !std::isdigit(static_cast<unsigned char>(iso[i])))
+            return false;
+    const std::chrono::year_month_day day{std::chrono::year{std::stoi(iso.substr(0, 4))},
+                                          std::chrono::month{static_cast<unsigned>(std::stoi(iso.substr(5, 2)))},
+                                          std::chrono::day{static_cast<unsigned>(std::stoi(iso.substr(8, 2)))}};
+    return day.ok();
+}
+
+bool validIso(const std::string& iso)
+{
+    return iso.size() == 10 && iso[4] == '-' && iso[7] == '-' &&
+           std::all_of(iso.begin(), iso.end(), [](char c) { return c == '-' || std::isdigit(static_cast<unsigned char>(c)); });
+}
+
+} // namespace
+
+namespace {
+std::size_t storeItems(Database& db, const FeedBatch& batch);
+}
 
 std::size_t storeFeed(Database& db, const FeedBatch& batch)
+{
+    Transaction transaction(db);
+    const std::size_t added = storeItems(db, batch);
+    transaction.commit();
+    return added;
+}
+
+namespace {
+// Inside the caller's transaction.
+std::size_t storeItems(Database& db, const FeedBatch& batch)
 {
     if (batch.provider.empty())
         throw std::invalid_argument("Missing feed provider");
 
-    Transaction transaction(db);
     auto insert = db.prepare(
         "INSERT INTO feed_item(account_id, provider, provider_txn_id, posted, amount, description, raw) "
         "VALUES (?, ?, ?, ?, ?, ?, ?) "
@@ -32,8 +93,15 @@ std::size_t storeFeed(Database& db, const FeedBatch& batch)
         for (const auto& item : account.items) {
             if (item.transactionId.empty())
                 throw std::invalid_argument("Missing feed transaction ID");
-            if (item.posted.size() == start.size() && item.posted < start) // A malformed date reaches the CHECK.  Dates are YYYY-MM-DD, so text order is date order.
-                continue;
+            // A ten-character date must be a real calendar day before the cutoff looks at it,
+            // or an impossible one before the cutoff would be skipped without a word. Other
+            // malformed text reaches the table's CHECK, which refuses it.
+            if (item.posted.size() == start.size()) {
+                if (!realDate(item.posted))
+                    throw std::invalid_argument("A downloaded transaction has a date that isn't a real day.");
+                if (item.posted < start) // Dates are YYYY-MM-DD, so text order is date order.
+                    continue;
+            }
             insert.bind(1, accountId).bind(2, batch.provider).bind(3, item.transactionId)
                 .bind(4, item.posted).bind(5, item.amount.cents()).bind(6, item.description)
                 .bind(7, item.raw).run();
@@ -41,8 +109,330 @@ std::size_t storeFeed(Database& db, const FeedBatch& batch)
                 ++added;
         }
     }
-    transaction.commit();
     return added;
+}
+} // namespace
+
+namespace {
+std::string isoUtc(std::chrono::system_clock::time_point when)
+{
+    const std::time_t seconds = std::chrono::system_clock::to_time_t(when);
+    std::tm utc{};
+#ifdef _WIN32
+    gmtime_s(&utc, &seconds);
+#else
+    gmtime_r(&seconds, &utc);
+#endif
+    char text[32];
+    std::strftime(text, sizeof text, "%Y-%m-%dT%H:%M:%SZ", &utc);
+    return text;
+}
+
+void requireConnection(Database& db, const std::string& provider)
+{
+    auto query = db.prepare("SELECT 1 FROM feed_connection WHERE id = ?1");
+    query.bind(1, provider);
+    if (!query.step())
+        throw std::invalid_argument("The ledger has no connection to download through: connect again.");
+}
+} // namespace
+
+std::optional<FeedConnection> latestFeedConnection(Database& db)
+{
+    auto query = db.prepare("SELECT id, kind, credential_name FROM feed_connection ORDER BY created DESC, rowid DESC LIMIT 1");
+    if (!query.step())
+        return std::nullopt;
+    return FeedConnection{query.text(0), query.text(1), query.text(2)};
+}
+
+FeedConnection newFeedConnection(Database& db, const std::string& kind, const std::string& random)
+{
+    if (kind != kSimpleFinProvider)
+        throw std::invalid_argument("Unknown kind of feed connection: " + kind);
+    FeedConnection connection{simpleFinConnectionId(random), kind, kSimpleFinCredential};
+    auto used = db.prepare("SELECT 1 FROM feed_connection WHERE credential_name = ?1");
+    used.bind(1, connection.credentialName);
+    if (used.step())
+        connection.credentialName += "/" + connection.id;
+    return connection;
+}
+
+void addFeedConnection(Ledger& ledger, const FeedConnection& connection, std::chrono::system_clock::time_point when)
+{
+    ledger.write([&](Database& db) {
+        db.prepare("INSERT INTO feed_connection (id, kind, credential_name, created) VALUES (?1, ?2, ?3, ?4)")
+            .bind(1, connection.id).bind(2, connection.kind).bind(3, connection.credentialName).bind(4, isoUtc(when)).run();
+    });
+}
+
+StoreResult storeDownload(Database& db, const FeedBatch& batch, std::chrono::system_clock::time_point when)
+{
+    StoreResult result;
+    Transaction transaction(db);
+    requireConnection(db, batch.provider);
+    result.added = storeItems(db, batch);
+    auto balance = db.prepare("INSERT INTO feed_balance(provider, external_account_id, balance_date, balance) VALUES (?1, ?2, ?3, ?4) "
+                              "ON CONFLICT(provider, external_account_id, balance_date) DO UPDATE SET balance = excluded.balance");
+    const auto linked = linkedExternalIds(db, batch.provider);
+    std::vector<std::string> ids;
+    for (const auto& account : batch.accounts) {
+        ids.push_back(account.externalId);
+        if (account.balance && validIso(account.balanceDate) && linked.count(account.externalId))
+            balance.bind(1, batch.provider).bind(2, account.externalId).bind(3, account.balanceDate).bind(4, account.balance->cents()).run();
+    }
+    db.prepare("INSERT INTO feed_sync(provider, last_download) VALUES (?1, ?2) "
+               "ON CONFLICT(provider) DO UPDATE SET last_download = excluded.last_download")
+        .bind(1, batch.provider).bind(2, isoUtc(when)).run();
+    result.newAccounts = newFeedAccounts(db, batch.provider, ids);
+    transaction.commit();
+    return result;
+}
+
+std::string defaultStartDate(Database& db, std::int64_t accountId, Date today, Date reach)
+{
+    auto newest = db.prepare("SELECT max(date) FROM txn WHERE account_id = ?1");
+    newest.bind(1, accountId);
+    std::string start = isoDate(reach);
+    if (newest.step() && !newest.isNull(0)) {
+        const std::chrono::sys_days next = dayOf(newest.text(0)) + std::chrono::days{1};
+        start = isoDate(std::chrono::year_month_day{std::min(next, std::chrono::sys_days{today})});
+    }
+    return std::max(start, isoDate(reach)); // Text order is date order.
+}
+
+std::set<std::string> ignoredExternalIds(Database& db, const std::string& provider)
+{
+    std::set<std::string> ids;
+    auto query = db.prepare("SELECT external_account_id FROM feed_account_ignore WHERE provider = ?1");
+    query.bind(1, provider);
+    while (query.step())
+        ids.insert(query.text(0));
+    return ids;
+}
+
+std::vector<std::string> newFeedAccounts(Database& db, const std::string& provider, const std::vector<std::string>& externalIds)
+{
+    auto known = linkedExternalIds(db, provider);
+    for (auto& id : ignoredExternalIds(db, provider))
+        known.insert(id);
+    std::vector<std::string> fresh;
+    for (const auto& id : externalIds)
+        if (!id.empty() && known.insert(id).second) // Inserting also drops repeats
+            fresh.push_back(id);
+    return fresh;
+}
+
+std::set<std::string> linkedExternalIds(Database& db, const std::string& provider)
+{
+    std::set<std::string> ids;
+    auto query = db.prepare("SELECT external_account_id FROM feed_link WHERE provider = ?1");
+    query.bind(1, provider);
+    while (query.step())
+        ids.insert(query.text(0));
+    return ids;
+}
+
+std::set<std::int64_t> linkedAccountIds(Database& db, const std::string& provider)
+{
+    std::set<std::int64_t> ids;
+    auto query = db.prepare("SELECT account_id FROM feed_link WHERE provider = ?1");
+    query.bind(1, provider);
+    while (query.step())
+        ids.insert(query.integer(0));
+    return ids;
+}
+
+std::size_t linkFeedAccounts(Ledger& ledger, const std::string& provider, const std::vector<LinkChoice>& choices,
+                             Date today, Date reach)
+{
+    std::size_t linked = 0;
+    if (std::none_of(choices.begin(), choices.end(), [](const LinkChoice& c) { return c.kind != LinkChoice::Kind::Skip; }))
+        return 0;
+    ledger.write([&](Database& db) {
+        linked = 0; // The write may be retried by no one, but a clean count costs nothing.
+        requireConnection(db, provider);
+        const auto taken = linkedAccountIds(db, provider);
+        const auto feeds = linkedExternalIds(db, provider);
+        std::set<std::string> chosenFeeds;
+        std::set<std::int64_t> chosenAccounts;
+        std::set<std::string> chosenNames;
+        auto nameOf = db.prepare("SELECT name FROM account WHERE id = ?1");
+        auto nameTaken = db.prepare("SELECT 1 FROM account WHERE name = ?1");
+        auto insertAccount = db.prepare("INSERT INTO account (name, kind) VALUES (?1, ?2)");
+        auto insertIgnore = db.prepare("INSERT OR IGNORE INTO feed_account_ignore (provider, external_account_id) VALUES (?1, ?2)");
+        auto removeIgnore = db.prepare("DELETE FROM feed_account_ignore WHERE provider = ?1 AND external_account_id = ?2");
+        auto insertLink = db.prepare("INSERT INTO feed_link (provider, external_account_id, account_id, start_date) VALUES (?1, ?2, ?3, ?4)");
+        for (const auto& choice : choices) {
+            if (choice.kind == LinkChoice::Kind::Skip)
+                continue;
+            const std::string label = choice.externalName.empty() ? std::string("a feed account") : "\"" + choice.externalName + "\"";
+            if (choice.externalId.empty())
+                throw std::invalid_argument("A feed account has no ID.");
+            if (!chosenFeeds.insert(choice.externalId).second)
+                throw std::invalid_argument("The same feed account was chosen twice: " + label + ".");
+            if (feeds.count(choice.externalId))
+                throw std::invalid_argument(label + " is already linked to an account.");
+            if (choice.kind == LinkChoice::Kind::Ignore) {
+                insertIgnore.bind(1, provider).bind(2, choice.externalId).run();
+                continue;
+            }
+            removeIgnore.bind(1, provider).bind(2, choice.externalId).run(); // Linking it later undoes the ignore
+            std::int64_t account = choice.accountId;
+            std::string start;
+            if (choice.kind == LinkChoice::Kind::Existing) {
+                nameOf.reset();
+                nameOf.bind(1, account);
+                if (!nameOf.step())
+                    throw std::invalid_argument("The account chosen for " + label + " no longer exists.");
+                const std::string name = nameOf.text(0);
+                nameOf.reset();
+                if (taken.count(account))
+                    throw std::invalid_argument("\"" + name + "\" already takes a feed account, and an account takes only one.");
+                if (!chosenAccounts.insert(account).second)
+                    throw std::invalid_argument("Two feed accounts were chosen for \"" + name + "\", and an account takes only one.");
+                start = defaultStartDate(db, account, today, reach);
+            } else {
+                const std::string name = choice.newName.empty() ? choice.externalName : choice.newName;
+                if (name.empty())
+                    throw std::invalid_argument("A new account needs a name.");
+                nameTaken.reset();
+                nameTaken.bind(1, name);
+                const bool exists = nameTaken.step();
+                nameTaken.reset();
+                // Account names are unique ignoring case (the column's collation).
+                if (exists || !chosenNames.insert(lower(name)).second)
+                    throw std::invalid_argument("An account named \"" + name + "\" already exists.");
+                const std::string lowerName = lower(lower(name) + " ");
+                const bool card = (lowerName.find("credit") != std::string::npos || lowerName.find("card") != std::string::npos) &&
+                                  lowerName.find("debit") == std::string::npos;
+                insertAccount.bind(1, name).bind(2, card ? "credit_card" : "bank").run();
+                account = db.lastInsertId();
+                start = isoDate(reach);
+            }
+            insertLink.bind(1, provider).bind(2, choice.externalId).bind(3, account).bind(4, start).run();
+            ++linked;
+        }
+    });
+    return linked;
+}
+
+std::string lastFourDigits(const std::string& name)
+{
+    std::string run, last;
+    for (std::size_t i = 0; i <= name.size(); ++i) {
+        if (i < name.size() && std::isdigit(static_cast<unsigned char>(name[i]))) {
+            run += name[i];
+            continue;
+        }
+        if (run.size() >= 4)
+            last = run.substr(run.size() - 4);
+        run.clear();
+    }
+    return last;
+}
+
+namespace {
+
+// The first word of the institution's name worth comparing, lower case.
+std::string institutionWord(const std::string& institution)
+{
+    static const std::set<std::string> generic = {"the", "bank", "banks", "credit", "union", "financial", "federal", "national", "trust",
+                                                  "savings", "first", "of", "and", "card", "cards", "services", "online", "www"};
+    std::string word;
+    for (std::size_t i = 0; i <= institution.size(); ++i) {
+        if (i < institution.size() && std::isalnum(static_cast<unsigned char>(institution[i]))) {
+            word += static_cast<char>(std::tolower(static_cast<unsigned char>(institution[i])));
+            continue;
+        }
+        if (word.size() >= 3 && !generic.count(word))
+            return word;
+        word.clear();
+    }
+    return {};
+}
+
+} // namespace
+
+std::optional<LinkSuggestion> suggestLink(Database& db, const std::string& provider, const FeedAccount& feed, Date today)
+{
+    constexpr int kNearDays = 5;
+    const auto taken = linkedAccountIds(db, provider);
+    const std::string four = lastFourDigits(feed.name);
+    const std::string word = institutionWord(feed.institution);
+    Date balanceDay = today;
+    if (validIso(feed.balanceDate))
+        balanceDay = std::chrono::year_month_day{dayOf(feed.balanceDate)};
+
+    struct Candidate {
+        std::int64_t id;
+        int recent;
+        bool four, balance, institution;
+        bool operator<(const Candidate& o) const
+        {
+            return std::tie(recent, four, balance, institution) < std::tie(o.recent, o.four, o.balance, o.institution);
+        }
+        bool sameEvidence(const Candidate& o) const { return !(*this < o) && !(o < *this); }
+    };
+    std::vector<Candidate> found;
+    auto accounts = db.prepare("SELECT id, name FROM account WHERE closed = 0 AND kind IN ('bank', 'cash', 'credit_card') ORDER BY id");
+    auto entries = db.prepare("SELECT t.date, sum(s.amount) FROM txn t JOIN split s ON s.txn_id = t.id "
+                              "WHERE t.account_id = ?1 AND t.void = 0 AND t.date >= ?2 GROUP BY t.id");
+    std::string earliest;
+    for (const auto& item : feed.items)
+        if (validIso(item.posted) && (earliest.empty() || item.posted < earliest))
+            earliest = item.posted;
+    while (accounts.step()) {
+        const std::int64_t id = accounts.integer(0);
+        if (taken.count(id))
+            continue;
+        const std::string name = lower(accounts.text(1));
+        Candidate candidate{id, 0, false, false, false};
+        if (!earliest.empty()) {
+            // Each entry pairs with one item at most: the same amount, nearby in time.
+            std::vector<std::pair<std::chrono::sys_days, std::int64_t>> open;
+            entries.reset();
+            entries.bind(1, id).bind(2, isoDate(std::chrono::year_month_day{dayOf(earliest) - std::chrono::days{kNearDays}}));
+            while (entries.step())
+                open.emplace_back(dayOf(entries.text(0)), entries.integer(1));
+            entries.reset();
+            for (const auto& item : feed.items) {
+                if (!validIso(item.posted))
+                    continue;
+                const auto day = dayOf(item.posted);
+                const auto hit = std::find_if(open.begin(), open.end(), [&](const auto& e) {
+                    return e.second == item.amount.cents() && std::chrono::abs(e.first - day) <= std::chrono::days{kNearDays};
+                });
+                if (hit != open.end()) {
+                    ++candidate.recent;
+                    open.erase(hit);
+                }
+            }
+        }
+        candidate.four = !four.empty() && name.find(four) != std::string::npos;
+        candidate.balance = feed.balance && cashBalance(db, id, balanceDay) == feed.balance->cents();
+        candidate.institution = !word.empty() && name.find(word) != std::string::npos;
+        const bool enough = candidate.recent >= 2 || (candidate.four && (candidate.institution || candidate.balance)) ||
+                            (candidate.balance && candidate.institution);
+        if (enough)
+            found.push_back(candidate);
+    }
+    if (found.empty())
+        return std::nullopt;
+    std::sort(found.begin(), found.end(), [](const Candidate& a, const Candidate& b) { return b < a; });
+    if (found.size() > 1 && found[0].sameEvidence(found[1]))
+        return std::nullopt; // Can't tell them apart: ask, don't guess.
+    const Candidate& best = found.front();
+    LinkSuggestion suggestion;
+    suggestion.accountId = best.id;
+    if (best.recent > 0)
+        suggestion.reasons.push_back(std::to_string(best.recent) + (best.recent == 1 ? " recent amount matches" : " recent amounts match"));
+    if (best.four)
+        suggestion.reasons.push_back("last four digits " + four);
+    if (best.balance)
+        suggestion.reasons.push_back("balance matches");
+    if (best.institution)
+        suggestion.reasons.push_back("same institution");
+    return suggestion;
 }
 
 } // namespace core

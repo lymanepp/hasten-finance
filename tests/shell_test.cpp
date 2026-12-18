@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "accountdialog.h"
+#include "connectdialog.h"
 #include "dateedit.h"
 #include "mainwindow.h"
 #include "newledgerdialog.h"
@@ -9,6 +10,7 @@
 #include "core/entry.h"
 #include "core/history.h"
 #include "core/ledger.h"
+#include "core/feed.h"
 #include "core/schema.h"
 
 #include <functional>
@@ -16,9 +18,12 @@
 #include <QAction>
 #include <QApplication>
 #include <QClipboard>
+#include <QCheckBox>
+#include <QComboBox>
 #include <QCompleter>
 #include <QDate>
 #include <QDir>
+#include <QInputDialog>
 #include <QDockWidget>
 #include <QFile>
 #include <QFileInfo>
@@ -42,6 +47,7 @@
 #include <QTest>
 #include <QScopeGuard>
 #include <array>
+#include <atomic>
 #include <map>
 #include <QTimer>
 #include <QTreeWidget>
@@ -108,7 +114,8 @@ private slots:
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
         MainWindow window;
         window.show();
-        QCOMPARE(menuItems(window), (QStringList{"&New…", "&Open…", "|", "&Import…", "|", "E&xit"}));
+        QCOMPARE(menuItems(window), (QStringList{"&New…", "&Open…", "|", "&Import…", "|", "Connect to &SimpleFIN…", "&Download Now",
+                                              "Connect &Accounts…", "|", "E&xit"}));
         QVERIFY(!window.findChild<QAction*>(QStringLiteral("importTransactions"))->isEnabled());
         QVERIFY(window.findChild<QAction*>(QStringLiteral("newLedger"))->shortcut().isEmpty());
         QCOMPARE(window.findChild<QAction*>(QStringLiteral("openLedger"))->shortcut(), QKeySequence(QKeySequence::Open));
@@ -130,7 +137,7 @@ private slots:
         // Recent ledgers appear without ".hasten", the open one ticked, the
         // full path as a tip.
         QCOMPARE(menuItems(window),
-                 (QStringList{"&New…", "&Open…", "|", "&Import…", "|", "&1 Fresh start ✓", "|", "E&xit"}));
+                 (QStringList{"&New…", "&Open…", "|", "&Import…", "|", "Connect to &SimpleFIN…", "&Download Now", "Connect &Accounts…", "|", "&1 Fresh start ✓", "|", "E&xit"}));
         QCOMPARE(recent(window, 0)->toolTip(), QDir::toNativeSeparators(QFileInfo(fresh).canonicalFilePath()));
 
         // A name already used in that folder is refused; the file is untouched.
@@ -146,18 +153,18 @@ private slots:
         // Two files with one name show their folders. "&" shows as itself.
         QVERIFY(create(window, QStringLiteral("Mom & Dad"), folder));
         QVERIFY(create(window, QStringLiteral("Mom & Dad"), dir.filePath(QStringLiteral("Archive"))));
-        QCOMPARE(menuItems(window).mid(5, 3), (QStringList{"&1 Mom && Dad (Archive) ✓", "&2 Mom && Dad (Family)",
+        QCOMPARE(menuItems(window).mid(9, 3), (QStringList{"&1 Mom && Dad (Archive) ✓", "&2 Mom && Dad (Family)",
                                                            "&3 Fresh start"}));
         // Choosing one opens it and moves it to the top.
         recent(window, 2)->trigger();
         QVERIFY(window.windowTitle().contains(QStringLiteral("Fresh start.hasten")));
-        QCOMPARE(menuItems(window).mid(5, 3), (QStringList{"&1 Fresh start ✓", "&2 Mom && Dad (Archive)",
+        QCOMPARE(menuItems(window).mid(9, 3), (QStringList{"&1 Fresh start ✓", "&2 Mom && Dad (Archive)",
                                                            "&3 Mom && Dad (Family)"}));
         // Two with one name in folders that share a name too show as much
         // of the folder as tells them apart.
         QVERIFY(create(window, QStringLiteral("Mom & Dad"), dir.filePath(QStringLiteral("Old/Family"))));
         const auto native = [](const char* text) { return QDir::toNativeSeparators(QString::fromUtf8(text)); };
-        QCOMPARE(menuItems(window).mid(5, 4),
+        QCOMPARE(menuItems(window).mid(9, 4),
                  (QStringList{"&1 Mom && Dad (" + native("Old/Family") + ") ✓", "&2 Fresh start",
                               "&3 Mom && Dad (Archive)", "&4 Mom && Dad (" + native("Ledgers/Family") + ")"}));
         // A ledger that can't be opened isn't ticked: the open one stays ticked.
@@ -175,16 +182,16 @@ private slots:
         });
         recent(window, 2)->trigger();
         QVERIFY(!warning.isEmpty());
-        QCOMPARE(menuItems(window).mid(5, 4),
+        QCOMPARE(menuItems(window).mid(9, 4),
                  (QStringList{"&1 Mom && Dad (" + native("Old/Family") + ") ✓", "&2 Fresh start",
                               "&3 Mom && Dad (Archive)", "&4 Mom && Dad (" + native("Ledgers/Family") + ")"}));
         QVERIFY(!recent(window, 2)->isChecked() && recent(window, 0)->isChecked());
         // At most nine.
         for (int i = 0; i < 10; ++i)
             QVERIFY(create(window, QStringLiteral("Year %1").arg(2015 + i), folder));
-        QCOMPARE(menuItems(window).mid(5, 10).filter(QRegularExpression(QStringLiteral("^&\\d "))).size(), 9);
-        QCOMPARE(menuItems(window)[5], QStringLiteral("&1 Year 2024 ✓"));
-        QCOMPARE(menuItems(window)[13], QStringLiteral("&9 Year 2016"));
+        QCOMPARE(menuItems(window).mid(9, 10).filter(QRegularExpression(QStringLiteral("^&\\d "))).size(), 9);
+        QCOMPARE(menuItems(window)[9], QStringLiteral("&1 Year 2024 ✓"));
+        QCOMPARE(menuItems(window)[17], QStringLiteral("&9 Year 2016"));
 
         // A missing ledger offers to leave the list.
         QVERIFY(QFile::remove(QDir(folder).filePath(QStringLiteral("Year 2020.hasten"))));
@@ -199,7 +206,7 @@ private slots:
         QVERIFY2(question.contains(QStringLiteral("Year 2020.hasten")), qPrintable(question));
         QVERIFY(window.windowTitle().contains(QStringLiteral("Year 2024.hasten")));
         QVERIFY(!menuItems(window).join(u'\n').contains(QStringLiteral("Year 2020")));
-        QCOMPARE(menuItems(window)[5], QStringLiteral("&1 Year 2024 ✓"));
+        QCOMPARE(menuItems(window)[9], QStringLiteral("&1 Year 2024 ✓"));
 
         // The next launch reopens the most recent ledger. This window lets it
         // go first, as quitting would.
@@ -3333,6 +3340,332 @@ private slots:
         MainWindow reopened;
         QCOMPARE(reopened.dockWidgetArea(reopened.findChild<QDockWidget*>()), Qt::RightDockWidgetArea);
     }
+
+    // Phase 4 step 3: Connect Accounts, with a provider that never touches a network.
+    void connectAccounts()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto path = dir.filePath(QStringLiteral("Feeds.hasten"));
+        core::createLedger(QFileInfo(path).filesystemAbsoluteFilePath());
+        core::Database db(path.toStdString());
+        core::Ledger ledger(db);
+        db.exec("INSERT INTO account(id,name,kind) VALUES (1,'Checking','bank'),(2,'Savings','bank');"
+                "INSERT INTO feed_connection VALUES ('simplefin','simplefin','Hasten/SimpleFIN','2026-01-01T00:00:00Z')");
+        core::FeedBatch batch{"simplefin", {{"a", "Everyday x1111", {}, "Some Bank", core::Money::fromCents(1000), ""},
+                                            {"b", "Rainy day x2222", {}, "Some Bank", core::Money::fromCents(2000), ""},
+                                            {"c", "Card x3333", {}, "Some Bank", core::Money::fromCents(-300), ""}},
+                              {}};
+        // A box nobody expected fails the test at once, not after a hang.
+        QString unexpected;
+        QTimer watch;
+        watch.callOnTimeout([&] {
+            if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+                box && box->objectName() != QStringLiteral("linkRefused")) {
+                unexpected = box->text();
+                box->reject();
+            }
+        });
+        watch.start(5);
+        const auto comboFor = [](QDialog& dialog, const char* id) {
+            return dialog.findChild<QComboBox*>(QStringLiteral("choice-%1").arg(QString::fromLatin1(id)));
+        };
+        const auto pick = [](QComboBox* combo, const QString& part) {
+            for (int i = 0; i < combo->count(); ++i)
+                if (combo->itemText(i).contains(part)) {
+                    combo->setCurrentIndex(i);
+                    return true;
+                }
+            return false;
+        };
+        const auto links = [&] { return db.queryInt("SELECT count(*) FROM feed_link"); };
+
+        // Keyboard only: arrows choose, Tab moves, Enter saves.
+        {
+            ConnectAccountsDialog dialog(ledger, batch, nullptr);
+            dialog.show();
+            QVERIFY(QTest::qWaitForWindowActive(&dialog));
+            auto* a = comboFor(dialog, "a");
+            auto* b = comboFor(dialog, "b");
+            QVERIFY(a && b && comboFor(dialog, "c"));
+            QCOMPARE(a->currentIndex(), 0); // Nothing is chosen for the person
+            QCOMPARE(a->itemText(0), QStringLiteral("Decide later"));
+            QCOMPARE(QApplication::focusWidget(), a);
+            QTest::keyClick(a, Qt::Key_Down); // Ignore
+            QTest::keyClick(a, Qt::Key_Down); // Create new account
+            QVERIFY(a->currentText().startsWith(QStringLiteral("Create new account")));
+            QTest::keyClick(a, Qt::Key_Tab);
+            QCOMPARE(QApplication::focusWidget(), b);
+            for (int i = 0; i < 4; ++i)
+                QTest::keyClick(b, Qt::Key_Down);
+            QVERIFY2(b->currentText().contains(QStringLiteral("Link to")), qPrintable(b->currentText()));
+            QTest::keyClick(b, Qt::Key_Return);
+            QTRY_VERIFY(!dialog.isVisible());
+            QCOMPARE(dialog.result(), static_cast<int>(QDialog::Accepted));
+        }
+        QCOMPARE(links(), 2);
+        QCOMPARE(db.queryInt("SELECT count(*) FROM account WHERE name='Everyday x1111'"), 1);
+        QCOMPARE(db.queryInt("SELECT count(*) FROM feed_link WHERE external_account_id='c'"), 0); // Left for later
+        QCOMPARE(db.queryInt("SELECT count(*) FROM feed_account_ignore"), 0);
+        // One step takes back both links and the new account.
+        core::undo(ledger);
+        QCOMPARE(links(), 0);
+        QCOMPARE(db.queryInt("SELECT count(*) FROM account"), 2);
+        core::redo(ledger);
+        QCOMPARE(links(), 2);
+        core::undo(ledger);
+
+        // Cancelling writes nothing, Escape included.
+        {
+            const auto logged = db.queryInt("SELECT count(*) FROM change_log");
+            ConnectAccountsDialog dialog(ledger, batch, nullptr);
+            dialog.show();
+            QVERIFY(pick(comboFor(dialog, "a"), QStringLiteral("Create new")));
+            QVERIFY(pick(comboFor(dialog, "b"), QStringLiteral("Ignore")));
+            QTest::keyClick(&dialog, Qt::Key_Escape);
+            QTRY_VERIFY(!dialog.isVisible());
+            QCOMPARE(dialog.result(), static_cast<int>(QDialog::Rejected));
+            QCOMPARE(db.queryInt("SELECT count(*) FROM change_log"), logged);
+            QCOMPARE(links(), 0);
+        }
+        // Saving with every account left for later writes nothing either.
+        {
+            const auto logged = db.queryInt("SELECT count(*) FROM change_log");
+            ConnectAccountsDialog dialog(ledger, batch, nullptr);
+            dialog.show();
+            dialog.findChild<QPushButton*>(QStringLiteral("saveLinks"))->click();
+            QCOMPARE(db.queryInt("SELECT count(*) FROM change_log"), logged);
+        }
+
+        // The same Hasten account for two feed accounts is refused with the reason, and nothing changes.
+        {
+            ConnectAccountsDialog dialog(ledger, batch, nullptr);
+            dialog.show();
+            QVERIFY(pick(comboFor(dialog, "a"), QStringLiteral("Link to Savings")));
+            QVERIFY(pick(comboFor(dialog, "b"), QStringLiteral("Link to Savings")));
+            QString reason;
+            QTimer answer;
+            answer.callOnTimeout([&] {
+                if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+                    box && box->objectName() == QStringLiteral("linkRefused")) {
+                    reason = box->text();
+                    box->accept();
+                }
+            });
+            answer.start(5);
+            dialog.findChild<QPushButton*>(QStringLiteral("saveLinks"))->click();
+            QVERIFY2(reason.contains(QStringLiteral("Savings")) && reason.contains(QStringLiteral("only one")), qPrintable(reason));
+            QVERIFY(dialog.isVisible()); // Still there to choose again
+            QCOMPARE(links(), 0);
+            QCOMPARE(db.queryInt("SELECT count(*) FROM account"), 2);
+            QVERIFY(pick(comboFor(dialog, "b"), QStringLiteral("Link to Checking")));
+            dialog.findChild<QPushButton*>(QStringLiteral("saveLinks"))->click();
+            QCOMPARE(links(), 2);
+        }
+        core::undo(ledger);
+
+        // Ignored accounts are hidden until asked for, and linking one removes its ignore.
+        {
+            core::linkFeedAccounts(ledger, "simplefin", {{"b", "b", core::LinkChoice::Kind::Ignore, 0, {}}},
+                                   std::chrono::year{2026} / 3 / 31, std::chrono::year{2026} / 1 / 2);
+            ConnectAccountsDialog dialog(ledger, batch, nullptr);
+            dialog.show();
+            QVERIFY(comboFor(dialog, "a") && !comboFor(dialog, "b"));
+            auto* show = dialog.findChild<QCheckBox*>(QStringLiteral("showIgnored"));
+            QVERIFY(show);
+            QTest::keyClick(show, Qt::Key_Space);
+            QVERIFY(show->isChecked());
+            QVERIFY(comboFor(dialog, "b"));
+            QCOMPARE(comboFor(dialog, "b")->itemText(0), QStringLiteral("Keep ignored"));
+            QVERIFY(pick(comboFor(dialog, "a"), QStringLiteral("Link to Checking"))); // Kept across the refill
+            show->setChecked(false);
+            show->setChecked(true);
+            QCOMPARE(comboFor(dialog, "a")->currentText(), QStringLiteral("Link to Checking"));
+            QVERIFY(pick(comboFor(dialog, "b"), QStringLiteral("Link to Savings")));
+            dialog.findChild<QPushButton*>(QStringLiteral("saveLinks"))->click();
+            QCOMPARE(db.queryInt("SELECT count(*) FROM feed_account_ignore"), 0);
+            QCOMPARE(links(), 2);
+            core::undo(ledger); // Both the links and the un-ignore
+            QCOMPARE(links(), 0);
+            QCOMPARE(db.queryInt("SELECT count(*) FROM feed_account_ignore"), 1);
+        }
+        QVERIFY2(unexpected.isEmpty(), qPrintable(unexpected));
+    }
+
+    // The notice about new accounts: in the status bar, after a download, until they are dealt with.
+    void newAccountNotice()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto path = dir.filePath(QStringLiteral("Notice.hasten"));
+        core::createLedger(QFileInfo(path).filesystemAbsoluteFilePath());
+        {
+            core::Database db(path.toStdString());
+            core::Ledger ledger(db);
+            db.exec("INSERT INTO account(id,name,kind) VALUES (1,'Checking','bank')");
+            db.exec("INSERT INTO feed_connection VALUES ('simplefin','simplefin','Hasten/SimpleFIN','2026-01-01T00:00:00Z');"
+                    "INSERT INTO feed_link VALUES ('simplefin','a',1,'2026-01-01')");
+        }
+        QString unexpected;
+        QTimer watch;
+        watch.callOnTimeout([&] {
+            if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+                unexpected = box->text();
+                box->reject();
+            }
+        });
+        watch.start(5);
+        std::atomic<int> downloads = 0;
+        MainWindow window;
+        window.setFeedServices({[&](const core::FeedConnection& connection, core::Date, core::Date) {
+                                    ++downloads;
+                                    feedclient::FeedDownload result;
+                                    result.batch = {connection.id,
+                                                    {{"a", "Linked x1", {{"1", "2026-02-01", core::Money::fromCents(-5), "Cafe", "{}"}}, "Bank", {}, ""},
+                                                     {"b", "Brand new x2", {}, "Bank", {}, ""}},
+                                                    {}};
+                                    return result;
+                                },
+                                [](const core::FeedConnection&, const std::string&) {}});
+        window.show();
+        auto* notice = window.findChild<QWidget*>(QStringLiteral("feedNotice"));
+        auto* download = window.findChild<QAction*>(QStringLiteral("downloadNow"));
+        QVERIFY(notice && download);
+        QVERIFY(!download->isEnabled()); // The sample accounts can't take a download
+        QVERIFY(window.openLedger(path));
+        QVERIFY(download->isEnabled() && !notice->isVisible());
+        download->trigger();
+        QTRY_VERIFY(notice->isVisible());
+        QCOMPARE(downloads.load(), 1);
+        QVERIFY2(window.findChild<QLabel*>(QStringLiteral("feedNoticeText"))->text().contains(QStringLiteral("1 new account")),
+                 qPrintable(window.findChild<QLabel*>(QStringLiteral("feedNoticeText"))->text()));
+        QVERIFY(!QApplication::activeModalWidget()); // A notice, not a box
+
+        // Review opens Connect Accounts on the one new account; ignoring it clears the notice.
+        window.findChild<QPushButton*>(QStringLiteral("feedReview"))->click();
+        QPointer<ConnectAccountsDialog> dialog;
+        QTRY_VERIFY((dialog = window.findChild<ConnectAccountsDialog*>()));
+        QVERIFY(!dialog->findChild<QComboBox*>(QStringLiteral("choice-a"))); // Linked ones aren't offered
+        auto* combo = dialog->findChild<QComboBox*>(QStringLiteral("choice-b"));
+        QVERIFY(combo);
+        QTest::keyClick(combo, Qt::Key_Down); // Ignore
+        QCOMPARE(combo->currentText(), QStringLiteral("Ignore this account"));
+        dialog->findChild<QPushButton*>(QStringLiteral("saveLinks"))->click();
+        QTRY_VERIFY(dialog.isNull());
+        QVERIFY(!notice->isVisible());
+        // Another download doesn't bring it back.
+        download->trigger();
+        QTRY_COMPARE(downloads.load(), 2);
+        QTRY_VERIFY(download->isEnabled());
+        QVERIFY(!notice->isVisible());
+        // Undo is one step and brings the notice back; redo takes it away again.
+        window.findChild<QAction*>(QStringLiteral("undo"))->trigger();
+        QVERIFY(notice->isVisible());
+        window.findChild<QAction*>(QStringLiteral("redo"))->trigger();
+        QVERIFY(!notice->isVisible());
+        // A failed download says so and stores nothing.
+        QVERIFY2(unexpected.isEmpty(), qPrintable(unexpected));
+        watch.stop();
+        window.setFeedServices({[](const core::FeedConnection&, core::Date, core::Date) -> feedclient::FeedDownload { throw core::FeedError("SimpleFIN couldn't be reached."); },
+                                [](const core::FeedConnection&, const std::string&) {}});
+        QString failure;
+        QTimer failed;
+        failed.callOnTimeout([&] {
+            if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+                failure = box->text();
+                box->accept();
+            }
+        });
+        failed.start(5);
+        download->trigger();
+        QTRY_VERIFY(failure.contains(QStringLiteral("couldn't be reached")));
+        QVERIFY(window.openLedger({}));
+        core::Database check(path.toStdString(), core::Database::Mode::Inspect);
+        QCOMPARE(check.queryInt("SELECT count(*) FROM feed_item"), 1); // Only the linked account's item
+        QCOMPARE(check.queryInt("SELECT count(*) FROM feed_account_ignore"), 1);
+    }
+
+    // File → Connect to SimpleFIN: the secret goes to the credential store (a fake here) and the connection to
+    // the ledger; Download Now reads it from there. The app's settings hold none of it.
+    void connectToSimpleFin()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto path = dir.filePath(QStringLiteral("Claim.hasten"));
+        core::createLedger(QFileInfo(path).filesystemAbsoluteFilePath());
+        std::string claimed, claimedAs, downloadedVia;
+        std::vector<std::string> names;
+        MainWindow window;
+        window.setFeedServices({[&](const core::FeedConnection& connection, core::Date, core::Date) {
+                                    downloadedVia = connection.id + "|" + connection.credentialName;
+                                    return feedclient::FeedDownload{{}, {connection.id, {{"z", "Z x9999", {}, "Bank", {}, ""}}, {}}};
+                                },
+                                [&](const core::FeedConnection& connection, const std::string& token) {
+                                    if (token == "bad")
+                                        throw core::FeedError("That isn't a SimpleFIN setup token.");
+                                    claimed = token;
+                                    claimedAs = connection.credentialName;
+                                    names.push_back(connection.credentialName);
+                                }});
+        window.show();
+        QVERIFY(window.openLedger(path));
+        QString failure;
+        const auto answerInput = [](const QString& text) {
+            QTimer::singleShot(10, [text] {
+                if (auto* input = qobject_cast<QInputDialog*>(QApplication::activeModalWidget())) {
+                    input->setTextValue(text);
+                    input->accept();
+                }
+            });
+        };
+        QTimer failed;
+        failed.callOnTimeout([&] {
+            if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+                failure = box->text();
+                box->accept();
+            }
+        });
+        failed.start(5);
+        auto* connect = window.findChild<QAction*>(QStringLiteral("connectSimpleFin"));
+        auto* download = window.findChild<QAction*>(QStringLiteral("downloadNow"));
+        QVERIFY(connect && download);
+        const auto rows = [&] {
+            core::Database check(path.toStdString(), core::Database::Mode::Inspect);
+            return check.queryInt("SELECT count(*) FROM feed_connection");
+        };
+        // Nothing to download through yet.
+        download->trigger();
+        QTRY_VERIFY(failure.contains(QStringLiteral("Connect to SimpleFIN first")));
+        failure.clear();
+        answerInput(QStringLiteral("bad"));
+        connect->trigger();
+        QTRY_VERIFY(failure.contains(QStringLiteral("setup token")));
+        QVERIFY(claimed.empty());
+        QCOMPARE(rows(), qint64(0));
+        answerInput(QStringLiteral("  good-token \n"));
+        connect->trigger();
+        QTRY_COMPARE(claimed, std::string("good-token"));
+        QTRY_COMPARE(rows(), qint64(1));
+        QTRY_VERIFY(!downloadedVia.empty()); // The claim goes on to download through the new connection
+        QCOMPARE(claimedAs, std::string("Hasten/SimpleFIN"));
+        {
+            core::Database check(path.toStdString(), core::Database::Mode::Inspect);
+            const auto connection = core::latestFeedConnection(check);
+            QVERIFY(connection && connection->id.rfind("simplefin:", 0) == 0);
+            QCOMPARE(downloadedVia, connection->id + "|Hasten/SimpleFIN");
+        }
+        QTRY_VERIFY(download->isEnabled());
+        // A second claim gets a credential name of its own.
+        answerInput(QStringLiteral("again"));
+        connect->trigger();
+        QTRY_COMPARE(rows(), qint64(2));
+        QCOMPARE(names.size(), std::size_t(2));
+        QVERIFY(names[1].rfind("Hasten/SimpleFIN/simplefin:", 0) == 0);
+        QTRY_VERIFY(download->isEnabled());
+        QVERIFY(!QSettings().allKeys().filter(QStringLiteral("simplefin"), Qt::CaseInsensitive).size());
+        QVERIFY(window.openLedger({}));
+    }
+
 
 private:
     QTemporaryDir settings_;

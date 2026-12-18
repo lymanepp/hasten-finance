@@ -29,3 +29,9 @@ RUN python3 -m venv /opt/aqt \
 
 ENV CMAKE_PREFIX_PATH=/opt/qt/current \
     LANG=C.UTF-8
+
+# The system credential store (the Secret Service) for feeds. After the Qt
+# layer, so adding it doesn't download Qt again.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        libsecret-1-dev libsecret-1-0 pkg-config \
+    && rm -rf /var/lib/apt/lists/*

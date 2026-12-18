@@ -22,6 +22,7 @@ add_library(core STATIC
     matcher.cpp matcher.h
     rename.cpp rename.h
     feed.cpp feed.h
+    simplefin.cpp simplefin.h credential.h
     balances.cpp balances.h
     dates.cpp dates.h
     entry.cpp entry.h

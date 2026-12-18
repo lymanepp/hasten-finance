@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include "core/feed.h"
+#include "feedclient/simplefinclient.h"
+
 #include <QMainWindow>
+#include <functional>
 #include <map>
 #include <memory>
 #include <vector>
 
 class QDockWidget;
 class QLabel;
+class QPushButton;
 class QLineEdit;
 class QLockFile;
 class QMenu;
@@ -17,6 +22,15 @@ class QTreeWidgetItem;
 class RegisterModel;
 class RegisterView;
 namespace core { class Database; class Ledger; }
+
+// What reaches the bank: tests replace it. Both calls block, so the window
+// runs them on a worker thread.
+struct FeedServices {
+    // Posted transactions from first to last, inclusive.
+    std::function<feedclient::FeedDownload(const core::FeedConnection& connection, core::Date first, core::Date last)> download;
+    // Exchanges a setup token for access, which is kept in the credential store under the connection's credential name.
+    std::function<void(const core::FeedConnection& connection, const std::string& setupToken)> claim;
+};
 
 class MainWindow final : public QMainWindow {
     Q_OBJECT
@@ -29,6 +43,8 @@ public:
     void openLast();
     // The account's Details window, read-only for now.
     void showAccountDetails(qint64 account);
+    // Replaces the SimpleFIN services, for tests.
+    void setFeedServices(FeedServices services) { feed_ = std::move(services); }
     static constexpr int kRecent = 9;
 
 private:
@@ -72,6 +88,19 @@ private:
     int currentLine() const; // The current transaction's row, or -1 on the blank row.
     void refreshBalances();
     void showAbout();
+    // Feeds (phase 4, step 3). Downloading is fetch, then store, then the
+    // notice about new accounts; the notice is a label in the status bar, never a box.
+    void connectSimpleFin();
+    void downloadNow(bool thenReview);
+    void reviewNewAccounts();
+    void updateFeed();
+    FeedServices feed_;
+    core::FeedBatch lastDownload_; // What the provider last reported
+    QAction *connectFeed_ = nullptr, *downloadFeed_ = nullptr, *reviewFeed_ = nullptr;
+    QWidget* feedNotice_ = nullptr;
+    QLabel* feedNoticeText_ = nullptr;
+    QPushButton* feedReview_ = nullptr;
+    bool feedBusy_ = false;
     void closeEvent(QCloseEvent* event) override;
 
     // Recently opened ledgers, newest first, kept in the settings.

@@ -4,12 +4,25 @@
 #include "core/dates.h"
 #include "core/money.h"
 
+#include <chrono>
+#include <cstdint>
+#include <optional>
+#include <set>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
 namespace core {
 
 class Database;
+class Ledger;
+
+// A failure to reach or understand a provider. The message is safe to show
+// and to log: it never holds a credential, an access URL or a response.
+class FeedError : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
 
 struct PostedItem {
     std::string transactionId;
@@ -23,11 +36,16 @@ struct FeedAccount {
     std::string externalId;
     std::string name;
     std::vector<PostedItem> items;
+    // What the provider says about the account itself, where it says it.
+    std::string institution = {};
+    std::optional<Money> balance = {};
+    std::string balanceDate = {}; // YYYY-MM-DD, empty when unknown
 };
 
 struct FeedBatch {
     std::string provider; // Stable identifier, independent of display name
     std::vector<FeedAccount> accounts;
+    std::vector<std::string> messages = {}; // The provider's own notices, for the person to read
 };
 
 // One authenticated connection. Adapters own credentials, protocol limits,
@@ -39,10 +57,97 @@ public:
     virtual FeedBatch fetchPosted(Date first, Date last) = 0; // Inclusive
 };
 
+// A connection to a feed provider, as the ledger keeps it (decision 9). The
+// secret is in the credential store under `credentialName`, never here.
+struct FeedConnection {
+    std::string id; // The `provider` of everything it downloads
+    std::string kind; // "simplefin"
+    std::string credentialName;
+};
+
+// The newest connection, if the ledger has one.
+std::optional<FeedConnection> latestFeedConnection(Database& db);
+
+// A connection for a claim about to be made: `kind`'s ID with the random
+// part, and a credential name no other connection of the ledger uses. Not
+// stored until addFeedConnection.
+FeedConnection newFeedConnection(Database& db, const std::string& kind, const std::string& random);
+
+// Records the connection, undoably. `when` is its creation time (UTC).
+void addFeedConnection(Ledger& ledger, const FeedConnection& connection,
+                       std::chrono::system_clock::time_point when = std::chrono::system_clock::now());
+
 // Stores the batch's items for the accounts linked in feed_link under the
 // batch's provider; unlinked accounts stay out, and so do items posted
 // before the link's start date. Returns newly stored items. Matching to
 // ledger entries is a separate step.
 std::size_t storeFeed(Database& db, const FeedBatch& batch);
+
+// What storing a download did.
+struct StoreResult {
+    std::size_t added = 0;
+    std::vector<std::string> newAccounts; // IDs of feed accounts neither linked nor ignored
+};
+
+// storeFeed, then the new-account check, for a batch from a live fetch or
+// from a saved response alike. Nothing is downloaded for a new account until
+// the person chooses what to do with it.
+//
+// It also keeps, for the linked accounts, the balance the provider reported
+// on its date (one row per account per day; a newer report that day
+// replaces it), and the time of this download (`when`, UTC), all in one
+// transaction with the items. These are downloaded data, never in the edit
+// history, and storing never creates a transaction: that is for the person
+// to accept or match. Throws std::invalid_argument, storing nothing, if the
+// batch's provider isn't a connection of the ledger.
+StoreResult storeDownload(Database& db, const FeedBatch& batch,
+                          std::chrono::system_clock::time_point when = std::chrono::system_clock::now());
+
+// The first day a newly linked account downloads from: the day after its
+// newest transaction, or `reach` (the provider's furthest reach back) if it
+// has none or the day would be later than `today`.
+std::string defaultStartDate(Database& db, std::int64_t accountId, Date today, Date reach);
+
+// What the person chose for one unlinked feed account.
+struct LinkChoice {
+    std::string externalId;
+    std::string externalName; // The feed's name, which a new account takes by default
+    enum class Kind { Skip, Existing, New, Ignore } kind = Kind::Skip;
+    std::int64_t accountId = 0; // Existing
+    std::string newName;        // New; empty means externalName
+};
+
+// Links the chosen feed accounts, creating the new accounts, and remembers
+// the ignored ones, as one undoable change. A linked account's ignore, if
+// it had one, is removed in the same change. Skips (decide later) write
+// nothing and leave the account new; if every choice is a skip, nothing is
+// written at all. Throws std::invalid_argument, with nothing changed and
+// a message to show, when the provider isn't a connection of the ledger, a Hasten account would take two feed accounts, a
+// feed account is already linked or chosen twice, an account is missing or
+// a new name is taken. Returns the number linked (ignored ones aren't counted).
+std::size_t linkFeedAccounts(Ledger& ledger, const std::string& provider, const std::vector<LinkChoice>& choices,
+                             Date today, Date reach);
+
+// Of the provider's account IDs, those neither linked nor ignored: the new
+// accounts the person has yet to decide about. In the order given, without
+// repeats. Provider-generic: file imports use it too.
+std::vector<std::string> newFeedAccounts(Database& db, const std::string& provider, const std::vector<std::string>& externalIds);
+
+std::set<std::string> ignoredExternalIds(Database& db, const std::string& provider);
+std::set<std::string> linkedExternalIds(Database& db, const std::string& provider);
+std::set<std::int64_t> linkedAccountIds(Database& db, const std::string& provider);
+
+// A guess at which Hasten account a feed account feeds, with the evidence
+// in decision 9's order. Never linked without the person's choice.
+struct LinkSuggestion {
+    std::int64_t accountId = 0;
+    std::vector<std::string> reasons; // For display: "5 recent amounts match", ...
+};
+std::optional<LinkSuggestion> suggestLink(Database& db, const std::string& provider, const FeedAccount& account,
+                                          Date today);
+
+// The last four digits in an account's name, or "" if it has none: the last
+// run of four or more digits, its final four.
+std::string lastFourDigits(const std::string& name);
 
 } // namespace core

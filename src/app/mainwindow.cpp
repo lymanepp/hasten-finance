@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "mainwindow.h"
 #include "accountdialog.h"
+#include "connectdialog.h"
 #include "newledgerdialog.h"
 #include "product.h"
 #include "dateedit.h"
@@ -8,6 +9,7 @@
 #include "registerview.h"
 #include "splitdialog.h"
 #include "core/backup.h"
+#include "feedclient/credentialstore.h"
 #include "core/balances.h"
 #include "core/history.h"
 #include "core/ledger.h"
@@ -22,6 +24,10 @@
 #include <QDate>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QInputDialog>
+#include <QPushButton>
+#include <QThread>
+#include <QUuid>
 #include <QDir>
 #include <QDockWidget>
 #include <QFileDialog>
@@ -110,6 +116,14 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
     importAction->setStatusTip(tr("Importing transactions into this ledger isn't available yet. "
                                   "To start from Quicken data, use File → New."));
     importAction->setObjectName(QStringLiteral("importTransactions"));
+    file->addSeparator();
+    // SimpleFIN. Rare, so no shortcuts.
+    connectFeed_ = file->addAction(tr("Connect to &SimpleFIN…"), this, &MainWindow::connectSimpleFin);
+    connectFeed_->setObjectName(QStringLiteral("connectSimpleFin"));
+    downloadFeed_ = file->addAction(tr("&Download Now"), this, [this] { downloadNow(false); });
+    downloadFeed_->setObjectName(QStringLiteral("downloadNow"));
+    reviewFeed_ = file->addAction(tr("Connect &Accounts…"), this, &MainWindow::reviewNewAccounts);
+    reviewFeed_->setObjectName(QStringLiteral("connectAccounts"));
     recentStart_ = file->addSeparator();
     recentEnd_ = file->addSeparator();
     auto* exit = file->addAction(tr("E&xit"), this, &QWidget::close);
@@ -207,6 +221,33 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
     findBar_->hide();
     layout->addWidget(findBar_);
     setCentralWidget(page);
+    // The notice about new feed accounts: in the status bar, never a box, so a
+    // download that finishes in the background doesn't interrupt typing.
+    feedNotice_ = new QWidget;
+    feedNotice_->setObjectName(QStringLiteral("feedNotice"));
+    auto* notice = new QHBoxLayout(feedNotice_);
+    notice->setContentsMargins(0, 0, 0, 0);
+    feedNoticeText_ = new QLabel;
+    feedNoticeText_->setObjectName(QStringLiteral("feedNoticeText"));
+    feedReview_ = new QPushButton(tr("Review…"));
+    feedReview_->setObjectName(QStringLiteral("feedReview"));
+    feedReview_->setFlat(true);
+    connect(feedReview_, &QPushButton::clicked, this, &MainWindow::reviewNewAccounts);
+    notice->addWidget(feedNoticeText_);
+    notice->addWidget(feedReview_);
+    statusBar()->addPermanentWidget(feedNotice_);
+    feedNotice_->hide();
+    if (!feed_.download) {
+        // The real thing: SimpleFIN, with its access kept in the system's credential store.
+        feed_.download = [](const core::FeedConnection& connection, core::Date first, core::Date last) {
+            return feedclient::SimpleFinClient(feedclient::platformCredentialStore(connection.credentialName), connection.id).download(first, last);
+        };
+        feed_.claim = [](const core::FeedConnection& connection, const std::string& token) {
+            const auto store = feedclient::platformCredentialStore(connection.credentialName);
+            feedclient::SimpleFinClient::claim(token, *store);
+        };
+    }
+    updateFeed();
     connect(findText_, &QLineEdit::textEdited, this, [this] { find(1, true); });
     connect(findText_, &QLineEdit::returnPressed, this, [this] {
         find(QApplication::keyboardModifiers() & Qt::ShiftModifier ? -1 : 1, false);
@@ -335,7 +376,15 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
     openLedger({});
 }
 
-MainWindow::~MainWindow() = default;
+MainWindow::~MainWindow()
+{
+    // A feed worker still on the network is let go to finish alone (its results
+    // go nowhere: the window's slot is disconnected with it); finished ones are deleted here.
+    for (auto* thread : findChildren<QThread*>(Qt::FindDirectChildrenOnly)) {
+        if (!thread->wait(3000))
+            thread->setParent(nullptr); // It deletes itself when it ends
+    }
+}
 
 void MainWindow::closeEvent(QCloseEvent* event)
 {
@@ -558,6 +607,8 @@ bool MainWindow::openLedger(const QString& path)
         } else {
             showVisit({active_});
         }
+        lastDownload_ = {};
+        updateFeed();
         if (!backupProblem.isEmpty())
             QMessageBox::warning(this, tr("Backup"), backupProblem);
         return true;
@@ -869,6 +920,7 @@ void MainWindow::updateHistory()
                           : tr("&Undo"));
     redo_->setEnabled(bool(redo));
     redo_->setText(redo ? tr("&Redo %1").arg(QString::fromStdString(redo->description)) : tr("&Redo"));
+    updateFeed(); // An undo or redo can change which feed accounts are new.
 }
 
 void MainWindow::undoOrRedo(bool undo)
@@ -979,6 +1031,173 @@ void MainWindow::updateActions()
     split_->setEnabled(row >= 0 || (current >= 0 && model_->isBlank(current) && model_->splitEditable(current)));
     remove_->setEnabled(row >= 0);
 }
+// Whether downloading makes sense, and the notice of new accounts.
+void MainWindow::updateFeed()
+{
+    if (!feedNotice_)
+        return;
+    const bool ready = ledger_ && !path_.isEmpty();
+    if (downloadFeed_)
+        downloadFeed_->setEnabled(ready && !feedBusy_);
+    if (reviewFeed_)
+        reviewFeed_->setEnabled(ready && !feedBusy_);
+    std::size_t fresh = 0;
+    if (ready && !lastDownload_.accounts.empty()) {
+        try {
+            fresh = ConnectAccountsDialog::newCount(*ledger_, lastDownload_);
+        } catch (const std::exception&) {
+            fresh = 0;
+        }
+    }
+    feedNotice_->setVisible(fresh > 0);
+    feedNoticeText_->setText(tr("SimpleFIN has %n new account(s).", nullptr, static_cast<int>(fresh)));
+}
+
+void MainWindow::connectSimpleFin()
+{
+    bool ok = false;
+    const QString token = QInputDialog::getText(this, tr("Connect to SimpleFIN"),
+                                                tr("Paste the setup token from your SimpleFIN account. It works once, "
+                                                   "and what it returns is kept in the system's credential store, "
+                                                   "never in your ledger."),
+                                                QLineEdit::Password, {}, &ok).trimmed();
+    if (!ok || token.isEmpty() || feedBusy_ || !ledger_ || path_.isEmpty())
+        return;
+    // A new claim is a new connection, with an ID and a credential name of its own.
+    core::FeedConnection connection;
+    try {
+        connection = core::newFeedConnection(*db_, core::kSimpleFinProvider, QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString());
+    } catch (const std::exception& failure) {
+        QMessageBox::warning(this, tr("Connect to SimpleFIN"), QString::fromUtf8(failure.what()));
+        return;
+    }
+    feedBusy_ = true;
+    updateFeed();
+    statusBar()->showMessage(tr("Connecting to SimpleFIN…"));
+    auto error = std::make_shared<QString>();
+    const auto claim = feed_.claim;
+    const std::string secret = token.toStdString();
+    auto* thread = QThread::create([error, claim, connection, secret] {
+        try {
+            claim(connection, secret);
+        } catch (const std::exception& failure) {
+            *error = QString::fromUtf8(failure.what());
+        }
+    });
+    connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+    connect(thread, &QThread::finished, this, [this, error, connection] {
+        feedBusy_ = false;
+        if (error->isEmpty() && ledger_) {
+            try {
+                core::addFeedConnection(*ledger_, connection);
+            } catch (const std::exception& failure) {
+                *error = QString::fromUtf8(failure.what());
+            }
+        }
+        if (!error->isEmpty()) {
+            statusBar()->clearMessage();
+            updateFeed();
+            QMessageBox::warning(this, tr("Connect to SimpleFIN"), *error);
+            return;
+        }
+        statusBar()->showMessage(tr("Connected to SimpleFIN."), 5000);
+        downloadNow(true); // Then the person chooses what each account is
+    });
+    thread->setParent(this);
+    thread->start();
+}
+
+// Fetch on a worker, then store and look for new accounts here: the worker
+// never touches the ledger.
+void MainWindow::downloadNow(bool thenReview)
+{
+    if (!ledger_ || path_.isEmpty() || feedBusy_)
+        return;
+    const auto day = QDate::currentDate();
+    const core::Date last = std::chrono::year{day.year()} / day.month() / day.day();
+    core::Date first = last;
+    core::FeedConnection connection;
+    try {
+        const auto latest = core::latestFeedConnection(*db_);
+        if (!latest) {
+            QMessageBox::information(this, tr("Download"), tr("Connect to SimpleFIN first (File → Connect to SimpleFIN)."));
+            return;
+        }
+        connection = *latest;
+        // From the earliest link's start (the provider caps the reach), else a recent stretch to see the accounts.
+        auto start = db_->prepare("SELECT min(start_date) FROM feed_link");
+        const auto earliest = start.step() && !start.isNull(0) ? QDate::fromString(QString::fromStdString(start.text(0)), Qt::ISODate) : QDate();
+        const auto from = earliest.isValid() ? earliest : day.addDays(1 - core::kSimpleFinWindowDays);
+        first = std::chrono::year{from.year()} / from.month() / from.day();
+    } catch (const std::exception& failure) {
+        QMessageBox::warning(this, tr("Download"), QString::fromUtf8(failure.what()));
+        return;
+    }
+    feedBusy_ = true;
+    updateFeed();
+    statusBar()->showMessage(tr("Downloading from SimpleFIN…"));
+    struct Outcome {
+        std::optional<feedclient::FeedDownload> download;
+        QString error;
+    };
+    auto outcome = std::make_shared<Outcome>();
+    const auto fetch = feed_.download;
+    auto* thread = QThread::create([outcome, fetch, connection, first, last] {
+        try {
+            outcome->download = fetch(connection, first, last);
+        } catch (const std::exception& failure) {
+            outcome->error = QString::fromUtf8(failure.what());
+        }
+    });
+    connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+    connect(thread, &QThread::finished, this, [this, outcome, thenReview] {
+        feedBusy_ = false;
+        QString problem = outcome->error;
+        if (problem.isEmpty() && outcome->download && db_) {
+            try {
+                const auto stored = core::storeDownload(*db_, outcome->download->batch);
+                lastDownload_ = outcome->download->batch;
+                statusBar()->showMessage(tr("Downloaded %n new transaction(s).", nullptr, static_cast<int>(stored.added)), 8000);
+                for (const auto& message : lastDownload_.messages)
+                    statusBar()->showMessage(QString::fromStdString(message), 15000); // The provider's own notice
+            } catch (const std::exception& failure) {
+                problem = QString::fromUtf8(failure.what());
+            }
+        }
+        updateFeed();
+        if (!problem.isEmpty()) {
+            statusBar()->clearMessage();
+            QMessageBox::warning(this, tr("Download from SimpleFIN"), problem);
+            return;
+        }
+        if (thenReview)
+            reviewNewAccounts();
+    });
+    thread->setParent(this);
+    thread->start();
+}
+
+void MainWindow::reviewNewAccounts()
+{
+    if (!ledger_ || path_.isEmpty())
+        return;
+    if (lastDownload_.accounts.empty()) {
+        downloadNow(true); // The window needs to know what the provider reports
+        return;
+    }
+    auto* dialog = new ConnectAccountsDialog(*ledger_, lastDownload_, this);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    connect(dialog, &QDialog::accepted, this, [this] {
+        try {
+            accountRows_ = accountRowsOf(*db_);
+        } catch (const std::exception&) {
+        }
+        fillAccounts();
+        updateHistory();
+    });
+    dialog->open();
+}
+
 void MainWindow::showAbout()
 {
     QMessageBox::about(this, tr("About %1").arg(product::name()),
