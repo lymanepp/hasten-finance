@@ -75,9 +75,10 @@ struct Kind {
 const std::map<std::string, Kind> kKinds = {
     {"unpaired_transfer",
      {"Transfers without a partner",
-      "QIF writes each transfer twice, once in each account. For these, no matching line exists in the other "
-      "account with the opposite amount on the same date. The amount still counts in this account, as it does in "
-      "Quicken. Possible matches within 15 days are listed; the date in one account was often edited later."}},
+      "No unambiguous partner was found within 10 days. The amount still counts in its own account. "
+      "Additional transactions within 15 days are shown for comparison."}},
+    {"transfer_date_differs",
+     {"Transfer pairs with different dates", "These lines were paired across dates. Both original dates were kept for review."}},
     {"possible_duplicate",
      {"Possible duplicates",
       "Transactions in one account with the same date, payee and amount, and nothing else to tell them apart: the "
@@ -346,6 +347,7 @@ int reportCommand(const std::string& dbPath, const std::string& outPath, const s
         {"Transactions", "SELECT count(*) FROM txn"},
         {"Lines", "SELECT count(*) FROM split"},
         {"Transfer pairs", "SELECT count(*) / 2 FROM split WHERE partner_id IS NOT NULL"},
+        {"Transfer pairs with different dates", validate::kDifferentDatePairs},
         {"Memorized payees", "SELECT count(*) FROM memorized_payee"},
         {"Original QIF records kept", "SELECT count(*) FROM source_line"},
         {"Open review items", "SELECT count(*) FROM review WHERE resolved = 0"},
@@ -420,7 +422,7 @@ int reportCommand(const std::string& dbPath, const std::string& outPath, const s
     out << "</tbody></table>";
 
     // The review list.
-    out << "<h2>Review list</h2><p class=\"meaning\">Everything the importer couldn't settle by itself. Nothing "
+    out << "<h2>Review list</h2><p class=\"meaning\">Import exceptions and informational notices. Nothing "
            "here was changed or guessed; each item shows the original QIF text under its line number.</p>";
     core::Statement kinds = db.prepare(
         "SELECT kind, count(*) FROM review WHERE resolved = 0 GROUP BY kind ORDER BY count(*) DESC");
@@ -479,9 +481,10 @@ int reportCommand(const std::string& dbPath, const std::string& outPath, const s
                 if (kind == "possible_duplicate" && shownDuplicates.contains(txn))
                     continue;
                 out << "<div class=\"item\">";
-                if (kind == "unpaired_transfer")
+                if (kind == "unpaired_transfer") {
+                    out << "<p>" << html(items.text(2)) << "</p>";
                     report.unpaired(txn);
-                else if (kind == "possible_duplicate") {
+                } else if (kind == "possible_duplicate") {
                     for (const int64_t member : report.duplicates(txn))
                         shownDuplicates.insert(member);
                 }

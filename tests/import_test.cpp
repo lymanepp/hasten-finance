@@ -10,6 +10,7 @@
 #include "core/sha256.h"
 #include "core/validate.h"
 
+#include <algorithm>
 #include <functional>
 #include <iostream>
 #include <stdexcept>
@@ -589,6 +590,127 @@ void testValidationFindings()
     }
 }
 
+// Dates in each list are in file order, which need not be chronological.
+std::string payments(std::initializer_list<int> sends, std::initializer_list<int> receipts)
+{
+    std::string bytes = crlf({"!Option:AutoSwitch", "!Account", "NChecking", "TBank", "^", "NVisa", "TCCard", "^",
+                              "!Clear:AutoSwitch", "!Account", "NChecking", "TBank", "^", "!Type:Bank"});
+    const auto add = [&](int day, const char* fields) {
+        const year_month_day date{sys_days{2024y/January/1} + days{day - 1}};
+        bytes += "D" + std::to_string(unsigned(date.month())) + "/" + std::to_string(unsigned(date.day())) + "'24\r\n" + fields;
+    };
+    for (int day : sends)
+        add(day, "T-500.00\r\nCR\r\nPCard Co\r\nL[Visa]\r\n^\r\n");
+    bytes += crlf({"!Account", "NVisa", "TCCard", "^", "!Type:CCard"});
+    for (int day : receipts)
+        add(day, "T500.00\r\nCR\r\nPThank you\r\nL[Checking]\r\n^\r\n");
+    return bytes;
+}
+
+void testTransferDates()
+{
+    const auto verify = [](const std::string& bytes, int pairs, int different, int left, const std::string& label,
+                           auto inspect) {
+        core::Database db(":memory:");
+        core::Ledger ledger(db);
+        const auto file = qif::parse(bytes);
+        const auto result = core::importQif(ledger, file, "dates.qif", core::sha256Hex(bytes));
+        check(file.problems.empty() && validate::everyRecord(db, file).passed, label + " source");
+        const auto rules = validate::rulesHold(ledger);
+        check(rules.passed, label + " rules");
+        check(result.transferPairs == pairs, label + " pairs");
+        check(db.queryInt("SELECT count(*) FROM review WHERE kind='transfer_date_differs'") == different, label + " notices");
+        check(db.queryInt("SELECT count(*) FROM review WHERE kind='unpaired_transfer'") == left, label + " leftovers");
+        const auto expected = "Transfer pairs with different dates " + std::to_string(different);
+        check(std::find(rules.summary.begin(), rules.summary.end(), expected) != rules.summary.end(), label + " validator");
+        const auto notes = std::count_if(rules.details.begin(), rules.details.end(), [](const std::string& line) {
+            return line.starts_with("transfer_date_differs") || line.starts_with("unpaired_transfer");
+        });
+        check(notes == different + left, label + " validator details list each pair and leftover");
+        inspect(db);
+    };
+    const auto reconciled = [](core::Database& db) {
+        check(!db.queryInt("SELECT count(*) FROM txn WHERE cleared<>2"), "both reconciled flags kept");
+    };
+    for (int gap : {1, 4, 5, 10}) {
+        verify(payments({31 + gap}, {31}), 1, 1, 0, "gap " + std::to_string(gap), [&](core::Database& db) {
+            reconciled(db);
+            check(db.queryInt("SELECT count(*) FROM review WHERE kind='transfer_date_differs' AND detail LIKE '%Visa%' "
+                              "AND detail LIKE '%Checking%' AND detail LIKE '%" + std::to_string(gap) + " day%'") == 1,
+                  "notice gives accounts and gap");
+        });
+    }
+    verify(payments({1}, {12}), 0, 0, 2, "outside", [](core::Database& db) {
+        check(db.queryInt("SELECT count(*) FROM review WHERE detail LIKE '%2024-01-12%' AND detail LIKE '%11 days%'") == 1,
+              "too far gives date and distance");
+    });
+    verify(payments({4}, {3,5}), 0, 0, 3, "tie", [](core::Database& db) {
+        check(db.queryInt("SELECT count(*) FROM review WHERE detail LIKE '%equally close%'") == 3, "tie explained on both sides");
+    });
+    verify(payments({2,1}, {2,3}), 2, 1, 0, "exact first", [](core::Database& db) {
+        check(db.queryInt("SELECT count(*) FROM split s JOIN split p ON s.partner_id=p.id JOIN txn t ON t.id=s.txn_id "
+                          "JOIN txn u ON u.id=p.txn_id WHERE t.date=u.date AND t.date='2024-01-02'") == 2, "exact wins");
+    });
+    verify(payments({15,2,9}, {10,3}), 2, 2, 1, "odd", [](core::Database& db) {
+        check(db.queryInt("SELECT count(*) FROM split s JOIN txn t ON s.txn_id=t.id WHERE partner_id IS NULL "
+                          "AND t.date='2024-01-15'") == 1, "leave the farthest send");
+    });
+    verify(payments({22,1,8,15}, {10,3,24,17}), 4, 4, 0, "weekly", reconciled);
+    // A four-day lag is closer to the following week's debit. A local
+    // nearest-neighbor choice would shift every payment by one week.
+    verify(payments({22,1,8,15}, {12,26,5,19}), 4, 4, 0, "weekly overlap", [](core::Database& db) {
+        check(db.queryInt("SELECT count(*) FROM split s JOIN split p ON s.partner_id=p.id JOIN txn t ON t.id=s.txn_id "
+                          "JOIN txn u ON u.id=p.txn_id WHERE julianday(u.date)-julianday(t.date)=4") == 4,
+              "weekly payments stay in order");
+    });
+    verify(payments({1,1}, {2,2}), 0, 0, 4, "repeated dates ambiguous", reconciled);
+    const auto monthly = payments({1,32,61,92,122,153,183,214,245,275,306,336},
+                                  {4,35,64,95,125,156,186,217,248,278,309,339});
+    std::string first;
+    for (int run : {1,2}) {
+        verify(monthly, 12, 12, 0, "monthly", [&](core::Database& db) {
+            check(db.queryInt("SELECT count(*) FROM split s JOIN split p ON s.partner_id=p.id JOIN txn t ON t.id=s.txn_id "
+                              "JOIN txn u ON u.id=p.txn_id WHERE julianday(u.date)-julianday(t.date)=3") == 12, "monthly gaps");
+            if (run == 1)
+                first = ledgerContents(db);
+            else
+                check(first == ledgerContents(db), "dated pairs and reviews repeat row for row");
+        });
+    }
+    auto odd = payments({1}, {3});
+    odd.replace(odd.find("T500.00"), 7, "T125.00");
+    verify(odd, 0, 0, 2, "wrong amount", [](core::Database& db) {
+        check(db.queryInt("SELECT count(*) FROM review WHERE detail LIKE '%2024-01-03%' AND detail LIKE '%125.00%'") == 1,
+              "nearest return amount and date");
+    });
+    verify(payments({2}, {}) + crlf({"D1/3'24","T50","L[Missing]","^"}), 0, 0, 1, "missing", [](core::Database& db) {
+        check(db.queryInt("SELECT count(*) FROM review WHERE detail LIKE '%no transfer back%'") == 1, "no return");
+        check(db.queryInt("SELECT count(*) FROM review WHERE kind='unknown_account' AND detail LIKE '%Missing%not in the file%'") == 1,
+              "missing account explained");
+    });
+    auto combined = kFile;
+    combined.replace(combined.find("D1/ 5'24\r\nNXIn"), 8, "D1/ 7'24");
+    verify(combined, 3, 2, 1, "combined", [](core::Database& db) {
+        const auto id = db.queryInt("SELECT id FROM account WHERE name='401k'");
+        check(core::cashBalance(db, id, 2024y/January/6) == 0 && core::cashBalance(db, id, 2024y/January/7) == 50000,
+              "investment receipt keeps date and amount");
+        check(validate::balancesMatch(db, validate::readBalanceReport(kReport)).passed, "dated combined balances");
+        check(validate::holdingsMatch(db, validate::readPortfolioReport(kPortfolio)).passed, "dated combined portfolio");
+        const auto held = core::holdings(db, id, 2024y/January/7);
+        check(held.size() == 1 && held.begin()->second == 2000000, "XIn preserves existing shares");
+        check(!db.queryInt("SELECT count(*) FROM split s JOIN txn t ON t.id=s.txn_id WHERE s.transfer_account_id=t.account_id "
+                           "AND s.partner_id IS NOT NULL"), "self transfers excluded");
+    });
+    auto three = combined;
+    three.replace(three.find("$-200.00"), 8, "$-150.00\r\nS[401k]\r\n$-50.00");
+    verify(three, 4, 3, 1, "three contributions", [](core::Database& db) {
+        check(db.queryInt("SELECT count(*) FROM split s JOIN invest i ON s.txn_id=i.txn_id "
+                          "WHERE i.action='XIn' AND s.partner_id IS NOT NULL") == 3, "all three receipt pieces paired");
+    });
+    combined.insert(combined.find("!Type:Prices"), crlf({"D1/ 6'24","NXIn","L[Checking]","T500.00","$500.00","^"}));
+    verify(combined, 1, 0, 5, "two combined candidates", [](core::Database&) {});
+}
+
 int main()
 {
     try {
@@ -597,6 +719,7 @@ int main()
         testImport();
         testImportBoundaries();
         testRepeatable();
+        testTransferDates();
         testInvestmentValues();
         testShareArithmetic();
         testCacheRestored();

@@ -43,7 +43,7 @@ struct Check {
     std::string name;
     bool passed = true;
     std::vector<std::string> summary; // Counts only; safe to show anywhere.
-    std::vector<std::string> details; // Each failure, which names accounts and amounts.
+    std::vector<std::string> details; // Failures and review notes, which can name accounts and amounts.
 };
 
 Check sourceIdentity(Database& db, std::string_view bytes);
@@ -51,6 +51,10 @@ Check sourceIdentity(Database& db, std::string_view bytes);
 Check everyRecord(Database& db, const qif::File& file);
 // 2. The database's own rules hold.
 Check rulesHold(Ledger& ledger);
+
+inline constexpr char kDifferentDatePairs[] =
+    "SELECT count(*) FROM split s JOIN split p ON p.id=s.partner_id "
+    "JOIN txn t ON t.id=s.txn_id JOIN txn u ON u.id=p.txn_id WHERE s.id<p.id AND t.date<>u.date";
 // 3. Account balances equal Quicken's report; accounts not in the report are zero.
 Check balancesMatch(Database& db, const BalanceReport& report);
 // 4. Shares and cash per investment account equal Quicken's Portfolio Value

@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
+#include <iterator>
 #include <numeric>
 #include <optional>
 #include <set>
@@ -85,6 +86,8 @@ struct Line {
     int64_t cents = 0;
 };
 
+constexpr int kTransferDateTolerance = 10;
+
 // A transfer line waiting for its partner in the other account.
 struct Transfer {
     int64_t split = 0;
@@ -95,6 +98,9 @@ struct Transfer {
     int day = 0;
     std::string payee;
     bool paired = false;
+    Transfer* choice = nullptr; // Set only after the transfer vector is complete.
+    bool tie = false;
+    bool combinedAmbiguous = false;
 };
 
 struct Action {
@@ -133,7 +139,9 @@ private:
     void transactions();
     void investmentLines(const qif::Transaction& txn, int64_t account, std::vector<Line>& lines, int64_t txnId);
     void pairTransfers();
-    void splitCombinedTransfers();
+    void splitCombinedTransfers(int tolerance);
+    void pairNearby();
+    void transferReviews();
     void duplicates();
     void negativeHoldings();
     void closeInactive();
@@ -222,7 +230,7 @@ Line Importer::line(const qif::Target& target, int64_t cents, std::string memo, 
         if (found != accounts_.end())
             line.transferAccount = found->second;
         else
-            review("unknown_account", txnHint, target.transferAccount);
+            review("unknown_account", txnHint, target.transferAccount + " is not in the file.");
     } else if (!target.category.empty()) {
         line.category = category(target.category, false, false);
     }
@@ -523,8 +531,8 @@ void Importer::investmentLines(const qif::Transaction& txn, int64_t account, std
 }
 
 // QIF writes each transfer twice, once in each account. Two lines are
-// partners when they are in opposite directions between the same accounts,
-// on the same date, for opposite amounts. When several candidates fit, one
+// exact partners when they are in opposite directions between the same
+// accounts on the same date, for opposite amounts. When several fit, one
 // with the same payee is preferred, then the earliest in the file; such
 // candidates differ only in text, never in amounts or dates.
 void Importer::pairTransfers()
@@ -561,19 +569,181 @@ void Importer::pairTransfers()
         ++result_.transferPairs;
     }
 
-    splitCombinedTransfers();
+    splitCombinedTransfers(0);
+    pairNearby();
+    splitCombinedTransfers(kTransferDateTolerance);
+    transferReviews();
+}
 
-    // One item per unpaired line, naming the line and what it was, so it
-    // excuses only that line and only until it changes.
-    Statement listLine = db_.prepare(
-        "INSERT INTO review (kind, txn_id, split_id, state, detail) "
-        "SELECT 'unpaired_transfer', txn_id, id, transfer_account_id || ' ' || amount, 'line ' || seq "
-        "FROM split WHERE id = ?1");
-    for (const Transfer& t : transfers_) {
-        if (!t.paired) {
-            listLine.bind(1, t.split).run();
-            ++result_.review["unpaired_transfer"];
+using Lines = std::vector<Transfer*>;
+
+// A path ends at a pair of positions in the two sorted lists. Maximize
+// the number of pairs first, then minimize the sum of their date gaps.
+// Keep only improvements to the best path for each prefix of the right
+// list. This avoids a dense matrix for recurring transfers.
+void orderedPairs(const Lines& left, const Lines& right)
+{
+    struct Path {
+        Transfer* a;
+        Transfer* b;
+        std::size_t previous;
+        int count;
+        int64_t cost;
+        bool better(const Path& other) const
+        {
+            return count != other.count ? count > other.count : cost < other.cost;
         }
+    };
+    std::vector<Path> paths{{nullptr, nullptr, 0, 0, 0}};
+    std::map<std::size_t, std::size_t> best{{0, 0}}; // right prefix length -> path index
+    for (Transfer* a : left) {
+        // Descending positions prevent using this same left line twice.
+        auto end = std::upper_bound(right.begin(), right.end(), a->day + kTransferDateTolerance,
+                                    [](int day, const Transfer* b) { return day < b->day; });
+        while (end != right.begin()) {
+            Transfer* b = *--end;
+            if (b->day < a->day - kTransferDateTolerance)
+                break;
+            const auto pos = static_cast<std::size_t>(end - right.begin()) + 1;
+            auto at = best.lower_bound(pos);
+            const auto prior = std::prev(at)->second;
+            const Path next{a, b, prior, paths[prior].count + 1, paths[prior].cost + std::abs(a->day - b->day)};
+            if (at != best.end() && at->first == pos && !next.better(paths[at->second]))
+                continue;
+            while (at != best.end() && !paths[at->second].better(next))
+                at = best.erase(at);
+            best.emplace_hint(at, pos, paths.size());
+            paths.push_back(next);
+        }
+    }
+    for (auto i = best.rbegin()->second; i; i = paths[i].previous) {
+        const auto& path = paths[i];
+        path.a->choice = path.b;
+        path.b->choice = path.a;
+    }
+}
+
+// An equal alternative is ambiguous even when file order broke the tie.
+// A closer alternative matters if it remains available. Rejecting one
+// pair can free an alternative to another, so check until stable.
+bool rejectAmbiguous(const Lines& from, const Lines& to)
+{
+    bool changed = false;
+    for (Transfer* a : from) {
+        if (!a->choice)
+            continue;
+        const int gap = std::abs(a->day - a->choice->day);
+        auto it = std::lower_bound(to.begin(), to.end(), a->day - gap,
+                                   [](const Transfer* b, int day) { return b->day < day; });
+        for (; it != to.end() && (*it)->day <= a->day + gap; ++it) {
+            Transfer* b = *it;
+            if (b == a->choice)
+                continue;
+            if (std::abs(a->day - b->day) == gap)
+                a->tie = b->tie = a->choice->tie = true;
+            else if (b->choice)
+                continue;
+            a->choice->choice = nullptr;
+            a->choice = nullptr;
+            changed = true;
+            break;
+        }
+    }
+    return changed;
+}
+
+void Importer::pairNearby()
+{
+    // Normalize the sign to the lower account ID, including zero amounts.
+    std::map<std::tuple<int64_t, int64_t, int64_t>, std::pair<Lines, Lines>> groups;
+    for (auto& t : transfers_) {
+        if (t.paired)
+            continue;
+        if (t.account < t.other)
+            groups[{t.account, t.other, t.cents}].first.push_back(&t);
+        else
+            groups[{t.other, t.account, -t.cents}].second.push_back(&t);
+    }
+    auto link = db_.prepare("UPDATE split SET partner_id = ?2 WHERE id = ?1");
+    const auto byDay = [](const Transfer* a, const Transfer* b) { return a->day < b->day; };
+    for (auto& [key, sides] : groups) {
+        auto& [left, right] = sides;
+        if (left.empty() || right.empty())
+            continue;
+        std::stable_sort(left.begin(), left.end(), byDay);
+        std::stable_sort(right.begin(), right.end(), byDay);
+        orderedPairs(left, right);
+        while (rejectAmbiguous(left, right) || rejectAmbiguous(right, left)) {
+            // Each change removes at least one choice.
+        }
+        for (Transfer* a : left) {
+            if (Transfer* b = a->choice) {
+                link.bind(1, a->split).bind(2, b->split).run();
+                link.bind(1, b->split).bind(2, a->split).run();
+                a->paired = b->paired = true;
+                ++result_.transferPairs;
+            }
+        }
+    }
+}
+
+void Importer::transferReviews()
+{
+    // Count actual split pairs, including every piece of a combined line.
+    auto pairs = db_.prepare(R"(
+        SELECT t.id, a.name, t.date, b.name, u.date, abs(julianday(t.date)-julianday(u.date)), s.seq, p.seq
+        FROM split s JOIN split p ON p.id=s.partner_id
+        JOIN txn t ON t.id=s.txn_id JOIN txn u ON u.id=p.txn_id
+        JOIN account a ON a.id=t.account_id JOIN account b ON b.id=u.account_id
+        WHERE s.id<p.id AND t.date<>u.date ORDER BY s.id)");
+    while (pairs.step()) {
+        const auto gap = pairs.integer(5);
+        review("transfer_date_differs", pairs.integer(0),
+               pairs.text(1) + " " + pairs.text(2) + " line " + pairs.text(6) + " and " +
+               pairs.text(3) + " " + pairs.text(4) + " line " + pairs.text(7) + " are " +
+               std::to_string(gap) + (gap == 1 ? " day apart." : " days apart."));
+    }
+
+    // Include already paired lines in the explanation, but never reuse
+    // them as partners. Compare the amounts as they appeared in the file.
+    std::map<std::pair<int64_t, int64_t>, std::vector<const Transfer*>> directions;
+    for (const auto& t : transfers_)
+        directions[{t.account, t.other}].push_back(&t);
+    auto list = db_.prepare(
+        "INSERT INTO review (kind,txn_id,split_id,state,detail) "
+        "SELECT 'unpaired_transfer',txn_id,id,transfer_account_id || ' ' || amount, "
+        "'Line ' || seq || ' to ' || (SELECT name FROM account WHERE id=transfer_account_id) || ': ' || ?2 "
+        "FROM split WHERE id=?1");
+    for (const auto& t : transfers_) {
+        if (t.paired)
+            continue;
+        const Transfer* nearest = nullptr;
+        const Transfer* opposite = nullptr;
+        const auto gap = [&](const Transfer* line) { return std::abs(t.day - line->day); };
+        for (const Transfer* other : directions[{t.other, t.account}]) {
+            if (!nearest || gap(other) < gap(nearest))
+                nearest = other;
+            if (other->cents == -t.cents && (!opposite || gap(other) < gap(opposite)))
+                opposite = other;
+        }
+        const auto date = [](const Transfer* line) {
+            return isoDate(Date{std::chrono::sys_days{std::chrono::days{line->day}}});
+        };
+        std::string reason;
+        if (t.tie)
+            reason = "Two or more candidates are equally close. ";
+        else if (t.combinedAmbiguous)
+            reason = "More than one combined transfer fits. ";
+        else if (opposite && gap(opposite) <= kTransferDateTolerance)
+            reason = opposite->paired ? "The opposite amount is already paired. " : "Another line is closer. ";
+        if (opposite && gap(opposite) > kTransferDateTolerance)
+            reason += "The nearest opposite amount is on " + date(opposite) + ", " + std::to_string(gap(opposite)) + " days away.";
+        else if (nearest)
+            reason += "The nearest transfer back is on " + date(nearest) + " for " + Money::fromCents(nearest->cents).toString() + ".";
+        else
+            reason += "There is no transfer back from that account.";
+        list.bind(1, t.split).bind(2, reason).run();
+        ++result_.review["unpaired_transfer"];
     }
 }
 
@@ -581,12 +751,13 @@ void Importer::pairTransfers()
 // paycheck with an employee contribution and an employer match both going to
 // a 401(k), Quicken writes the other side as one combined line. Partners are
 // line to line here, so that line is split to match, keeping its total, and
-// each piece is paired. Only a unique match on the same date is used.
-void Importer::splitCombinedTransfers()
+// each piece is paired. Try exact dates before considering nearby ones.
+void Importer::splitCombinedTransfers(int tolerance)
 {
     struct Group {
         std::vector<std::size_t> lines;
         int64_t total = 0;
+        std::vector<std::size_t> candidates;
     };
     std::map<std::pair<int64_t, int64_t>, Group> groups; // (txn, other account)
     for (std::size_t i = 0; i < transfers_.size(); ++i) {
@@ -613,14 +784,40 @@ void Importer::splitCombinedTransfers()
         "SELECT txn_id, (SELECT max(seq) + 1 FROM split WHERE txn_id = ?1), transfer_account_id, memo, ?3 "
         "FROM split WHERE id = ?2");
     Statement copyTags = db_.prepare("INSERT INTO split_tag (split_id, tag_id) SELECT ?1, tag_id FROM split_tag WHERE split_id = ?2");
-    for (const auto& [key, group] : groups) {
+    // In the tolerant pass a single receipt cannot be claimed by two
+    // paychecks. Count claims before splitting anything.
+    std::map<std::size_t, int> claims;
+    for (auto& [key, group] : groups) {
         if (group.lines.size() < 2)
             continue;
         const Transfer& first = transfers_[group.lines.front()];
-        const auto found = singles.find({first.other, first.account, first.day, minus(0, group.total)});
-        if (found == singles.end() || found->second.size() != 1 || transfers_[found->second.front()].paired)
+        const auto amount = minus(0, group.total);
+        for (int day = first.day - tolerance; day <= first.day + tolerance; ++day) {
+            const auto found = singles.find({first.other, first.account, day, amount});
+            if (found == singles.end())
+                continue;
+            for (auto index : found->second) {
+                group.candidates.push_back(index);
+                ++claims[index];
+            }
+        }
+    }
+    for (const auto& [key, group] : groups) {
+        if (group.candidates.empty())
             continue;
-        Transfer& combined = transfers_[found->second.front()];
+        const auto index = group.candidates.front();
+        if (group.candidates.size() != 1 || (tolerance && claims[index] != 1)) {
+            if (tolerance) {
+                for (auto line : group.lines)
+                    transfers_[line].combinedAmbiguous = true;
+                for (auto line : group.candidates)
+                    transfers_[line].combinedAmbiguous = true;
+            }
+            continue;
+        }
+        Transfer& combined = transfers_[index];
+        if (combined.paired)
+            continue;
         for (std::size_t i = 0; i < group.lines.size(); ++i) {
             Transfer& piece = transfers_[group.lines[i]];
             int64_t partner = combined.split;
