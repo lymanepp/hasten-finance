@@ -1091,7 +1091,10 @@ void MainWindow::handleDownload(DownloadPanel::Action action, qint64 item)
                         QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
                     return;
             }
-            txn = core::accept(*ledger_, item);
+            txn = core::acceptReviewed(*ledger_, item, downloads_->partner(item));
+            break;
+        case Action::RejectTransfer:
+            core::rejectTransfer(*ledger_, item, downloads_->partner(item).value());
             break;
         case Action::Match:
             if (!downloads_->chooseMatch(*ledger_, item))
@@ -1106,7 +1109,7 @@ void MainWindow::handleDownload(DownloadPanel::Action action, qint64 item)
                 return;
             break;
         }
-        if (action == Action::Ignore || action == Action::Restore || action == Action::Rules) {
+        if (action == Action::RejectTransfer || action == Action::Ignore || action == Action::Restore || action == Action::Rules) {
             refreshDownloads();
             updateHistory();
         } else {

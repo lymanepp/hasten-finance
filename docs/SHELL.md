@@ -41,7 +41,8 @@ The **Downloaded** panel appears below the register when the account has pending
 - **Possible duplicate** shows the existing matched entry if there are no candidates and another download in this account has the same amount and a posting date within three days. Accept asks before adding another entry. Choose **No** to leave it pending. Accept All skips it.
 - **Needs review** shows a changed version of a bank item alongside its original details. The original is preserved. These rows are read-only and excluded from Accept All.
 - **Match…** opens the candidate list. Use the arrow keys and Enter to link the selected transaction. Escape cancels. An empty amount on a single ordinary line takes the downloaded amount.
-- **Accept All** matches only high-confidence suggestions (at least 75%). Review the remaining items individually. The whole batch takes one Undo.
+- **Transfer to** or **Transfer from** shows the other account, posting date and description in both registers. **Accept** records both sides together. **Not a transfer** remembers that the downloads should be handled separately. Multiple possible transfers wait for individual review.
+- **Accept All** includes [unambiguous transfer pairs](DATABASE.md#phase-4-linking-feed-accounts-and-handling-downloads) and high-confidence matches (at least 75%). Review the remaining items individually. The whole batch takes one Undo.
 - **Ignore** hides the item. Toggle **Show Ignored** to select hidden items and **Restore** one.
 - A down arrow in **Clr** marks a linked transaction. Use **Edit → Unmatch Download** to return the download to the list and keep the transaction. A reconciled match stays protected during undo and redo too.
 - Recording a different total releases the match and returns the item to Downloaded. This also applies when editing the opposite side of a transfer. The previous cleared status is restored when recorded. Changing split lines while keeping the same total preserves the match.

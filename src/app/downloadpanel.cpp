@@ -68,6 +68,7 @@ DownloadPanel::DownloadPanel(QWidget* parent) : QWidget(parent)
         return b;
     };
     accept_ = button(tr("Accept"), QStringLiteral("acceptDownload"), Action::Accept);
+    reject_ = button(tr("Not a transfer"), QStringLiteral("rejectTransfer"), Action::RejectTransfer);
     match_ = button(tr("Match…"), QStringLiteral("matchDownload"), Action::Match);
     ignore_ = button(tr("Ignore"), QStringLiteral("ignoreDownload"), Action::Ignore);
     all_ = button(tr("Accept All"), QStringLiteral("acceptAllDownloads"), Action::All);
@@ -87,16 +88,25 @@ void DownloadPanel::focusList()
         ignored_->setFocus();
 }
 
+std::optional<std::int64_t> DownloadPanel::partner(qint64 item) const
+{
+    for (const auto& s : suggestions_)
+        if (s.feedItemId == item && s.transfer)
+            return s.transfer->item;
+    return std::nullopt;
+}
+
 void DownloadPanel::updateButtons()
 {
     const int i = list_->currentRow();
     const bool open = !ignored_->isChecked() && i >= 0 && i < static_cast<int>(suggestions_.size());
     accept_->setEnabled(open);
+    reject_->setVisible(open && suggestions_[i].transfer.has_value());
     match_->setEnabled(open && !suggestions_[i].candidates.empty());
     ignore_->setEnabled(open || (ignored_->isChecked() && i >= 0));
     ignore_->setText(ignored_->isChecked() ? tr("Restore") : tr("Ignore"));
     all_->setEnabled(!ignored_->isChecked() && std::any_of(suggestions_.begin(), suggestions_.end(),
-        [](const auto& s) { return s.outcome == core::MatchOutcome::Suggested; }));
+        [](const auto& s) { return s.transfer || s.outcome == core::MatchOutcome::Suggested; }));
 }
 
 void DownloadPanel::reload(core::Database& db, qint64 account)
@@ -149,7 +159,14 @@ void DownloadPanel::reload(core::Database& db, qint64 account)
         } else {
             const auto& s = suggestions_.at(i);
             name = text(s.name);
-            suggestion = s.duplicate ? tr("Possible duplicate · %1").arg(candidate(*s.duplicate))
+            if (s.transfer) {
+                const auto& t = *s.transfer;
+                suggestion = (t.outgoing ? tr("Transfer to %1 · %2 · %3") : tr("Transfer from %1 · %2 · %3"))
+                    .arg(text(t.account), date(t.posted), text(t.description));
+            } else if (s.candidates.empty() && s.outcome == core::MatchOutcome::Review) {
+                suggestion = tr("Review · Multiple possible transfers");
+            } else
+                suggestion = s.duplicate ? tr("Possible duplicate · %1").arg(candidate(*s.duplicate))
                 : s.candidates.empty() ? tr("New · %1").arg(text(s.payee))
                 : tr("%1% · %2").arg(qRound(s.confidence * 100)).arg(candidate(s.candidates.front()));
         }
@@ -159,7 +176,9 @@ void DownloadPanel::reload(core::Database& db, qint64 account)
         auto* amount = new QTableWidgetItem(row.amount);
         amount->setTextAlignment(Qt::AlignVCenter | Qt::AlignRight);
         list_->setItem(i, 2, amount);
-        list_->setItem(i++, 3, new QTableWidgetItem(suggestion));
+        auto* detail = new QTableWidgetItem(suggestion);
+        detail->setToolTip(suggestion.toHtmlEscaped().prepend(QStringLiteral("<qt>")).append(QStringLiteral("</qt>")));
+        list_->setItem(i++, 3, detail);
     }
     if (!ignored) {
         auto versions = db.prepare(

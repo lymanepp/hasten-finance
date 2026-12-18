@@ -31,6 +31,12 @@ enum class MatchOutcome {
     Suggested, // confidence >= kAutoAcceptConfidence
 };
 
+struct DownloadTransfer {
+    std::int64_t item;
+    std::string account, posted, description;
+    bool outgoing;
+};
+
 struct ItemSuggestion {
     std::int64_t feedItemId = 0;
     std::string name; // downloadedName(description)
@@ -41,6 +47,7 @@ struct ItemSuggestion {
     std::optional<Candidate> duplicate; // Already matched, never selectable
     double confidence = 0; // 0..1
     MatchOutcome outcome = MatchOutcome::NoCandidate;
+    std::optional<DownloadTransfer> transfer = std::nullopt;
 };
 
 // Read-only. Covers the account's feed items that are neither matched nor

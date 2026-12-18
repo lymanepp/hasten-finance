@@ -81,7 +81,7 @@ Phase 1 passed on Linux and Windows 11 after migration 3, including the release 
 
 Automatic aggregation is a first-release requirement. Users can work offline without connecting an account. Bank-file import (OFX, QFX, CSV) is deferred until after cutover: it isn't needed to replace Quicken. Avoid maintaining separate integrations for individual banks.
 
-Steps 1–3 and 5 are complete. The [feed interface](../src/core/feed.h), SimpleFIN downloads, account linking and the Downloaded panel are in place. Step 4 is partially complete. Matching still needs the bank balance check and validation against the private trial. Transfer detection, statement reconciliation, background sync and disconnect remain open.
+Steps 1–3, 5 and 6 are complete. The [feed interface](../src/core/feed.h), SimpleFIN downloads, account linking and the Downloaded panel are in place. Step 4 is partially complete. Matching still needs the bank balance check and validation against the private trial. Statement reconciliation, background sync and disconnect remain open.
 
 See [provider architecture, sync and privacy](DESIGN.md#planned-network-access) and [linking and download rules](DATABASE.md#phase-4-linking-feed-accounts-and-handling-downloads).
 
@@ -92,7 +92,7 @@ Complete and test each step before the next; independent steps may run in parall
 - [x] 3. **SimpleFIN adapter:** credentials in the OS store, fetch on a worker, and the Connect Accounts window, with a notice of new accounts and a remembered ignore (migration 8). Tested in [simplefin tests](../tests/simplefin_test.cpp), [link tests](../tests/link_test.cpp) and the Connect Accounts [shell tests](../tests/shell_test.cpp). The connection lives in the ledger (`feed_connection`). Still to do: offering to move a link when a bank issues new account IDs, Disconnect (step 9), downloading every connection rather than the newest (step 9), and an automated test of the web requests.
 - [ ] 4. **Renaming rules and the matcher** in the core (`core/rename`, `core/matcher`). Tested on generated fixtures in [tests/matcher_test.cpp](../tests/matcher_test.cpp); still to do: the private check against the trial data, and the check against the bank's balance (matching rule 4), now that step 3 stores them (`feed_balance`).
 - [x] 5. **[Downloaded panel](SHELL.md#reviewing-downloads)** with Accept, Match, Ignore, Restore, Accept All, Unmatch and Renaming Rules. Tested in [download tests](../tests/download_test.cpp), [shell tests](../tests/shell_test.cpp) and the [release speed checks](../tests/download_speed.cpp). [Audit regressions](../tests/audit_test.cpp) cover duplicate and conflicting downloads, undo, matching evidence, amount edits, voids, parsing and the account window.
-- [ ] 6. **Detect transfers between two downloaded bank items.** The [QIF importer](DATABASE.md#pairing-qif-transfers) already pairs transfers explicitly identified in an export. Downloaded items still need their own detection and review flow.
+- [x] 6. **[Detect transfers between downloads](SHELL.md#reviewing-downloads).** Covered by [download tests](../tests/download_test.cpp), [panel tests](../tests/shell_test.cpp) and the [QIF importer tests](../tests/import_test.cpp).
 - [ ] 7. **OFX, QFX and CSV import.** Deferred until after cutover (2026-12-18); not needed to replace Quicken.
 - [ ] 8. **Statement reconciliation.**
 - [ ] 9. **Background sync and disconnect,** then the full statement cycle for every account.
