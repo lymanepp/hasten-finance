@@ -5,6 +5,9 @@
 #include "core/ledger.h"
 #include "core/money.h"
 
+#include <QGuiApplication>
+#include <QPalette>
+
 #include <algorithm>
 #include <limits>
 #include <stdexcept>
@@ -242,6 +245,14 @@ QVariant RegisterModel::data(const QModelIndex& index, int role) const
         if (column == Cleared)
             return int(Qt::AlignCenter);
         return {};
+    }
+    if (role == Qt::ForegroundRole) {
+        // Reconciled transactions are grey, in the system's colors, until
+        // they're being changed.
+        const int at = index.row();
+        if (isBlank(at) || (draft_ && draft_->row == at) || line(at).cleared != 2)
+            return {};
+        return QGuiApplication::palette().brush(QPalette::Disabled, QPalette::Text);
     }
     if (role != Qt::DisplayRole && role != Qt::ToolTipRole && role != Qt::EditRole)
         return {};

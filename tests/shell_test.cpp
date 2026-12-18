@@ -1529,6 +1529,44 @@ private slots:
         }
     }
 
+    // Reconciled transactions are grey, in the system's disabled text color,
+    // until they're being changed; others keep the normal color.
+    void reconciledGrey()
+    {
+        QTemporaryDir settings, dir;
+        QVERIFY(settings.isValid() && dir.isValid());
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+        const auto path = dir.filePath(QStringLiteral("Grey.hasten"));
+        {
+            core::Database db(path.toStdString());
+            core::Ledger ledger(db);
+            ledger.write([](core::Database& file) {
+                file.exec("INSERT INTO account(id,name,kind) VALUES (1,'Checking','bank');"
+                          "INSERT INTO category(id,name,kind) VALUES (1,'Groceries','expense');"
+                          "INSERT INTO txn(id,account_id,date,payee,cleared) VALUES (1,1,'2025-01-01','Done',2),"
+                          "(2,1,'2025-01-02','Cleared',1),(3,1,'2025-01-03','Open',0);"
+                          "INSERT INTO split(id,txn_id,seq,category_id,amount) VALUES (1,1,0,1,-100),(2,2,0,1,-200),"
+                          "(3,3,0,1,-300);");
+            }, core::Ledger::Mode::Bulk);
+        }
+        MainWindow window;
+        window.show();
+        QVERIFY(QTest::qWaitForWindowActive(&window));
+        QVERIFY(window.openLedger(path));
+        auto* table = window.findChild<QTableView*>();
+        auto* model = static_cast<RegisterModel*>(table->model());
+        const QBrush grey = QGuiApplication::palette().brush(QPalette::Disabled, QPalette::Text);
+        for (int column = 0; column < model->columnCount(); ++column) {
+            QCOMPARE(model->index(0, column).data(Qt::ForegroundRole).value<QBrush>(), grey);
+            QVERIFY(!model->index(1, column).data(Qt::ForegroundRole).isValid());
+            QVERIFY(!model->index(2, column).data(Qt::ForegroundRole).isValid());
+            QVERIFY(!model->index(3, column).data(Qt::ForegroundRole).isValid()); // The blank row.
+        }
+        // Being changed: the normal color.
+        QVERIFY(model->setData(model->index(0, RegisterModel::Memo), QStringLiteral("x")));
+        QVERIFY(!model->index(0, RegisterModel::Payee).data(Qt::ForegroundRole).isValid());
+    }
+
     // The step 6 re-review: Redo with a field refused, then corrected without
     // leaving it, asks about the corrected value; one still not valid asks to
     // correct or discard it. Also typed with no pause at all.

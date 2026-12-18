@@ -105,7 +105,7 @@ Fixed behavior, with no setting:
 | --- | --- | --- |
 | Starting up | Reopen the last ledger on the account last viewed (built) | 3a |
 | Account bar | Either side, position kept; balances show cents (built) | 3a |
-| Register | Reconciled transactions are grey | 3b |
+| Register | Reconciled transactions are grey, in the system's disabled text color, until they're being changed (built) | 3b |
 | Entry | Enter records the transaction; Tab moves between fields. Typing 12 means 12.00 | 3b |
 | Entry | Payees and categories get a capital first letter as typed | 3b |
 | Payee autofill | Completes from previous entries and recalls the memorized payee's category and memo, never the amount. New payees are memorized automatically. Only payees used in the last 12 months are suggested; nothing is deleted | 3b |
