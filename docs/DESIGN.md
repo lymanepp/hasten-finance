@@ -49,7 +49,7 @@ Use C++20 with Qt 6.12 Widgets, GCC on Linux and MSVC on Windows. Support light 
 | Windows 11, native build | Permanent target | Full: the same tests and the same standard |
 | WSLg | Development only | Functional: cosmetic flaws found only here are not fixed |
 
-Build and run automated tests on both permanent targets for each change. A failure on either platform blocks the change. Ship a Windows installer and a Linux package with Qt bundled. The [Linux package format](PLAN.md#open-decisions) is still open.
+Build and run automated tests on both permanent targets for each change. A failure on either platform blocks the change. Ship a Windows installer and a [Linux AppImage](PLAN.md#release-scope) with Qt 6.12 bundled.
 
 ## Speed
 

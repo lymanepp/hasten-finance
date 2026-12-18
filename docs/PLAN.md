@@ -17,6 +17,8 @@ Replace Quicken for personal use on Linux and Windows while preserving decades o
 
 **In the first release:** registers, splits, transfers, categories, tags, payee autofill, reconciliation, bank feeds, core reports and investment accounts.
 
+Ship the first Linux release as an **AppImage** with Qt 6.12 bundled. This keeps ledger and backup access, system credential storage and scheduled sync straightforward. Reconsider Flatpak after cutover.
+
 **Left out:** bank-file import (OFX, QFX, CSV) until after cutover, bill pay, tax filing, mobile apps, and budgeting or forecasting.
 
 ## Delivery status
@@ -150,7 +152,7 @@ Use the [investment design and provider pilot](INVESTMENTS.md). Verify retention
 
 Keep both systems current through three month-ends. **Done when** all three match with no unexplained difference and a backup has been restored successfully. Then archive the Quicken file along with a final QIF export.
 
-Include CSV export, restore verification and release packaging in the final readiness review.
+Include CSV export, restore verification, the Windows installer and the Linux AppImage in the final readiness review. Automate AppImage launch checks on Ubuntu and Kubuntu.
 
 ## Completed milestones
 
@@ -212,10 +214,9 @@ Also track [account editing](DATABASE.md#account-details), [category merges and 
 
 1. Is use on two computers at once needed? This plan assumes one user on one computer at a time. More would need a small sync service.
 2. Is investment performance (rate of return) needed, or only holdings, income and gains? Following benchmarks is decided (phase 6). Comparing them with your own investments needs your rate of return, which suggests yes.
-3. Which Linux package format: AppImage or Flatpak? Either can bundle Qt 6.12.
-4. When a payee's category changes, offer to recategorize that payee's past uncategorized transactions (as Quicken's "Offer to update past transactions" does)? Only if it's actually used.
-5. **App-layer queries:** should the app layer stop running SQL and call the core instead? Today `registermodel`, `mainwindow`, `downloadpanel` and other app files run queries directly, skipping the core's rules and undo grouping. Recommended. Decide before phase 5, because reports would add more queries there.
-6. **Core queries:** should the core's SQL move into a separate data-access layer, one class per area (accounts, transactions, feeds, history, imports), each with its own tests? About 230 statements are spread across the core's files. Weigh the cost of moving tested code against clearer boundaries and focused tests. If done, go one area at a time, after decision 5. Triggers and migrations stay in SQL files.
+3. When a payee's category changes, offer to recategorize that payee's past uncategorized transactions (as Quicken's "Offer to update past transactions" does)? Only if it's actually used.
+4. **App-layer queries:** should the app layer stop running SQL and call the core instead? Today `registermodel`, `mainwindow`, `downloadpanel` and other app files run queries directly, skipping the core's rules and undo grouping. Recommended. Decide before phase 5, because reports would add more queries there.
+5. **Core queries:** should the core's SQL move into a separate data-access layer, one class per area (accounts, transactions, feeds, history, imports), each with its own tests? About 230 statements are spread across the core's files. Weigh the cost of moving tested code against clearer boundaries and focused tests. If done, go one area at a time, after the app-layer query decision. Triggers and migrations stay in SQL files.
 
 ## Feed references
 
