@@ -341,17 +341,47 @@ void MainWindow::fillRecent()
         delete action;
     recent_.clear();
     const auto list = recentFiles();
-    // A name alone, unless two files share it: then add the folder.
+    // A name alone, unless two files share it: then add as much of the
+    // folder as tells them apart, "Family" or "Old/Family", or all of it.
     QMap<QString, int> names;
     for (const auto& path : list)
         ++names[QFileInfo(path).completeBaseName().toCaseFolded()];
-    int number = 0;
+    QList<QStringList> folders; // Each path's folders, innermost first.
+    QList<qsizetype> shown;     // How many of them its label shows.
     for (const auto& path : list) {
+        auto parts = QFileInfo(path).absolutePath().split(u'/', Qt::SkipEmptyParts);
+        std::reverse(parts.begin(), parts.end());
+        folders.push_back(parts);
+        shown.push_back(names.value(QFileInfo(path).completeBaseName().toCaseFolded()) > 1 ? 1 : 0);
+    }
+    const auto folderOf = [&](qsizetype i) {
+        if (shown[i] >= folders[i].size())
+            return QDir::toNativeSeparators(QFileInfo(list[i]).absolutePath());
+        QStringList inner = folders[i].mid(0, shown[i]);
+        std::reverse(inner.begin(), inner.end());
+        return QDir::toNativeSeparators(inner.join(u'/'));
+    };
+    for (bool more = true; more;) {
+        more = false;
+        QMap<QString, int> labels;
+        for (qsizetype i = 0; i < list.size(); ++i)
+            if (shown[i])
+                ++labels[QFileInfo(list[i]).completeBaseName().toCaseFolded() + u'\n' + folderOf(i).toCaseFolded()];
+        for (qsizetype i = 0; i < list.size(); ++i)
+            if (shown[i] && shown[i] < folders[i].size()
+                && labels.value(QFileInfo(list[i]).completeBaseName().toCaseFolded() + u'\n' + folderOf(i).toCaseFolded()) > 1) {
+                ++shown[i];
+                more = true;
+            }
+    }
+    int number = 0;
+    for (qsizetype i = 0; i < list.size(); ++i) {
+        const auto& path = list[i];
         const QFileInfo info(path);
         const auto ext = info.suffix().compare(QStringLiteral("hasten"), Qt::CaseInsensitive) == 0;
         auto name = ext ? info.completeBaseName() : info.fileName();
-        if (names.value(info.completeBaseName().toCaseFolded()) > 1)
-            name = tr("%1 (%2)").arg(name, info.dir().dirName());
+        if (shown[i])
+            name = tr("%1 (%2)").arg(name, folderOf(i));
         name.replace(u'&', QStringLiteral("&&"));
         auto* action = new QAction(QStringLiteral("&%1 %2").arg(++number).arg(name), file_);
         action->setToolTip(QDir::toNativeSeparators(path));
@@ -371,8 +401,8 @@ void MainWindow::openRecent(const QString& path)
     if (QFileInfo::exists(path)) {
         if (path != path_)
             openLedger(path);
-        else
-            fillRecent(); // Keep the tick on the open file.
+        // The tick follows the open ledger, whether this one opened or not.
+        fillRecent();
         return;
     }
     const auto answer = QMessageBox::question(

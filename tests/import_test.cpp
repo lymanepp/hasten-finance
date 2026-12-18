@@ -9,6 +9,7 @@
 #include "core/sha256.h"
 #include "core/validate.h"
 
+#include <functional>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -493,6 +494,83 @@ void testRepeatable()
     check(ledgerContents(second) != a, "the comparison notices a single changed memo");
 }
 
+// docs/PHASE_3B_STEPS_1_3_REVIEW.md, phase 2: six cases where the import
+// checks passed what was wrong, or failed what was right. A false failure
+// matters as much as a missed one: the import dialog won't save a ledger
+// whose checks fail.
+void testValidationFindings()
+{
+    const auto imported = [](const std::string& bytes, core::Database& db) {
+        core::Ledger ledger(db);
+        core::importQif(ledger, qif::parse(bytes), "case.qif", core::sha256Hex(bytes));
+    };
+
+    // Two securities share a ticker, so QIF gives each the prices under it;
+    // the second one's missing price is caught.
+    {
+        const auto bytes = crlf({"!Type:Security", "NFund", "SFND", "^", "NFund Twin", "SFND", "^",
+                                 "!Type:Prices", "\"FND\",10.5,\" 2/ 4'24\"", "^"});
+        core::Database db(":memory:");
+        imported(bytes, db);
+        check(validate::everyRecord(db, qif::parse(bytes)).passed, "a shared ticker's price, on both securities");
+        db.exec("DELETE FROM price WHERE security_id = (SELECT id FROM security WHERE name = 'Fund Twin')");
+        check(!validate::everyRecord(db, qif::parse(bytes)).passed,
+              "a missing price for the second security sharing a ticker is caught");
+    }
+    // A quote revised later the same day: the last one is the price.
+    {
+        const auto bytes = crlf({"!Type:Security", "NFund", "SFND", "^", "!Type:Prices",
+                                 "\"FND\",10.5,\" 2/ 4'24\"", "^", "\"FND\",10.75,\" 2/ 4'24\"", "^"});
+        core::Database db(":memory:");
+        imported(bytes, db);
+        check(db.queryInt("SELECT price FROM price") == 10750000, "a revised quote keeps the latest price");
+        check(validate::everyRecord(db, qif::parse(bytes)).passed, "and the check accepts it");
+        db.exec("UPDATE price SET price = 10500000");
+        check(!validate::everyRecord(db, qif::parse(bytes)).passed, "but not the earlier one in its place");
+    }
+    // A quote for a symbol no security has goes on the review list, and the
+    // import passes; one quietly dropped doesn't.
+    {
+        const auto bytes = crlf({"!Type:Security", "NFund", "SFND", "^", "!Type:Prices",
+                                 "\"FND\",10.5,\" 2/ 4'24\"", "^", "\"GONE\",3.25,\" 2/ 4'24\"", "^"});
+        core::Database db(":memory:");
+        imported(bytes, db);
+        check(db.queryInt("SELECT count(*) FROM review WHERE kind = 'unknown_price_symbol'") == 1,
+              "a quote for an unknown symbol is on the review list");
+        check(validate::everyRecord(db, qif::parse(bytes)).passed, "and the import passes");
+        db.exec("DELETE FROM review WHERE kind = 'unknown_price_symbol'");
+        check(!validate::everyRecord(db, qif::parse(bytes)).passed, "but not without the review item");
+    }
+    // A balance with no account name, or a holding's value with no shares,
+    // would leave something out of the check: the report is refused.
+    const auto rejected = [](const std::function<void()>& read) {
+        try {
+            read();
+        } catch (const std::runtime_error&) {
+            return true;
+        }
+        return false;
+    };
+    check(rejected([] { (void)validate::readBalanceReport(std::string(kReport) + ",,500.00\n"); }),
+          "a balance report row with an amount and no account name is refused");
+    std::string noShares = kPortfolio;
+    noShares.insert(noShares.find("\t-Cash-\t"), "\tOther Fund\tOTH\t\t10.0000\t*\t500.00\t0.00\t500.00\t\r\n");
+    check(rejected([&] { (void)validate::readPortfolioReport(noShares); }),
+          "a portfolio row with a value and no shares is refused");
+    // The original text of a record, changed after the import, is caught.
+    {
+        const qif::File file = qif::parse(kFile);
+        core::Database db(":memory:");
+        imported(kFile, db);
+        check(validate::everyRecord(db, file).passed, "the source records as imported");
+        db.exec("UPDATE source_line SET text = text || 'x' WHERE id = (SELECT max(id) FROM source_line)");
+        check(!validate::everyRecord(db, file).passed, "a source record changed after the import is caught");
+        db.exec("UPDATE source_line SET text = substr(text, 1, length(text) - 1) WHERE id = (SELECT max(id) FROM source_line)");
+        db.exec("UPDATE source_line SET line = line + 1 WHERE id = (SELECT max(id) FROM source_line)");
+        check(!validate::everyRecord(db, file).passed, "and so is one moved to another line");
+    }
+}
+
 int main()
 {
     try {
@@ -505,6 +583,7 @@ int main()
         testShareArithmetic();
         testCacheRestored();
         testDuplicatesByTag();
+        testValidationFindings();
     } catch (const std::exception& error) {
         std::cerr << "FAILED with exception: " << error.what() << '\n';
         return 1;

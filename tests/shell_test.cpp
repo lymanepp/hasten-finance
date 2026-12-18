@@ -135,6 +135,32 @@ private slots:
         QVERIFY(window.windowTitle().contains(QStringLiteral("Fresh start.hasten")));
         QCOMPARE(menuItems(window).mid(5, 3), (QStringList{"&1 Fresh start ✓", "&2 Mom && Dad (Archive)",
                                                            "&3 Mom && Dad (Family)"}));
+        // Two with one name in folders that share a name too show as much
+        // of the folder as tells them apart.
+        QVERIFY(create(window, QStringLiteral("Mom & Dad"), dir.filePath(QStringLiteral("Old/Family"))));
+        const auto native = [](const char* text) { return QDir::toNativeSeparators(QString::fromUtf8(text)); };
+        QCOMPARE(menuItems(window).mid(5, 4),
+                 (QStringList{"&1 Mom && Dad (" + native("Old/Family") + ") ✓", "&2 Fresh start",
+                              "&3 Mom && Dad (Archive)", "&4 Mom && Dad (" + native("Ledgers/Family") + ")"}));
+        // A ledger that can't be opened isn't ticked: the open one stays ticked.
+        {
+            QFile broken(QDir(dir.filePath(QStringLiteral("Archive"))).filePath(QStringLiteral("Mom & Dad.hasten")));
+            QVERIFY(broken.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            broken.write(QByteArray(8192, 'x'));
+        }
+        QString warning;
+        QTimer::singleShot(0, [&warning] {
+            if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+                warning = box->text();
+                box->accept();
+            }
+        });
+        recent(window, 2)->trigger();
+        QVERIFY(!warning.isEmpty());
+        QCOMPARE(menuItems(window).mid(5, 4),
+                 (QStringList{"&1 Mom && Dad (" + native("Old/Family") + ") ✓", "&2 Fresh start",
+                              "&3 Mom && Dad (Archive)", "&4 Mom && Dad (" + native("Ledgers/Family") + ")"}));
+        QVERIFY(!recent(window, 2)->isChecked() && recent(window, 0)->isChecked());
         // At most nine.
         for (int i = 0; i < 10; ++i)
             QVERIFY(create(window, QStringLiteral("Year %1").arg(2015 + i), folder));
