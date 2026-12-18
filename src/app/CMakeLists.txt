@@ -22,8 +22,11 @@ if(BUILD_TESTING)
     set_target_properties(shell_test PROPERTIES AUTOMOC ON WIN32_EXECUTABLE FALSE)
     target_include_directories(shell_test PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ${CMAKE_CURRENT_SOURCE_DIR})
     target_link_libraries(shell_test PRIVATE core feedclient project_options Qt6::Widgets Qt6::Test)
-    add_test(NAME shell COMMAND shell_test)
-    set_tests_properties(shell PROPERTIES TIMEOUT 30
+    # Keep normal failure output and per-function timings for CI diagnostics.
+    add_test(NAME shell COMMAND shell_test -o -,txt -o shell-timing.xml,xml)
+    # One timeout covers all GUI functions, including ledger creation and
+    # backups. Allow slower runners headroom while bounding modal hangs.
+    set_tests_properties(shell PROPERTIES TIMEOUT 60
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;LSAN_OPTIONS=suppressions=${PROJECT_SOURCE_DIR}/tests/lsan.supp")
 endif()
 

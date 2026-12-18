@@ -627,10 +627,19 @@ Check rulesHold(Ledger& ledger)
     for (const Violation& v : broken)
         check.details.push_back("Transaction " + std::to_string(v.txnId) + ": " + v.kind + " " + v.detail);
 
-    std::map<std::string, int> open;
+    check.summary.push_back(count("Transfer pairs", ledger.database().queryInt(
+        "SELECT count(*) FROM split WHERE id<partner_id")));
+    check.summary.push_back(count("Transfer pairs with different dates", ledger.database().queryInt(kDifferentDatePairs)));
     Statement query = ledger.database().prepare("SELECT kind, count(*) FROM review WHERE resolved = 0 GROUP BY kind");
     while (query.step())
         check.summary.push_back("Open review items, " + query.text(0) + " " + std::to_string(query.integer(1)));
+    // Names and amounts belong only in the detailed output.
+    auto notes = ledger.database().prepare(
+        "SELECT r.kind,a.name,t.date,r.detail FROM review r JOIN txn t ON t.id=r.txn_id "
+        "JOIN account a ON a.id=t.account_id WHERE r.resolved=0 "
+        "AND r.kind IN ('transfer_date_differs','unpaired_transfer','unknown_account') ORDER BY t.date,r.id");
+    while (notes.step())
+        check.details.push_back(notes.text(0) + " " + notes.text(1) + " " + notes.text(2) + " — " + notes.text(3));
     return check;
 }
 

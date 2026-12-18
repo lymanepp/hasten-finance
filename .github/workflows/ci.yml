@@ -76,6 +76,19 @@ jobs:
       - run: cmake --build build
       - run: ctest --test-dir build --output-on-failure -LE speed
 
+      - name: Show slowest GUI checks
+        if: always()
+        shell: pwsh
+        run: |
+          $file = 'build/src/app/shell-timing.xml'
+          if (Test-Path $file) {
+            [xml]$results = Get-Content -Raw $file
+            $results.TestCase.TestFunction |
+              Sort-Object { [double]$_.Duration.msecs } -Descending |
+              Select-Object -First 8 name, @{Name='ms'; Expression={$_.Duration.msecs}} |
+              Format-Table
+          }
+
       - name: Verify Windows network deployment
         shell: pwsh
         run: |
