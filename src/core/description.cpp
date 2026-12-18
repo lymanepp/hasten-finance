@@ -212,6 +212,18 @@ constexpr std::array<std::string_view, 3> kMarkers{"(CASH)", "(MARGIN)", "(SHORT
 constexpr std::array<std::string_view, 4> kNumberPhrases{
     "VIRTUAL ACCOUNT NUMBER", "ACCOUNT NUMBER", "CARD NUMBER", "CARD ENDING IN"};
 
+// What a label's value may look like: digits, a mask then digits (****1234, XXXX1234, X1234),
+// or a date stamp.
+bool isLabelValue(std::string_view word)
+{
+    if (allDigits(word) || isDateStamp(word) || isAccountNumber(word))
+        return true;
+    std::size_t i = 0;
+    while (i < word.size() && (word[i] == 'X' || word[i] == 'x' || word[i] == '*'))
+        ++i;
+    return i > 0 && allDigits(word.substr(i));
+}
+
 bool endsWithPhrase(const std::vector<std::string_view>& list, std::string_view phrase, std::size_t& start)
 {
     const auto phraseWords = words(phrase);
@@ -225,6 +237,43 @@ bool endsWithPhrase(const std::vector<std::string_view>& list, std::string_view 
     return true;
 }
 
+// "(800) 555-0123", "800 555 0123" and "1 800 555 0123": a phone number split over words, with
+// the NANP shape (area code and exchange start with 2-9, then 3-3-4). Returns the number of
+// words it covers at `at`, or 0. So "123 456 7890", more likely a street number, stays.
+std::size_t spacedPhoneWords(const std::vector<std::string_view>& list, std::size_t at)
+{
+    for (std::size_t count = 4; count >= 2; --count) {
+        if (at + count > list.size())
+            continue;
+        std::vector<std::string> groups;
+        bool ok = true;
+        for (std::size_t w = at; w < at + count && ok; ++w) {
+            std::string group;
+            for (const char c : list[w]) {
+                if (isDigit(c)) {
+                    group += c;
+                } else if (c == '-' || c == '.') {
+                    ok = ok && !group.empty();
+                    groups.push_back(group);
+                    group.clear();
+                } else if (c != '(' && c != ')') {
+                    ok = false;
+                }
+            }
+            ok = ok && !group.empty();
+            groups.push_back(group);
+        }
+        if (!ok)
+            continue;
+        if (groups.size() == 4 && groups[0] == "1")
+            groups.erase(groups.begin());
+        if (groups.size() == 3 && groups[0].size() == 3 && groups[1].size() == 3 && groups[2].size() == 4
+            && groups[0][0] >= '2' && groups[1][0] >= '2')
+            return count;
+    }
+    return 0;
+}
+
 // Removes noise from the end, one word or phrase at a time. Never removes the first word.
 void removeTrailingNoise(std::vector<std::string_view>& list)
 {
@@ -232,6 +281,20 @@ void removeTrailingNoise(std::vector<std::string_view>& list)
         if (list.size() < 2)
             return;
         const auto last = list.back();
+        // A complete label and its value go together, whatever the value looks like by itself.
+        if (isLabelValue(last)) {
+            bool labelled = false;
+            for (const auto phrase : kNumberPhrases) {
+                std::size_t start = 0;
+                if (endsWithPhrase(list, phrase, start)) {
+                    list.resize(start);
+                    labelled = true;
+                    break;
+                }
+            }
+            if (labelled)
+                continue;
+        }
         if (allDigits(last) && list.size() >= 3 && sameLetters(list[list.size() - 2], "AUTH")) {
             list.resize(list.size() - 2);
             continue;
@@ -241,19 +304,7 @@ void removeTrailingNoise(std::vector<std::string_view>& list)
             list.pop_back();
             continue;
         }
-        bool found = false;
-        if (allDigits(last)) {
-            for (const auto phrase : kNumberPhrases) {
-                std::size_t start = 0;
-                if (endsWithPhrase(list, phrase, start)) {
-                    list.resize(start);
-                    found = true;
-                    break;
-                }
-            }
-        }
-        if (!found)
-            return;
+        return;
     }
 }
 
@@ -275,8 +326,16 @@ std::string cleanDescription(std::string_view description)
     removeReferenceCodes(text);
 
     auto list = words(text);
+    // Complete labels first, while their values are still there.
+    removeTrailingNoise(list);
     std::vector<std::string_view> kept;
     for (std::size_t i = 0; i < list.size(); ++i) {
+        if (i > 0) {
+            if (const auto count = spacedPhoneWords(list, i); count > 0) {
+                i += count - 1;
+                continue;
+            }
+        }
         if (i == 0 || !(isPhone(list[i]) || isAccountNumber(list[i])))
             kept.push_back(list[i]);
     }
