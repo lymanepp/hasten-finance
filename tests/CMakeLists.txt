@@ -72,7 +72,7 @@ foreach(point before after)
     add_test(NAME ledger_crash_${point} COMMAND ${CMAKE_COMMAND}
         -DPROGRAM=$<TARGET_FILE:ledger_integrity_test> -DPOINT=${point}
         -P ${CMAKE_CURRENT_SOURCE_DIR}/ledger_crash.cmake)
-    set_tests_properties(ledger_crash_${point} PROPERTIES LABELS phase1 TIMEOUT 30)
+    set_tests_properties(ledger_crash_${point} PROPERTIES LABELS phase1 TIMEOUT 30 RUN_SERIAL TRUE)
 endforeach()
 
 set_tests_properties(ledger schema PROPERTIES LABELS phase1)
