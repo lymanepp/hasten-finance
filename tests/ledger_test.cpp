@@ -826,6 +826,92 @@ void testUndoConflicts()
                   "and after reopening");
         }
 
+        // 10. INSERT OR REPLACE deletes the row it replaces too, and rows
+        //     with two-column keys (prices, tags on lines) are told apart by
+        //     both: deleting one in bulk doesn't block undo of another, and
+        //     putting one back doesn't clear another's record.
+        seed(-100);
+        ledger.write([](Database& d) { d.exec("UPDATE txn SET memo = 'after' WHERE id = 80"); });
+        const auto orReplace = [&](const char* memo) {
+            bulk(ledger, std::string("INSERT OR REPLACE INTO txn (id, account_id, date, payee, memo) VALUES "
+                                     "(80, 1, '2026-01-01', 'Shop', '") + memo + "');"
+                         "INSERT INTO split (id, txn_id, seq, category_id, amount) VALUES (80, 80, 0, 1, -2000), "
+                         "(81, 80, 1, 1, -50);");
+        };
+        orReplace("after");
+        check(db.queryInt("SELECT group_id FROM outside_delete WHERE table_name = 'txn' AND row_key = '[80]'")
+                  > core::nextUndo(db)->group,
+              "INSERT OR REPLACE records the transaction it replaced");
+        group = core::nextUndo(db)->group;
+        check(refused([&] { core::undo(ledger); }) && txn(db, 80) == "after/0" && total() == -2050
+                  && core::nextUndo(db)->group == group,
+              "undo is refused after a transaction was replaced by INSERT OR REPLACE");
+        seed(-100);
+        ledger.write([](Database& d) { d.exec("UPDATE txn SET memo = 'after' WHERE id = 80"); });
+        core::undo(ledger);
+        orReplace("before");
+        group = core::nextRedo(db)->group;
+        check(refused([&] { core::redo(ledger); }) && txn(db, 80) == "before/0" && total() == -2050
+                  && core::nextRedo(db)->group == group,
+              "and so is redo");
+
+        // Prices: two days for one security.
+        bulk(ledger, "INSERT INTO security (id, name) VALUES (9, 'Fund');"
+                     "INSERT INTO price (security_id, date, price, source) VALUES "
+                     "(9, '2026-01-01', 1000000, 'manual'), (9, '2026-01-02', 2000000, 'manual');");
+        const auto price = [&](const char* date) {
+            auto query = db.prepare("SELECT price FROM price WHERE security_id = 9 AND date = ?1");
+            query.bind(1, std::string(date));
+            return query.step() ? query.integer(0) : -1;
+        };
+        ledger.write([](Database& d) { d.exec("UPDATE price SET price = 1500000 WHERE security_id = 9 AND date = '2026-01-01'"); });
+        bulk(ledger, "DELETE FROM price WHERE security_id = 9 AND date = '2026-01-02'");
+        core::undo(ledger);
+        check(price("2026-01-01") == 1000000, "deleting another day's price in bulk doesn't block undo of this one's");
+        core::redo(ledger);
+        check(price("2026-01-01") == 1500000, "or redo");
+        bulk(ledger, "DELETE FROM price WHERE security_id = 9 AND date = '2026-01-01';"
+                     "INSERT INTO price (security_id, date, price, source) VALUES (9, '2026-01-01', 1500000, 'import');"
+                     "INSERT INTO price (security_id, date, price, source) VALUES (9, '2026-01-02', 2000000, 'import');");
+        group = core::nextUndo(db)->group;
+        check(refused([&] { core::undo(ledger); }) && price("2026-01-01") == 1500000 && core::nextUndo(db)->group == group,
+              "but replacing the same day's price in bulk does");
+
+        // Tags: B on a line in bulk, then A added normally.
+        const auto line = std::to_string(db.queryInt("SELECT id FROM split WHERE txn_id = 80 AND seq = 0"));
+        bulk(ledger, "INSERT INTO tag (id, name) VALUES (6, 'A'), (7, 'B');"
+                     "INSERT INTO split_tag (split_id, tag_id) VALUES (" + line + ", 7);");
+        ledger.write([&](Database& d) { d.exec("INSERT INTO split_tag (split_id, tag_id) VALUES (" + line + ", 6)"); });
+        bulk(ledger, "DELETE FROM split_tag WHERE tag_id = 7");
+        const auto tags = [&] { return db.queryInt("SELECT count(*) FROM split_tag WHERE split_id = " + line); };
+        core::undo(ledger);
+        check(tags() == 0, "removing another tag in bulk doesn't block undo of adding this one");
+        core::redo(ledger);
+        check(tags() == 1, "or redo");
+        // A deleted in bulk with B; history puts nothing back of B's.
+        bulk(ledger, "DELETE FROM split_tag WHERE tag_id = 6;"
+                     "INSERT INTO split_tag (split_id, tag_id) VALUES (" + line + ", 6), (" + line + ", 7);"
+                     "DELETE FROM split_tag WHERE tag_id = 7;");
+        group = core::nextUndo(db)->group;
+        check(refused([&] { core::undo(ledger); }) && tags() == 1 && core::nextUndo(db)->group == group,
+              "but the same tag replaced in bulk does");
+        check(db.queryInt("SELECT count(*) FROM outside_delete WHERE table_name = 'split_tag' AND row_key = '[" + line
+                          + ",7]'") == 1,
+              "each tag is recorded by its whole key");
+        {
+            Database again(core::utf8Path(path)); // As after a restart.
+            Ledger reopened(again);
+            check(refused([&] { core::undo(reopened); }) && core::nextUndo(again)->group == group,
+                  "still refused after reopening");
+        }
+        // Putting one key back clears only its own record.
+        bulk(ledger, "INSERT INTO price (security_id, date, price, source) VALUES (9, '2026-01-03', 3000000, 'manual')");
+        ledger.write([](Database& d) { d.exec("DELETE FROM price WHERE security_id = 9 AND date = '2026-01-03'"); });
+        core::undo(ledger); // The history puts the 3rd back: its own again.
+        check(price("2026-01-03") == 3000000
+                  && db.queryInt("SELECT count(*) FROM outside_delete WHERE table_name = 'price' AND row_key = '[9,\"2026-01-01\"]'") == 1,
+              "the history putting one day's price back keeps another day's record");
+
         // 6. A category tree: a parent's kind carries to every subcategory;
         //    undo and redo restore the tree whole.
         ledger.write([](Database& d) {

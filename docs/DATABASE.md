@@ -108,7 +108,7 @@ Migration 1 was changed in place until the design was approved on 2026-12-17, wh
 
 **Migration 5** adds `undo_state`: which actions in the edit history are undone, so undo and redo carry on after the program closes. An undone action can be redone until a new change is logged; it is then abandoned, its changes stay taken back, and undo passes over it. The table isn't in the edit history itself.
 
-**Migration 6** adds `outside_delete`: the rows a bulk write deleted, outside the edit history, and the write that did it. A row put back with the same ID may look just like the one an action changed and still be another, as a transaction with other lines; undo and redo of an older action are refused for it, until a replay of the history itself puts the row back. A bulk write is told from a replay by having indexing off too.
+**Migration 6** adds `outside_delete`: the rows a bulk write deleted, outside the edit history, and the write that did it. A row put back with the same ID may look just like the one an action changed and still be another, as a transaction with other lines; undo and redo of an older action are refused for it, until a replay of the history itself puts the row back. Rows are recorded by their whole primary key, so a price or a tag on a line is told from another on the same security or line. A bulk write is told from a replay by having indexing off too. Each connection turns on `recursive_triggers`, so a row an `INSERT OR REPLACE` removes is recorded (and logged) as deleted too.
 
 ### Opening files safely
 

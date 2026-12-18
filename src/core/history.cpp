@@ -260,13 +260,13 @@ void replay(Database& db, std::int64_t group,
             const std::vector<std::pair<std::string, std::pair<std::string, std::string>>>& changes,
             const std::string& verb)
 {
-    // The outside deletion record for the row a change names (change_log's
-    // row_id), from after the action.
+    // The outside deletion record for the row a change names, by its whole
+    // key, from after the action.
     const auto deletedSince = [&](const std::string& table, const std::string& row, const char* sql) {
-        auto query = db.prepare(std::string(sql) + " FROM outside_delete WHERE table_name = ?2 AND group_id > ?1 "
-                                "AND row_id IN (SELECT row_id FROM change_log WHERE group_id = ?1 AND table_name = ?2 "
-                                "AND (before IS ?3 OR after IS ?3))");
-        query.bind(1, group).bind(2, table).bind(3, row);
+        const std::string name = identity(db, table, primaryKey(db, table), row);
+        auto query = db.prepare(std::string(sql) + " FROM outside_delete WHERE table_name = ?2 AND row_key = ?3 "
+                                "AND group_id > ?1");
+        query.bind(1, group).bind(2, table).bind(3, name.substr(table.size() + 1));
         return query.step();
     };
     // Rows a deletion expects that are there now: one gone later was taken
