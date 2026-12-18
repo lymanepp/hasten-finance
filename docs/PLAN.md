@@ -122,12 +122,12 @@ Complete and test each step before the next; independent steps may run in parall
 - [x] 1. **Description cleanup and capitals** (`core/description`), the first two items below. Tested in [tests/description_test.cpp](../tests/description_test.cpp).
 - [x] 2. **Migration 7:** `feed_link`, `feed_ignore` and renaming rules (decisions 6, 9 and 10), logged for undo; downloads follow links and start dates. [Link tests](../tests/ledger_integrity_test.cpp) cover constraints, the upgrade, undo and outside changes; [feed tests](../tests/feed_test.cpp) cover links and start dates.
 - [x] 3. **SimpleFIN adapter:** credentials in the OS store, fetch on a worker, and the Connect Accounts window, with a notice of new accounts and a remembered ignore (migration 8). Tested in [simplefin tests](../tests/simplefin_test.cpp), [link tests](../tests/link_test.cpp) and the Connect Accounts [shell tests](../tests/shell_test.cpp).
-- [ ] 4. **Renaming rules and the matcher** in the core, tested on generated fixtures and checked privately against the trial data.
+- [x] 4. **Renaming rules and the matcher** in the core (`core/rename`, `core/matcher`). Tested on generated fixtures in [tests/matcher_test.cpp](../tests/matcher_test.cpp); still to do: the private check against the trial data, and the check against the bank's balance (matching rule 4), now that step 3 stores them (`feed_balance`).
 - [ ] 5. **Downloaded panel:** accept, match, ignore, accept all and unmatch; the list of renaming rules.
 - [ ] 6. **Transfer detection.**
 - [ ] 7. **OFX, QFX and CSV import.**
 - [ ] 8. **Statement reconciliation.**
-- [ ] 9. **Background sync and disconnect,** then the full statement cycle for every account.
+- [ ] 9. **Background sync and disconnect,** then the full statement cycle for every account. Sync runs on demand in the app and in the background on a schedule (Windows Task Scheduler, a systemd user timer), also while Hasten is closed. A background fetch never writes to the ledger: it saves each response in an inbox folder next to the ledger. At startup Hasten reads the inbox in, then shows one notice, without a modal box, with new downloads for linked accounts and any new accounts to link or ignore. It deletes each inbox file once it has been read. An on-demand sync uses the same fetch code.
 
 From the review of Quicken's preferences, fixed behavior with no setting:
 
