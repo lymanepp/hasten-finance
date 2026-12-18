@@ -1,15 +1,43 @@
-# Quote providers for stocks, mutual funds and benchmarks
+# Investments and daily prices
 
-December 17, 2026 · Adopted into [Phase 6](PLAN.md#phase-6-investments) the same day · Supersedes the provider choice in the [daily price proposal](QUOTE_DESIGN_REVIEW.md)
+[Phase 6](PLAN.md#phase-6-investments) is planned. The current ledger already imports investment activity and price history. The [schema snapshot](../src/core/sql/schema.sql) describes what exists. The following lot tracking, valuation changes and online pilot remain to be implemented.
 
-## Decision
+## Lots and cost basis
+
+**Lots** are stored the way Quicken keeps them ([decision 4](DATABASE.md#the-eight-decisions-from-the-plan)):
+
+- A lot for each acquisition (a purchase, reinvestment, shares moved in, grant or vest), with its shares, cost and original acquisition date. Shares moved in from another account keep their original date and cost.
+- Each sale or removal records which lots it took shares from. You can pick specific lots; otherwise the account's method picks them (first in, first out by default, or average cost), with an override per security. Either way the choice is stored and never silently re-worked.
+- The database refuses a sale whose lot shares don't add up to the shares sold, a lot giving more than it has left, and a lot from another security or account. A stock split adjusts each open lot's shares and cost per share.
+- Quicken's lot choices aren't in its QIF export. The importer assigns lots first in, first out and lists taxable sales on the review page, to check against Quicken's lots or the 1099-B.
+
+## Valuation and history
+
+**Values** come from one shared calculation used by registers, account lists, reports and the validator:
+
+- A holding with no price is never valued at zero. The total shows what is known and is marked incomplete, listing the unpriced holdings. A price of zero entered on purpose is kept apart from a missing one.
+- Each holding shows the date and source of the price used, and a price older than a stock split is flagged until a newer one arrives.
+- Prices are unadjusted closes. Transactions already record splits and dividends, so adjusted prices would count them twice.
+
+Use Quicken history first. The reference export omitted prices for 43 securities without tickers. Before final export, give these securities temporary symbols beginning with `_` and verify that import removes the placeholders. Disable online prices for these holdings. Keep statement, feed and manual prices available for private funds.
+
+Benchmarks are followed securities without positions. They must never affect net worth. Use imported history where available and request only missing dates.
+
+## Storage and downloads
+
+**Database changes,** in one numbered migration: the `lot` and `lot_use` tables; the cost-basis method on each account, with an override per security; on each price, the provider, the time it was fetched and a lock (keeping the existing `source`: entered by hand, imported or downloaded); each provider's symbol for a security, since providers spell some differently; a switch per security to turn online prices off; a mark for benchmarks you follow; and the record of automatic price corrections.
+
+Keep the existing security and date key and integer millionths. Keep the API key in the system credential store and out of logs. Online updates are optional. Validate instrument, currency, trading date and price before accepting a row.
+
+- One morning download, after EODHD's overnight update (finished around 6 AM Eastern), brings both the previous day's stock closes and mutual fund prices, which are published later. On startup Hasten fetches any trading days missed while a security was held or followed, skipping weekends and market holidays. It respects each provider's limits, waits and retries after a temporary failure, and tells a price not yet published apart from a bad key or an unavailable plan. Until then it shows the previous price with its date.
+- It rechecks the last few trading days for corrections. Prices are saved in one short write after the download finishes. Downloading the same data again changes nothing, and a partial download leaves the missing securities to retry.
+- Prices entered by hand or imported from Quicken are protected by default. A download can correct an earlier download from the same provider, and the preferred provider can replace a fallback one, never the reverse. Automatic corrections are recorded with the old value, separately from undo.
+
+## Provider decision
+
+The research below records the December 17, 2026 assessment. Recheck terms, coverage and prices during the pilot. No provider is approved for production yet.
 
 Start with **EOD Historical Data (EODHD)**, one request per security, on its free plan, within a 20-request daily budget. If that runs short, the preferred paid plan is **Marketstack Basic** at $8.99 a month, once Marketstack confirms two things in writing; otherwise EODHD's paid plan. Tiingo, Massive, Twelve Data and Finnhub are ruled out: all require deleting stored prices when a plan ends, and a ledger keeps its price history for decades.
-
-- Requests name the ticker symbol. That is acceptable; share counts, balances and accounts are never sent.
-- Benchmarks matter: you choose the indices to follow, and they get prices like any security without affecting net worth.
-- History comes from Quicken first. A paid month fills older gaps only if the import leaves meaningful ones.
-- Statements and hand-entered prices remain for plan funds with no ticker. Hasten still works fully offline.
 
 ## The rule: prices must be kept forever
 
@@ -47,11 +75,11 @@ Two questions for Marketstack, in writing, before choosing it: may a personal us
 
 Follow any index EODHD covers, such as the S&P 500, Dow Jones Industrial Average, NASDAQ Composite or Russell 2000, added and removed by the user. A price index leaves out dividends; where a total-return version exists, offer it, since that is the fair comparison with a fund that reinvests them. [FRED](https://fred.stlouisfed.org/) also publishes some indices (its S&P 500 and Dow Jones series keep only ten years) and is a fallback for history, subject to each series' rights.
 
-Comparing a benchmark with your own investments needs your rate of return: see the plan's open decision 2.
+Comparing a benchmark with your own investments needs your rate of return: see [open decisions](PLAN.md#open-decisions).
 
 ## The pilot
 
-`hasten-tool quotes-test` on a disposable copy, saving nothing:
+Build `hasten-tool quotes-test` to run on a disposable copy without saving prices. Report coverage by asset class, discrepancies, request count, download size, memory use and elapsed time.
 
 - [ ] Read EODHD's full terms; confirm keeping data after cancelling and use from a distributed desktop app with the user's own key.
 - [ ] Coverage of every current public holding, the exact mutual fund share class, and every chosen benchmark, on the free plan.
@@ -61,7 +89,7 @@ Comparing a benchmark with your own investments needs your rate of return: see t
 - [ ] Outgoing requests carry only symbols, dates and the key.
 - [ ] Repeat downloads change nothing; hand-entered and imported prices are protected; corrections keep the old value and source.
 - [ ] Automated tests use made-up fixtures. Pilot results with real holdings stay out of the repository.
-
+- [ ] Check fresh and migrated ledgers for identical historical values, visible missing prices and unchanged net worth when benchmarks are added.
 - [ ] Marketstack's written answers on keeping data and mutual funds, before any paid plan.
 
 If neither EODHD nor Marketstack works, look next at Alpha Vantage (free for verified open-source projects, by its own account), checking the same retention rule first.

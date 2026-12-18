@@ -309,7 +309,7 @@ void testEntryTransfers()
     check(ledger.violations().empty(), "the ledger is clean afterwards");
 }
 
-// docs/PHASE_3B_STEPS_1_3_REVIEW.md, step 1: two ledgers with the same name,
+// The phase 3b steps 1-3 review, step 1: two ledgers with the same name,
 // and a ledger replaced at the same path, each get their own backups; each
 // ledger keeps its newest ten.
 void testBackupIdentity()
@@ -427,7 +427,7 @@ void testBackupUnidentified()
     fs::remove_all(dir);
 }
 
-// docs/PHASE_3B_STEPS_1_3_REVIEW.md, steps 2 and 3: what the register must
+// The phase 3b steps 1-3 review, steps 2 and 3: what the register must
 // never lose or break on the other side of a transfer. Each finding has its
 // own ledger, so one failing doesn't hide another.
 namespace review {

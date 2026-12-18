@@ -1,21 +1,23 @@
 # Application shell and account navigation
 
-The next milestone is a keyboard-usable shell with an account list and a read-only register. The first end-to-end task is to follow a transfer from checking to a credit card and return to the original line. Full editing and live bank sync come later. Use the local ledger throughout, including when offline.
+[Implementation plan](PLAN.md#phase-3b-register-editing) · [System design](DESIGN.md) · [Ledger rules](DATABASE.md)
 
-## First read-only preview
+The register supports keyboard navigation, inline edits and linked transfers offline. Split lines can be inspected now. Editing those lines is the next milestone.
+
+## Workspace
 
 The Accounts dock can be dragged, floated, hidden or placed on either side from View. Its layout persists between launches. Use the File menu for ledgers. Creating one is rare; switching between them is common. All accounts use a register for now. The account bar shows current total value including holdings. The register shows one row per transaction with a running cash balance, as in Quicken; a split transaction shows "--Split--" and its total. A dedicated investments view is planned later.
 
-The following sections describe the target behavior. Filtering, editing and full shortcut coverage remain future work.
+Use Ctrl+N for a new transaction. File → New creates a ledger and has no keyboard shortcut.
 
 ## Ledger files
 
 The File menu holds:
 
-- **New…** (Ctrl+N): a name and folder (`Documents/Hasten` by default), starting from an empty ledger or from Quicken data. A Quicken start imports a QIF export, checks it and, given Quicken's reports, compares balances and holdings, all before anything is saved. An existing file is never replaced.
-- **Open…** (Ctrl+O): any ledger. It opens for editing, with that day's backup (below); the register itself is read-only until editing arrives.
+- **New…**: a name and folder (`Documents/Hasten` by default), starting from an empty ledger or from Quicken data. A Quicken start imports a QIF export, checks it and, given Quicken's reports, compares balances and holdings, all before anything is saved. An existing file is never replaced.
+- **Open…** (Ctrl+O) opens an existing ledger for editing and checks whether it needs a [daily backup](#register-editing-phase-3b).
 - **Import…**: transactions into the open ledger, from files and downloads. Inactive until Phase 4. Converting from Quicken belongs to New.
-- **Recent ledgers**: up to nine, newest first, numbered for Alt+F then a digit. Names show without ".hasten", with the folder added when two share a name (as much of it as tells them apart, such as `Old/Family`); the open ledger is ticked, and stays ticked when another fails to open and the full path is the tip. Choosing a missing one offers to remove it from the list.
+- **Recent ledgers**: up to nine, newest first, numbered for Alt+F then a digit. Names show without ".hasten", with the folder added when two share a name (as much of it as tells them apart, such as `Old/Family`); the open ledger is ticked, and stays ticked when another fails to open; the full path is the tip. Choosing a missing one offers to remove it from the list.
 - **Exit**: Ctrl+Q on Linux, Alt+F4 on Windows.
 
 At launch the most recent ledger reopens, on the account last viewed in it. A file named on the command line opens instead. With neither, as on the first run, the sample accounts show.
@@ -41,7 +43,7 @@ Back must restore the original view even after several jumps. (If register filte
 
 ## Split transactions
 
-A split transaction is one register row, showing "--Split--" in the category column and the transaction's total, as in Quicken. **Split (Ctrl+S)**, the context menu or a double-click opens the Split window: each line's category or transfer account, memo and amount, and the total. It is read-only until editing arrives (phase 3b), when it becomes where lines are added and changed.
+A split transaction is one register row, showing "--Split--" in the category column and the transaction's total, as in Quicken. **Split (Ctrl+S)**, the context menu or a double-click opens the Split window: each line's category or transfer account, memo and amount, and the total. Step 4 will add line editing.
 
 Go to Matching Transfer on a split with one transfer line jumps straight to the other side. With several, it opens the Split window on the first transfer line; arrow keys pick one, and Enter, Ctrl+X or Go to Transfer follows it, while Escape cancels. Arriving at a split from the other side selects the transaction, and the status bar names the line, such as "Line 2 of 2 in this split".
 
@@ -65,18 +67,22 @@ The shell milestone covers account and transfer navigation and switching profile
 
 ## Register editing (phase 3b)
 
-Built from the [register prototype](../prototypes/register), saving through the ledger's single write path, so every rule is checked and every change goes into the edit history.
+### Available now
+
+Changes go through the [ledger write path](DATABASE.md#how-the-rules-are-enforced), which checks the rules and records edit history.
 
 - **Saving.** A ledger opens for editing. Each recorded transaction is saved at once; there is no File → Save. Only one copy of Hasten can have a ledger open: a second is told the ledger is in use. A `.lock` file beside the ledger marks it, and is cleared automatically if that copy of Hasten has crashed.
 - **Backups.** The first time a ledger opens each day, a copy goes to a `Backups` folder beside it, named for the ledger and the date, such as `Personal 2026-12-17.hasten`. The newest 10 are kept. Copies are told apart by an identity stored in each ledger, so another ledger with the same name, such as one created in its place, gets its own (`Personal 2026-12-17 (2).hasten`) and keeps its own 10. A file whose ledger can't be told, such as another database or a copy from before identities, is never counted or deleted.
 - **Columns.** Date, Num, Payee, Category, Memo, Clr, Payment, Deposit and Balance. Right-clicking the header ticks Num, Memo, Clr and Balance on or off, and chooses one Amount column instead of Payment and Deposit. The choice is remembered on that computer.
 - **Entry.** Inline in the row, with a blank row at the bottom for a new transaction (Ctrl+N). The current field is always open for typing, as in Quicken: clicking a field, or moving to it with the arrow keys, puts the cursor there with its text selected. Tab and Shift+Tab move between the transaction's fields, Enter records, Escape abandons the edit, and leaving an edited row asks to record it, discard it or stay. Ctrl+D deletes, after asking. Typing 12 in an amount means 12.00. Dates use Quicken's keys. A field that refuses what was typed, such as an amount that isn't one, beeps and stays open with the text to correct; until it's corrected the transaction can't be recorded, and leaving the row offers only to discard the changes or stay.
 - **Categories and transfers.** The category field completes over categories and then accounts, which become `[Account]` transfers; as in Quicken the bracket is never needed, and a category wins when names collide. ":" accepts the completed name, so C, h, a, r, :, C, a reaches "Charity:Cash Contrib". A light list of up to 10 matches opens as you type: Up and Down move through it, Tab or Enter takes an item, and Escape closes only the list. An unknown category offers to create it, as income for a deposit and an expense for a payment. A transfer creates its other side and keeps it in step: the amount always; a changed date or payee only where the two sides agreed, so a bank that posted it a day later or named it its own way keeps its record; and deletion. Moving a transfer to another account moves the other side, keeping its number, memo and tags. When the other side is cleared, reconciled or matched to a download, moving it, making the line a category or deleting the transfer is refused until it's changed in that account, so its statement record isn't lost (the warning that lets it go ahead comes in step 7). A new transfer to the account itself is refused; Quicken's opening balances, imported that way, stay editable. When the other side is one line of a split, or an investment action, the amount, date and category change there; from this side only the number, payee and memo do.
+- **Investments.** Investment actions stay read-only until phase 6; plain cash lines in investment accounts can be edited.
+
+### Planned editing features
+
 - **Splits.** The Split window becomes where lines are added and changed.
 - **Payee autofill.** Completes from payees used in the last 12 months and memorizes new ones. Choosing a payee fills its category and memo from its most recent transaction, or from Quicken's memorized payee if it has none; for a split, the lines' categories and memos. **Amounts are never filled in.**
 - **Undo and redo** through the edit history (decision 7): without limit, and surviving a restart.
-- **Investments.** Investment actions stay read-only until phase 6; plain cash lines in investment accounts can be edited.
-- File → New has no shortcut: creating a ledger is rare, and Ctrl+N is for a new transaction.
 
 ## Preferences and fixed behavior
 
