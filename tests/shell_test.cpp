@@ -3711,6 +3711,46 @@ private slots:
         QVERIFY(next.close());
     }
 
+    void disconnectReenablesFeedActions()
+    {
+        QTemporaryDir dir;
+        const auto path = dir.filePath(QStringLiteral("Disconnect.hasten"));
+        {
+            core::Database db(path.toStdString());
+            core::Ledger ledger(db);
+            db.exec("INSERT INTO feed_connection(id,kind,credential_name,created) VALUES('p','simplefin','cred','2026-01-01T00:00:00Z');"
+                    "INSERT INTO feed_sync VALUES('p',strftime('%Y-%m-%dT%H:%M:%SZ','now'))");
+        }
+        std::atomic<int> removed{0};
+        MainWindow window;
+        window.setFeedServices({[](const auto& c, core::Date, core::Date) {
+            feedclient::FeedDownload download;
+            download.batch.provider = c.id;
+            return download;
+        }, {}, [&](const auto&) { ++removed; }, {}});
+        QVERIFY(window.openLedger(path));
+        auto* download = window.findChild<QAction*>(QStringLiteral("downloadNow"));
+        auto* disconnect = window.findChild<QAction*>(QStringLiteral("disconnectFeed"));
+        QVERIFY(download->isEnabled() && disconnect->isEnabled());
+        QTimer answer;
+        answer.callOnTimeout([&] {
+            if (auto* input = qobject_cast<QInputDialog*>(QApplication::activeModalWidget())) {
+                input->setTextValue(QStringLiteral("p"));
+                input->accept();
+            } else if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+                       box && box->text().contains(QStringLiteral("Disconnect p?"))) {
+                box->button(QMessageBox::Yes)->click();
+            }
+        });
+        answer.start(5);
+        disconnect->trigger();
+        QTRY_COMPARE(removed.load(), 1);
+        QTRY_VERIFY(download->isEnabled());
+        answer.stop();
+        QVERIFY(!disconnect->isEnabled());
+        QVERIFY(window.close());
+    }
+
     void firstDownload()
     {
         QTemporaryDir dir;

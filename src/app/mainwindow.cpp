@@ -1500,6 +1500,7 @@ void MainWindow::disconnectFeed()
             cached_.erase(connection.id);
             statusBar()->showMessage(tr("Disconnected. Local history was kept."), 8000);
         }
+        updateFeed();
         updateHistory();
     });
     thread->start();
