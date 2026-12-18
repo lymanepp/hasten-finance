@@ -64,7 +64,7 @@ Use the [register design](SHELL.md#register-editing-phase-3b) for behavior. Comp
 
 - [x] **Register column widths.** At 200% scaling (Kubuntu, 1920×1080) the Payee column is cut short while Memo stays empty. Share the spare width between Payee and Memo, remember widths the user sets, and check every scaling level on Linux and Windows.
 - [ ] **Date format in preferences.** The register shows ISO dates (2026-01-02) while Go to Date uses the system's short format. Add a date-format preference (system short format or ISO) used everywhere dates are shown or typed. Until then the current formats stay.
-- [x] Apply [fixed register behavior](SHELL.md#preferences-and-fixed-behavior) for reconciled rows, capitalization and warnings about unusual dates, reused check numbers, account moves and reconciled changes. Preserve invalid draft protection.
+- [x] Apply [fixed register behavior](SHELL.md#preferences-and-fixed-behavior) for reconciled rows, capitalization and warnings about unusual dates, reused check numbers, account moves and reconciled changes. Preserve invalid draft protection. Built, except the account-move warning, which comes with moving a transaction to another account.
 - [ ] Verify keyboard-only entry, search, editing and transfer navigation. Meet every [speed budget](DESIGN.md#speed) with the full data on both platforms and confirm entry is faster than in Quicken.
 
 Also track [account editing](DATABASE.md#account-details), [category merges and payee renaming](DATABASE.md#renaming) and cross-account search. The seven steps do not assign these to a specific implementation step.
