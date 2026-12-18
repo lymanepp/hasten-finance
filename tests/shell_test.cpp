@@ -994,6 +994,29 @@ private slots:
         QVERIFY(window.openLedger({}));
     }
 
+    // Steps 1-3 re-review: a transaction already in a ledger can total the
+    // smallest amount there is, from two lines that each fit. Its payment
+    // shows, with no overflow (which the sanitizers would catch).
+    void registerTotalLimits()
+    {
+        core::Database db(":memory:");
+        core::Ledger ledger(db);
+        ledger.write([](core::Database& file) {
+            file.exec(R"(
+                INSERT INTO account(id,name,kind) VALUES (1,'Checking','bank');
+                INSERT INTO category(id,name,kind) VALUES (1,'Big','expense');
+                INSERT INTO txn(id,account_id,date,payee) VALUES (1,1,'2025-01-02','Huge');
+                INSERT INTO split(id,txn_id,seq,category_id,amount) VALUES
+                  (1,1,0,1,-4611686018427387904),(2,1,1,1,-4611686018427387904);
+            )");
+        });
+        RegisterModel model(nullptr);
+        model.load(ledger, 1);
+        QCOMPARE(model.index(0, RegisterModel::Payment).data().toString(), QStringLiteral("92,233,720,368,547,758.08"));
+        QCOMPARE(model.index(0, RegisterModel::Deposit).data().toString(), QString{});
+        QCOMPARE(model.index(0, RegisterModel::Amount).data().toString(), QStringLiteral("-92,233,720,368,547,758.08"));
+    }
+
     void importFromMenu()
     {
         QTemporaryDir dir;
