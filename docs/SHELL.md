@@ -15,7 +15,7 @@ The File menu holds:
 - **New…** (Ctrl+N): a name and folder (`Documents/Hasten` by default), starting from an empty ledger or from Quicken data. A Quicken start imports a QIF export, checks it and, given Quicken's reports, compares balances and holdings, all before anything is saved. An existing file is never replaced.
 - **Open…** (Ctrl+O): any ledger. It opens for editing, with that day's backup (below); the register itself is read-only until editing arrives.
 - **Import…**: transactions into the open ledger, from files and downloads. Inactive until Phase 4. Converting from Quicken belongs to New.
-- **Recent ledgers**: up to nine, newest first, numbered for Alt+F then a digit. Names show without ".hasten", with the folder added when two share a name; the open ledger is ticked and the full path is the tip. Choosing a missing one offers to remove it from the list.
+- **Recent ledgers**: up to nine, newest first, numbered for Alt+F then a digit. Names show without ".hasten", with the folder added when two share a name (as much of it as tells them apart, such as `Old/Family`); the open ledger is ticked, and stays ticked when another fails to open and the full path is the tip. Choosing a missing one offers to remove it from the list.
 - **Exit**: Ctrl+Q on Linux, Alt+F4 on Windows.
 
 At launch the most recent ledger reopens, on the account last viewed in it. A file named on the command line opens instead. With neither, as on the first run, the sample accounts show.

@@ -209,6 +209,15 @@ The database tests use synthetic records. [Ledger scenarios](../tests/database_t
 
 **Verification on 2026-12-17.** Linux Docker passed 31/31 tests in both `tools/dev/run test debug` and `tools/dev/run test checked`, and 33/33 in `tools/dev/run test release`. The desktop tests use synthetic exports. A fresh command-line import of the reference export reproduced the [documented comparison](DATABASE.md#the-validator), including the missing price, and two imports of it were identical in all 647,351 rows. A later export changed two account balances, including a linked cash balance. Use reports from the same snapshot when comparing that export.
 
+**Reopened and fixed on 2026-12-17** after the [steps 1–3 review](PHASE_3B_STEPS_1_3_REVIEW.md), with a permanent test for each case in `tests/import_test.cpp`. The checks had passed what was wrong or failed what was right. A false failure matters too, because the import dialog won't save a ledger whose checks fail. Now:
+- A second security that shares a ticker needs its own price.
+- A quote revised the same day is checked as its latest price.
+- A quote for a symbol no security has must be on the review list.
+- A balance report row with an amount and no account name is refused, and so is a portfolio row with a value and no shares.
+- Each record's original text is compared with the file, line by line.
+
+The reference export and reports give the same results as before.
+
 ### Phase 3a: Application shell and navigation
 
 Build the account list and read-only register first. Follow linked transfers in either direction and restore the original selection with Back. The [shell design](SHELL.md) covers split transfers, keyboard profiles and acceptance checks. **Done when** those checks pass on Linux and Windows.

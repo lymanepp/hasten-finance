@@ -6,6 +6,7 @@
 #include "core/qif_import.h"
 #include "core/sha256.h"
 
+#include <algorithm>
 #include <map>
 #include <numeric>
 #include <regex>
@@ -131,8 +132,14 @@ BalanceReport readBalanceReport(std::string_view csv)
     report.asOf = reportDate(rows[0][0], "Account Balances");
     for (std::size_t i = 1; i < rows.size(); ++i) {
         const auto& row = rows[i];
-        if (row.size() < 2 || row[1].empty())
+        if (row.size() < 2 || row[1].empty()) {
+            // An amount with no account name would be left out of the check.
+            for (std::size_t c = 2; c < row.size(); ++c)
+                if (!row[c].empty())
+                    throw std::runtime_error("Account Balances report: an amount with no account name on row "
+                                             + std::to_string(i + 1));
             continue;
+        }
         if (row[1].starts_with("TOTAL") || row[1].starts_with("OVERALL TOTAL"))
             continue;
         const auto value = row.size() < 3 ? std::string_view{} : std::string_view(row[2]);
@@ -208,6 +215,9 @@ PortfolioReport readPortfolioReport(std::string_view text)
             report.accounts.back().holdings.push_back({name, *quantity, *price});
         } else if (balance.empty()) {
             report.accounts.push_back({name, std::nullopt, {}});
+        } else {
+            // A value with no shares would be left out of the check.
+            throw std::runtime_error("Portfolio Value report: a value with no shares on row " + std::to_string(i + 1));
         }
     }
     if (report.accounts.empty())
@@ -374,6 +384,27 @@ Check everyRecord(Database& db, const qif::File& file)
     check.summary.push_back(count("QIF records", records) + ", source records kept " + std::to_string(kept));
     if (kept != records)
         fail("Source records kept " + std::to_string(kept) + ", expected " + std::to_string(records));
+    {
+        // And each is the file's own text, at its own line.
+        std::vector<std::pair<int64_t, std::string>> expected, stored;
+        const auto add = [&](const auto& list) {
+            for (const auto& record : list)
+                expected.emplace_back(record.source.line, record.source.text);
+        };
+        add(file.accounts), add(file.categories), add(file.tags), add(file.securities), add(file.prices);
+        add(file.transactions);
+        for (const qif::Memorized& each : file.memorized)
+            expected.emplace_back(each.transaction.source.line, each.transaction.source.text);
+        for (Statement q = db.prepare("SELECT line, text FROM source_line"); q.step();)
+            stored.emplace_back(q.integer(0), q.text(1));
+        std::sort(expected.begin(), expected.end());
+        std::sort(stored.begin(), stored.end());
+        if (expected != stored) {
+            const auto [mine, theirs] = std::mismatch(expected.begin(), expected.end(), stored.begin(), stored.end());
+            const int64_t line = mine != expected.end() ? mine->first : theirs != stored.end() ? theirs->first : 0;
+            fail("A source record differs from the QIF, near line " + std::to_string(line));
+        }
+    }
 
     // Every transaction, by its line in the file: right account, right amount.
     std::map<int64_t, std::tuple<std::string, int64_t, std::string, std::optional<int64_t>, std::string>> stored;
@@ -475,28 +506,58 @@ Check everyRecord(Database& db, const qif::File& file)
         fail(std::string("Cannot compare normalized lines: ") + error.what());
     }
 
-    // Every price, by symbol (or name) and date, with the same value. The
-    // security is looked up first so each price is one primary-key read.
-    std::map<std::string, int64_t> security;
-    {
-        Statement q = db.prepare("SELECT id, name, symbol FROM security");
-        while (q.step()) {
-            if (!q.text(2).empty())
-                security[fold(q.text(2))] = q.integer(0);
-            security.emplace(fold(q.text(1)), q.integer(0));
+    // Every price, by date, on each security it names: by symbol, every
+    // security in the file with that symbol, even one whose symbol had to be
+    // dropped because another has it too; else the security of that name.
+    // A day's price is the last one given for it; one for a symbol no
+    // security has is on the review list instead.
+    std::map<std::string, int64_t> securityId;
+    for (Statement q = db.prepare("SELECT id, name FROM security"); q.step();)
+        securityId.emplace(fold(q.text(1)), q.integer(0));
+    std::map<std::string, std::vector<int64_t>> bySymbol;
+    for (const qif::Security& each : file.securities) {
+        const auto id = securityId.find(fold(each.name));
+        if (!each.symbol.empty() && id != securityId.end()) {
+            auto& list = bySymbol[fold(each.symbol)];
+            if (std::find(list.begin(), list.end(), id->second) == list.end())
+                list.push_back(id->second);
         }
     }
+    const auto targetsOf = [&](const qif::Price& each) {
+        if (const auto found = bySymbol.find(fold(each.symbol)); found != bySymbol.end())
+            return found->second;
+        if (const auto named = securityId.find(fold(each.symbol)); named != securityId.end())
+            return std::vector<int64_t>{named->second};
+        return std::vector<int64_t>{};
+    };
+    std::map<std::pair<int64_t, std::string>, int64_t> latest;
+    for (const qif::Price& each : file.prices) {
+        if (each.price)
+            for (const int64_t id : targetsOf(each))
+                latest[{id, isoDate(each.date)}] = *each.price;
+    }
     Statement price = db.prepare("SELECT price FROM price WHERE security_id = ?1 AND date = ?2");
-    int prices = 0, blank = 0;
+    Statement listed = db.prepare("SELECT 1 FROM review WHERE kind = 'unknown_price_symbol' AND detail = ?1");
+    int prices = 0, blank = 0, unknown = 0;
     for (const qif::Price& qifPrice : file.prices) {
+        const auto targets = targetsOf(qifPrice);
+        const std::string date = isoDate(qifPrice.date);
+        if (targets.empty()) {
+            ++unknown;
+            listed.bind(1, qifPrice.symbol + " " + date);
+            if (!listed.step())
+                fail("QIF line " + std::to_string(qifPrice.source.line) + ": price for an unknown symbol not on the review list");
+            listed.reset();
+            continue;
+        }
         if (!qifPrice.price) {
             ++blank;
             continue;
         }
-        bool ok = false;
-        if (const auto found = security.find(fold(qifPrice.symbol)); found != security.end()) {
-            price.bind(1, found->second).bind(2, isoDate(qifPrice.date));
-            ok = price.step() && price.integer(0) == *qifPrice.price;
+        bool ok = true;
+        for (const int64_t id : targets) {
+            price.bind(1, id).bind(2, date);
+            ok = ok && price.step() && price.integer(0) == latest[{id, date}];
             price.reset();
         }
         if (ok)
@@ -505,11 +566,17 @@ Check everyRecord(Database& db, const qif::File& file)
             fail("QIF line " + std::to_string(qifPrice.source.line) + ": price not imported");
     }
     const int64_t blankListed = db.queryInt("SELECT count(*) FROM review WHERE kind = 'blank_price'");
+    const int64_t unknownListed = db.queryInt("SELECT count(*) FROM review WHERE kind = 'unknown_price_symbol'");
     check.summary.push_back(count("QIF prices", static_cast<int64_t>(file.prices.size())) + ", imported "
                             + std::to_string(prices) + ", blank and on the review list "
-                            + std::to_string(blankListed) + " of " + std::to_string(blank));
+                            + std::to_string(blankListed) + " of " + std::to_string(blank)
+                            + ", for an unknown symbol and on the review list " + std::to_string(unknownListed)
+                            + " of " + std::to_string(unknown));
     if (blankListed != blank)
         fail("Blank prices on the review list " + std::to_string(blankListed) + ", expected " + std::to_string(blank));
+    if (unknownListed != unknown)
+        fail("Prices for unknown symbols on the review list " + std::to_string(unknownListed) + ", expected "
+             + std::to_string(unknown));
 
     // Accounts, securities, categories and tags by name.
     const auto names = [&](const char* sql) {
