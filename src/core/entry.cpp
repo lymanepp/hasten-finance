@@ -2,25 +2,91 @@
 #include "core/entry.h"
 
 #include <stdexcept>
+#include <vector>
 
 namespace core {
 namespace {
-// What kind of lines an existing transaction has.
-struct Shape {
-    std::int64_t account = 0, lines = 0, transfers = 0, invest = 0;
+std::string accountName(Database& db, std::int64_t id)
+{
+    auto query = db.prepare("SELECT name FROM account WHERE id = ?1");
+    query.bind(1, id);
+    return query.step() ? query.text(0) : std::string("another account");
+}
+
+// A transfer line and where its other side is.
+struct Line {
+    std::int64_t id = 0;
+    std::optional<std::int64_t> category, transfer, partner;
+    std::int64_t amount = 0;
+    std::string memo;
+    // The other side's transaction, and whether it can follow this one: it
+    // can't when it's one line of a split or an investment action.
+    std::int64_t partnerTxn = 0;
+    bool partnerFixed = false;
 };
 
-Shape shapeOf(Database& db, std::int64_t id)
+std::vector<Line> linesOf(Database& db, std::int64_t txn)
 {
-    auto query = db.prepare("SELECT t.account_id, "
-                            "(SELECT count(*) FROM split WHERE txn_id = t.id), "
-                            "(SELECT count(*) FROM split WHERE txn_id = t.id AND transfer_account_id IS NOT NULL), "
-                            "(SELECT count(*) FROM invest WHERE txn_id = t.id) "
-                            "FROM txn t WHERE t.id = ?1");
-    query.bind(1, id);
-    if (!query.step())
-        throw std::runtime_error("That transaction is no longer in the ledger.");
-    return {query.integer(0), query.integer(1), query.integer(2), query.integer(3)};
+    auto query = db.prepare(
+        "SELECT s.id, s.category_id, s.transfer_account_id, s.partner_id, s.amount, s.memo, p.txn_id, "
+        "  (SELECT count(*) FROM split WHERE txn_id = p.txn_id) > 1 "
+        "  OR EXISTS (SELECT 1 FROM invest WHERE txn_id = p.txn_id) "
+        "FROM split s LEFT JOIN split p ON p.id = s.partner_id WHERE s.txn_id = ?1 ORDER BY s.seq");
+    query.bind(1, txn);
+    std::vector<Line> lines;
+    while (query.step()) {
+        Line line;
+        line.id = query.integer(0);
+        if (!query.isNull(1))
+            line.category = query.integer(1);
+        if (!query.isNull(2))
+            line.transfer = query.integer(2);
+        if (!query.isNull(3))
+            line.partner = query.integer(3);
+        line.amount = query.integer(4);
+        line.memo = query.text(5);
+        line.partnerTxn = query.isNull(6) ? 0 : query.integer(6);
+        line.partnerFixed = query.integer(7) != 0;
+        lines.push_back(line);
+    }
+    return lines;
+}
+
+std::runtime_error fixedPartner(Database& db, const Line& line)
+{
+    return std::runtime_error("The other side of this transfer is part of a split or an investment action in "
+                              + accountName(db, *line.transfer) + ". Change it there.");
+}
+
+// Deletes a line's other side: its whole transaction, which is that one line.
+void removePartner(Database& db, const Line& line)
+{
+    if (!line.partnerTxn)
+        return;
+    if (line.partnerFixed)
+        throw fixedPartner(db, line);
+    db.prepare("DELETE FROM txn WHERE id = ?1").bind(1, line.partnerTxn).run();
+}
+
+// Creates the other side of a transfer line, in the other account.
+void addPartner(Database& db, std::int64_t split, std::int64_t account, const Entry& entry, const EntryLine& line)
+{
+    db.prepare("INSERT INTO txn (account_id, date, payee, memo) VALUES (?1, ?2, ?3, ?4)")
+        .bind(1, *line.transfer).bind(2, entry.date).bind(3, entry.payee).bind(4, entry.memo)
+        .run();
+    const auto txn = db.lastInsertId();
+    db.prepare("INSERT INTO split (txn_id, seq, transfer_account_id, partner_id, memo, amount) "
+               "VALUES (?1, 0, ?2, ?3, ?4, ?5)")
+        .bind(1, txn).bind(2, account).bind(3, split).bind(4, line.memo).bind(5, -line.amount)
+        .run();
+    db.prepare("UPDATE split SET partner_id = ?2 WHERE id = ?1").bind(1, split).bind(2, db.lastInsertId()).run();
+}
+
+// An unpaired transfer that stops being one leaves the review list.
+void resolveReview(Database& db, std::int64_t split)
+{
+    db.prepare("UPDATE review SET resolved = 1 WHERE split_id = ?1 AND kind = 'unpaired_transfer'")
+        .bind(1, split).run();
 }
 } // namespace
 
@@ -28,32 +94,89 @@ std::int64_t saveEntry(Ledger& ledger, const Entry& entry)
 {
     std::int64_t id = entry.id;
     ledger.write([&](Database& db) {
+        const auto& line = entry.line;
+        if (line && line->transfer && *line->transfer == entry.account)
+            throw std::runtime_error("A transfer has to go to another account.");
+        if (line && line->transfer) {
+            auto query = db.prepare("SELECT kind FROM account WHERE id = ?1");
+            query.bind(1, *line->transfer);
+            if (!query.step())
+                throw std::runtime_error("That account is no longer in the ledger.");
+        }
         if (id == 0) {
-            if (!entry.line)
+            if (!line)
                 throw std::runtime_error("A new transaction needs a line.");
             db.prepare("INSERT INTO txn (account_id, date, num, payee, memo) VALUES (?1, ?2, ?3, ?4, ?5)")
                 .bind(1, entry.account).bind(2, entry.date).bind(3, entry.num).bind(4, entry.payee).bind(5, entry.memo)
                 .run();
             id = db.lastInsertId();
-            db.prepare("INSERT INTO split (txn_id, seq, category_id, memo, amount) VALUES (?1, 0, ?2, ?3, ?4)")
-                .bind(1, id).bind(2, entry.line->category).bind(3, entry.line->memo).bind(4, entry.line->amount)
+            db.prepare("INSERT INTO split (txn_id, seq, category_id, transfer_account_id, memo, amount) "
+                       "VALUES (?1, 0, ?2, ?3, ?4, ?5)")
+                .bind(1, id).bind(2, line->category).bind(3, line->transfer).bind(4, line->memo).bind(5, line->amount)
                 .run();
+            if (line->transfer)
+                addPartner(db, db.lastInsertId(), entry.account, entry, *line);
             return;
         }
-        const Shape shape = shapeOf(db, id);
-        if (shape.account != entry.account)
+
+        auto old = db.prepare("SELECT account_id, date, payee, EXISTS (SELECT 1 FROM invest WHERE txn_id = ?1) "
+                              "FROM txn WHERE id = ?1");
+        old.bind(1, id);
+        if (!old.step())
+            throw std::runtime_error("That transaction is no longer in the ledger.");
+        if (old.integer(0) != entry.account)
             throw std::runtime_error("That transaction belongs to another account.");
-        if (shape.invest)
+        if (old.integer(3))
             throw std::runtime_error("Investment transactions can't be changed yet.");
+        const bool dateChanged = old.text(1) != entry.date;
+        const bool payeeChanged = old.text(2) != entry.payee;
+        auto lines = linesOf(db, id);
+
         db.prepare("UPDATE txn SET date = ?2, num = ?3, payee = ?4, memo = ?5 WHERE id = ?1")
             .bind(1, id).bind(2, entry.date).bind(3, entry.num).bind(4, entry.payee).bind(5, entry.memo)
             .run();
-        if (entry.line) {
-            if (shape.lines != 1 || shape.transfers != 0)
-                throw std::runtime_error("A split's or a transfer's lines can't be changed here.");
-            db.prepare("UPDATE split SET category_id = ?2, memo = ?3, amount = ?4 WHERE txn_id = ?1")
-                .bind(1, id).bind(2, entry.line->category).bind(3, entry.line->memo).bind(4, entry.line->amount)
-                .run();
+
+        if (line) {
+            if (lines.size() != 1)
+                throw std::runtime_error("A split's lines change in its Split window.");
+            Line& was = lines.front();
+            const bool sameTransfer = line->transfer && was.transfer == line->transfer;
+            if (sameTransfer) {
+                if (was.partnerTxn && was.partnerFixed && line->amount != was.amount)
+                    throw fixedPartner(db, was);
+                db.prepare("UPDATE split SET memo = ?2, amount = ?3 WHERE id = ?1")
+                    .bind(1, was.id).bind(2, line->memo).bind(3, line->amount).run();
+                if (was.partnerTxn && !was.partnerFixed)
+                    db.prepare("UPDATE split SET amount = ?2 WHERE id = ?1")
+                        .bind(1, *was.partner).bind(2, -line->amount).run();
+            } else {
+                if (was.transfer && !was.partnerTxn)
+                    resolveReview(db, was.id);
+                removePartner(db, was);
+                was.partnerTxn = 0; // Gone, so the header changes below skip it.
+                db.prepare("UPDATE split SET category_id = ?2, transfer_account_id = ?3, partner_id = NULL, "
+                           "memo = ?4, amount = ?5 WHERE id = ?1")
+                    .bind(1, was.id).bind(2, line->category).bind(3, line->transfer).bind(4, line->memo)
+                    .bind(5, line->amount)
+                    .run();
+                if (line->transfer)
+                    addPartner(db, was.id, entry.account, entry, *line);
+            }
+        }
+
+        // The other sides follow the date and payee.
+        for (const Line& each : lines) {
+            if (!each.partnerTxn || (!dateChanged && !payeeChanged))
+                continue;
+            if (each.partnerFixed) {
+                if (dateChanged)
+                    throw std::runtime_error("The other side of a transfer is part of a split or an investment "
+                                             "action in " + accountName(db, *each.transfer)
+                                             + ", so the date has to change there.");
+                continue; // A split there has its own payee.
+            }
+            db.prepare("UPDATE txn SET date = ?2, payee = ?3 WHERE id = ?1")
+                .bind(1, each.partnerTxn).bind(2, entry.date).bind(3, entry.payee).run();
         }
     });
     return id;
@@ -62,13 +185,45 @@ std::int64_t saveEntry(Ledger& ledger, const Entry& entry)
 void deleteEntry(Ledger& ledger, std::int64_t id)
 {
     ledger.write([&](Database& db) {
-        const Shape shape = shapeOf(db, id);
-        if (shape.transfers)
-            throw std::runtime_error("A transfer can't be deleted yet.");
-        if (shape.invest)
+        auto query = db.prepare("SELECT EXISTS (SELECT 1 FROM invest WHERE txn_id = ?1) FROM txn WHERE id = ?1");
+        query.bind(1, id);
+        if (!query.step())
+            throw std::runtime_error("That transaction is no longer in the ledger.");
+        if (query.integer(0))
             throw std::runtime_error("Investment transactions can't be changed yet.");
+        for (const Line& line : linesOf(db, id))
+            removePartner(db, line);
         db.prepare("DELETE FROM txn WHERE id = ?1").bind(1, id).run();
     });
+}
+
+std::int64_t createCategory(Ledger& ledger, const std::string& path, const std::string& kind)
+{
+    std::int64_t id = 0;
+    ledger.write([&](Database& db) {
+        std::optional<std::int64_t> parent;
+        std::size_t start = 0;
+        while (true) {
+            const auto end = path.find(':', start);
+            const std::string name = path.substr(start, end == std::string::npos ? std::string::npos : end - start);
+            if (name.empty())
+                throw std::runtime_error("A category name can't be empty.");
+            auto found = db.prepare("SELECT id FROM category WHERE ifnull(parent_id, 0) = ?1 AND name = ?2");
+            found.bind(1, parent.value_or(0)).bind(2, name);
+            if (found.step()) {
+                id = found.integer(0);
+            } else {
+                db.prepare("INSERT INTO category (parent_id, name, kind) VALUES (?1, ?2, ?3)")
+                    .bind(1, parent).bind(2, name).bind(3, kind).run();
+                id = db.lastInsertId();
+            }
+            if (end == std::string::npos)
+                break;
+            parent = id;
+            start = end + 1;
+        }
+    });
+    return id;
 }
 
 } // namespace core

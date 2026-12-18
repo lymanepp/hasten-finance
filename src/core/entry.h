@@ -9,9 +9,11 @@
 
 namespace core {
 
-// One line of a simple transaction: a category (or none) and an amount.
+// One line of a simple transaction: a category, a transfer to another
+// account, or neither.
 struct EntryLine {
-    std::optional<std::int64_t> category; // Empty for an uncategorized line.
+    std::optional<std::int64_t> category;
+    std::optional<std::int64_t> transfer; // The other account.
     std::string memo;
     std::int64_t amount = 0; // Cents; negative for a payment.
 };
@@ -29,11 +31,20 @@ struct Entry {
 };
 
 // Saves a new or changed transaction and returns its ID. Throws
-// RefusedChange or std::runtime_error with nothing saved. Changing the line
-// of a transfer or a split isn't done here.
+// RefusedChange or std::runtime_error with nothing saved.
+//
+// A transfer keeps its other side in step: created with it, given its date,
+// payee and opposite amount, moved when the line goes to another account,
+// and deleted when the line stops being a transfer. When the other side is
+// a line of a split, or an investment action, it isn't changed from here:
+// only this side's number and memo, and the payee, can change.
 std::int64_t saveEntry(Ledger& ledger, const Entry& entry);
 
-// Deletes a transaction. A transfer, or an investment action, is refused.
+// Deletes a transaction, and the other side of each of its transfers.
 void deleteEntry(Ledger& ledger, std::int64_t id);
+
+// Creates a category from a path such as "Auto:Fuel", adding any missing
+// parent with the same kind, and returns its ID.
+std::int64_t createCategory(Ledger& ledger, const std::string& path, const std::string& kind);
 
 } // namespace core

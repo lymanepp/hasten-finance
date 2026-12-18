@@ -139,7 +139,7 @@ void testEntries()
     const auto logged = [&] { return db.queryInt("SELECT count(*) FROM change_log"); };
     const auto history = logged();
 
-    core::Entry entry{0, 1, "2024-05-02", "101", "Grocer", "weekly", core::EntryLine{1, "", -4250}};
+    core::Entry entry{0, 1, "2024-05-02", "101", "Grocer", "weekly", core::EntryLine{1, std::nullopt, "", -4250}};
     const auto id = core::saveEntry(ledger, entry);
     check(id > 0 && db.queryInt("SELECT count(*) FROM split WHERE txn_id = " + std::to_string(id)) == 1,
           "a new transaction is saved with its line");
@@ -147,7 +147,7 @@ void testEntries()
 
     entry.id = id;
     entry.payee = "Corner Grocer";
-    entry.line = core::EntryLine{std::nullopt, "", -5000};
+    entry.line = core::EntryLine{std::nullopt, std::nullopt, "", -5000};
     core::saveEntry(ledger, entry);
     check(db.queryInt("SELECT amount FROM split WHERE txn_id = " + std::to_string(id)) == -5000
               && db.queryInt("SELECT category_id IS NULL FROM split WHERE txn_id = " + std::to_string(id)) == 1,
@@ -164,28 +164,14 @@ void testEntries()
     check(refused && db.queryInt("SELECT count(*) FROM txn WHERE payee = 'Corner Grocer' AND date = '2024-05-02'") == 1,
           "an impossible date is refused and the transaction is unchanged");
 
-    // A transfer's line isn't changed here, and it can't be deleted yet.
+    // An existing transfer's memo changes without touching its other side.
     ledger.write([](Database& d) { addTransfer(d, -10000, 10000); });
-    core::Entry transfer{10, 1, "2024-03-01", "", "Card payment", "", core::EntryLine{1, "", -1}};
-    refused = false;
-    try {
-        core::saveEntry(ledger, transfer);
-    } catch (const std::exception&) {
-        refused = true;
-    }
-    check(refused && db.queryInt("SELECT amount FROM split WHERE id = 10") == -10000, "a transfer's line is left alone");
-    transfer.line.reset();
+    core::Entry transfer{10, 1, "2024-03-01", "", "Card payment", "", std::nullopt};
     transfer.memo = "paid in full";
     core::saveEntry(ledger, transfer);
-    check(db.queryInt("SELECT count(*) FROM txn WHERE id = 10 AND memo = 'paid in full'") == 1,
-          "but its memo can change");
-    refused = false;
-    try {
-        core::deleteEntry(ledger, 10);
-    } catch (const std::exception&) {
-        refused = true;
-    }
-    check(refused && db.queryInt("SELECT count(*) FROM txn WHERE id IN (10, 20)") == 2, "a transfer isn't deleted");
+    check(db.queryInt("SELECT count(*) FROM txn WHERE id = 10 AND memo = 'paid in full'") == 1
+              && db.queryInt("SELECT amount FROM split WHERE id = 20") == 10000,
+          "a transfer's memo can change");
 
     // Another account's transaction can't be saved through this one.
     entry.date = "2024-05-02";
@@ -205,10 +191,127 @@ void testEntries()
     check(ledger.violations().empty(), "the ledger is clean afterwards");
 }
 
+// Transfers typed in the register keep their other side in step.
+void testEntryTransfers()
+{
+    Database db(":memory:");
+    Ledger ledger(db);
+    setUp(ledger);
+    const auto q = [&](const std::string& sql) { return db.queryInt(sql); };
+    const auto refused = [&](const std::function<void()>& act) {
+        try {
+            act();
+        } catch (const std::exception&) {
+            return true;
+        }
+        return false;
+    };
+    // The other side of transaction `id`'s only line: its transaction.
+    const auto other = [&](std::int64_t id) {
+        return q("SELECT p.txn_id FROM split s JOIN split p ON p.id = s.partner_id AND p.partner_id = s.id "
+                 "WHERE s.txn_id = " + std::to_string(id));
+    };
+
+    core::Entry entry{0, 1, "2024-04-01", "", "To card", "", core::EntryLine{std::nullopt, 2, "", -2500}};
+    const auto id = core::saveEntry(ledger, entry);
+    auto side = other(id);
+    check(side > 0 && q("SELECT account_id FROM txn WHERE id = " + std::to_string(side)) == 2
+              && q("SELECT amount FROM split WHERE txn_id = " + std::to_string(side)) == 2500
+              && q("SELECT count(*) FROM txn WHERE id = " + std::to_string(side)
+                   + " AND date = '2024-04-01' AND payee = 'To card'") == 1,
+          "a new transfer creates its other side: the opposite amount, same date and payee");
+
+    entry.id = id;
+    entry.date = "2024-04-03";
+    entry.payee = "Card bill";
+    entry.line->amount = -3000;
+    core::saveEntry(ledger, entry);
+    check(other(id) == side && q("SELECT amount FROM split WHERE txn_id = " + std::to_string(side)) == 3000
+              && q("SELECT count(*) FROM txn WHERE id = " + std::to_string(side)
+                   + " AND date = '2024-04-03' AND payee = 'Card bill'") == 1,
+          "the other side follows the amount, date and payee");
+
+    entry.line->transfer = 3;
+    core::saveEntry(ledger, entry);
+    // (IDs are reused, so the card's side is looked for by account.)
+    check(q("SELECT count(*) FROM txn WHERE account_id = 2") == 0
+              && q("SELECT account_id FROM txn WHERE id = " + std::to_string(other(id))) == 3,
+          "moving the transfer to another account moves its other side");
+
+    entry.line->transfer.reset();
+    entry.line->category = 1;
+    core::saveEntry(ledger, entry);
+    check(q("SELECT count(*) FROM txn") == 1,
+          "a transfer that becomes a category leaves no other side");
+
+    entry.line->category.reset();
+    entry.line->transfer = 1;
+    check(refused([&] { core::saveEntry(ledger, entry); }), "a transfer to its own account is refused");
+
+    entry.line->transfer = 2;
+    core::saveEntry(ledger, entry);
+    side = other(id);
+    core::deleteEntry(ledger, id);
+    check(q("SELECT count(*) FROM txn WHERE id IN (" + std::to_string(id) + ", " + std::to_string(side) + ")") == 0,
+          "deleting a transfer deletes both sides");
+
+    // A card payment that is one line of a split in checking: from the
+    // card, only its number, memo and payee change.
+    ledger.write([](Database& d) {
+        d.exec("INSERT INTO txn (id, account_id, date, payee) VALUES (30, 1, '2024-05-01', 'Paycheck'), "
+               "(31, 2, '2024-05-01', 'Paycheck');"
+               "INSERT INTO split (id, txn_id, seq, category_id, transfer_account_id, partner_id, amount) VALUES "
+               "(30, 30, 0, 2, NULL, NULL, 50000), (31, 30, 1, NULL, 2, 32, -1000), (32, 31, 0, NULL, 1, 31, 1000);");
+    });
+    core::Entry card{31, 2, "2024-05-01", "", "Paycheck", "", core::EntryLine{std::nullopt, 1, "", 1500}};
+    check(refused([&] { core::saveEntry(ledger, card); }) && q("SELECT amount FROM split WHERE id = 32") == 1000,
+          "the amount of a split's transfer line isn't changed from the other side");
+    card.line->amount = 1000;
+    card.date = "2024-05-02";
+    check(refused([&] { core::saveEntry(ledger, card); }), "nor its date");
+    card.date = "2024-05-01";
+    card.payee = "Employer";
+    card.memo = "from pay";
+    core::saveEntry(ledger, card);
+    check(q("SELECT count(*) FROM txn WHERE id = 31 AND payee = 'Employer' AND memo = 'from pay'") == 1
+              && q("SELECT count(*) FROM txn WHERE id = 30 AND payee = 'Paycheck'") == 1,
+          "but its payee and memo do, leaving the split's own payee");
+    check(refused([&] { core::deleteEntry(ledger, 31); }) && q("SELECT count(*) FROM txn WHERE id = 31") == 1,
+          "and it isn't deleted from there");
+    core::Entry paycheck{30, 1, "2024-05-03", "", "Paycheck", "", std::nullopt};
+    core::saveEntry(ledger, paycheck);
+    check(q("SELECT count(*) FROM txn WHERE id = 31 AND date = '2024-05-03'") == 1,
+          "the split's date carries to the other side of its transfer line");
+    core::deleteEntry(ledger, 30);
+    check(q("SELECT count(*) FROM txn WHERE id IN (30, 31)") == 0, "deleting the split deletes that other side");
+
+    // An unpaired transfer from the import: once it becomes a category,
+    // it leaves the review list.
+    ledger.write([](Database& d) {
+        d.exec("INSERT INTO txn (id, account_id, date, payee) VALUES (40, 1, '2024-06-01', 'Lost');"
+               "INSERT INTO split (id, txn_id, seq, transfer_account_id, amount) VALUES (40, 40, 0, 2, -700);"
+               "INSERT INTO review (kind, txn_id, split_id, state, detail) "
+               "VALUES ('unpaired_transfer', 40, 40, '2 -700', 'line 0');");
+    }, Ledger::Mode::Bulk);
+    core::Entry lost{40, 1, "2024-06-01", "", "Lost", "", core::EntryLine{1, std::nullopt, "", -700}};
+    core::saveEntry(ledger, lost);
+    check(q("SELECT resolved FROM review WHERE split_id = 40") == 1 && ledger.violations().empty(),
+          "an unpaired transfer given a category leaves the review list");
+
+    // Categories created as typed, with any missing parent.
+    const auto tires = core::createCategory(ledger, "Car:Tires", "expense");
+    check(tires > 0 && q("SELECT count(*) FROM category WHERE name IN ('Car', 'Tires')") == 2
+              && core::createCategory(ledger, "car:tires", "expense") == tires,
+          "a category path creates its missing parents, and finds what exists");
+    check(refused([&] { core::createCategory(ledger, "Car:", "expense"); }), "an empty name is refused");
+    check(ledger.violations().empty(), "the ledger is clean afterwards");
+}
+
 int main()
 {
     testDailyBackup();
     testEntries();
+    testEntryTransfers();
     {
         Database db(":memory:");
         Ledger ledger(db);
