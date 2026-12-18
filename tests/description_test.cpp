@@ -138,6 +138,39 @@ int main()
     for (const char* blank : {"PAYPAL *", "TST*", "(Cash)", "AUTH 123456", "AUTH", "- ,", "****", "12/07 AUTH 110926"})
         expect(core::cleanDescription(blank).empty() ? "EMPTY" : "ok", "ok", std::string("never empty \"") + blank + '"');
 
+    // Complete labels go with their values, before standalone numbers are looked at.
+    cleans("SHOP Card Ending In ****1234", "SHOP");
+    cleans("SHOP Card Ending In XXXX1234", "SHOP");
+    cleans("SHOP Card Ending In X1234", "SHOP");
+    cleans("SHOP Virtual Account Number 110926", "SHOP");
+    cleans("SHOP Account Number 12/07", "SHOP");
+    cleans("SHOP Card Number 4321", "SHOP");
+    names("SHOP Card Ending In ****1234", "Shop");
+    names("SHOP Virtual Account Number 110926", "Shop");
+    cleans("SHOP Card Ending In", "SHOP Card Ending In");      // No value: not a complete label
+    cleans("SHOP Card Ending In FL", "SHOP Card Ending In FL");
+    cleans("Card Ending In 1234", "Card Ending In 1234");      // Never the first word
+    cleans("Card Ending In ****1234", "Card Ending In");
+
+    // Phones split over words, only in the NANP shape.
+    cleans("SHOP (800) 555-0123", "SHOP");
+    cleans("SHOP 800 555 0123", "SHOP");
+    cleans("SHOP 1 800 555 0123", "SHOP");
+    cleans("SHOP (800) 555 0123", "SHOP");
+    cleans("SHOP (800) 555-0123 FL", "SHOP FL");
+    names("SHOP (800) 555-0123", "Shop");
+    names("SHOP (800) 555-0123 FL", "Shop FL");
+    cleans("(800) 555-0123 SHOP", "(800) 555-0123 SHOP"); // Never the first word
+    // 123 can't be an area code (it starts with 1), so this is a street address and stays.
+    cleans("SHOP 123 456 7890", "SHOP 123 456 7890");
+    cleans("SHOP 800 155 0123", "SHOP 800 155 0123");       // Exchange can't start with 1
+    cleans("SHOP 800 555 012", "SHOP 800 555 012");
+    cleans("SHOP 800 555 01234", "SHOP 800 555 01234");
+    // Store numbers, ZIP codes and city/state stay.
+    cleans("WAREHOUSE CLUB #0351 FORT MYERS FL", "WAREHOUSE CLUB #0351 FORT MYERS FL");
+    cleans("SHOP STORE 1234 FORT MYERS FL 33901", "SHOP STORE 1234 FORT MYERS FL 33901");
+    cleans("SHOP 800 FORT MYERS FL", "SHOP 800 FORT MYERS FL");
+
     // Capitals.
     capitalizes("WAREHOUSE CLUB #0351 FORT MYERS FL", "Warehouse Club #0351 Fort Myers FL");
     capitalizes("SAM'S CLUB-WEST FT. MYERS FL", "Sam's Club-West Ft. Myers FL");
