@@ -1,11 +1,13 @@
 # Database design
 
-**Status: approved on 2026-12-17** (the principles and the enforcement, reconciliation and precision choices on 2026-12-16). From here the schema changes only through numbered, tested migrations; migration 1 is frozen.
+[Implementation plan](PLAN.md) · [System design](DESIGN.md) · [Current schema](../src/core/sql/schema.sql)
+
+The ledger design was approved on 2026-12-17. Change the schema only through numbered, tested migrations. The schema snapshot describes current storage. Decisions below also cover future work on undo, account editing, feeds and lots.
 
 ## Principles
 
 - **It works like Quicken.** Every transaction belongs to one account. Its split lines each carry a category, a transfer to another account, or neither. Categories are a list, not accounts; there are no debits or credits anywhere. This is single entry with linked transfers.
-- **Nothing that can be computed is stored.** Transaction totals, account balances and holdings are all computed. Lots are the exception: which shares a sale used is a choice, and shares moved in keep an original date and cost that no transaction shows, so lots are stored (decision 4). Computing them is fast enough (see the speed table in the plan), and stored totals are a common source of wrong balances.
+- **Nothing that can be computed is stored.** Transaction totals, account balances and holdings are all computed. Lots are the exception: which shares a sale used is a choice, and shares moved in keep an original date and cost that no transaction shows, so Phase 6 will store lots (decision 4). Computing them is fast enough (see the [speed table](DESIGN.md#speed)), and stored totals are a common source of wrong balances.
 - **Exact numbers.** Money is whole cents. Share quantities and prices are whole millionths (6 decimal places, the most the reference export uses). All are 64-bit integers.
 - **Dates are ISO text,** `YYYY-MM-DD`, which sort correctly and stay readable in any SQLite tool.
 - **Imported rows keep their source.** Each one points to the original QIF text.
@@ -46,7 +48,7 @@ erDiagram
 | `review` | The importer's exception list: kind, transaction, line and the line's state when listed, detail, resolved flag | An open item excuses the matching violation. For a rule about one line (a transfer), it names the line and excuses it only while the line's account and amount are unchanged, so a new problem in the same transaction is still refused |
 | `feed_item`, `feed_match` | Phase 4: raw bank-feed data, untouched, and its link to your transaction | One row per local account, provider and provider transaction ID; each item matches at most one transaction |
 | `ledger_identity` | One random identity per ledger, made when the ledger is created or upgraded (migration 4); a copy of the file keeps it | One row. Tells a ledger's daily backups from another ledger's with the same name, such as one created in its place |
-| `change_log` | Every insert, update and delete of what you enter (accounts, categories, tags, transactions, lines, tag assignments, investment details, securities, memorized payees with their lines and tags, reconciliations), as before-and-after JSON, grouped by user action | Written by triggers, so no edit is missed. Since migration 2 it also logs review items, confirmed bank matches, each transaction's link to its import record and every deleted price, so undoing a deletion brings back what was deleted with it (architecture review, finding 4). Not logged: imports (bulk writes), bank-feed items, import records, and prices added or corrected automatically |
+| `change_log` | Every insert, update and delete of what you enter (accounts, categories, tags, transactions, lines, tag assignments, investment details, securities, memorized payees with their lines and tags, reconciliations), as before-and-after JSON, grouped by user action | Written by triggers, so no edit is missed. Since migration 2 it also logs review items, confirmed bank matches, each transaction's link to its import record and every deleted price, so undoing a deletion brings back what was deleted with it. Not logged: imports (bulk writes), bank-feed items, import records, and prices added or corrected automatically |
 | `txn_search` | Full-text index of payees and memos (SQLite FTS5) | Kept in step by triggers; rebuilt once after a bulk write |
 
 **Import records are permanent** (approved 2026-12-17, to revisit if the size ever matters). `import_file` and `source_line` stay after the import, so a question about any old transaction can be answered from its original text years later, even if the QIF file is gone. The bank-file imports of phase 4 (OFX, QFX, CSV) use the same two tables. The cost is at most the size of the imported files, about 13 MB for the reference export. A later "forget import sources" command can remove the text if that ever matters.
@@ -68,7 +70,7 @@ An investment transaction is an ordinary `txn` with split lines for its cash, pl
 | `XIn`, `XOut`, `ContribX`, `WithdrwX`, `Cash` | transfer or category line | none |
 | `Grant`, `Vest`, `Exercise`, `Expire` | as their cash fields say | as their quantity fields say; detail kept in `invest` |
 
-**Lots are stored,** as Quicken keeps them (decision 4). **Cash-sweep funds** have the cash-equivalent flag, so their income counts as cash and they need no purchase.
+**Lot storage** is planned for [Phase 6](INVESTMENTS.md#lots-and-cost-basis). **Cash-sweep funds** have the cash-equivalent flag, so their income counts as cash and they need no purchase.
 
 ## How the rules are enforced
 
@@ -82,7 +84,7 @@ SQLite can check one row at a time (constraints and triggers), but it can't chec
 
    A **bulk write**, such as an import, skips the edit history and the search index's row-by-row updates, then rebuilds the index once. It turns both off and back on inside its own transaction, so a failure or a crash can't leave them off.
 
-This means a bug in the interface can't save a bad transaction. A different program writing to the file directly (such as an SQLite browser) could; the daily check would then report it. The alternative is to route every write through `INSTEAD OF` triggers on views that take a whole change as JSON, so even outside programs are refused. That is stricter, but it is much more SQL and is harder to change. **Approved:** the view plus the single write path. Phase 1 proves it by trying to save unbalanced, orphaned and half-finished changes in tests.
+This means a bug in the interface can't save a bad transaction. A different program writing to the file directly (such as an SQLite browser) could; the daily check would then report it. The alternative is to route every write through `INSTEAD OF` triggers on views that take a whole change as JSON, so even outside programs are refused. That is stricter, but it is much more SQL and is harder to change. **Approved:** the view plus the single write path. Phase 1 tests prove it by trying to save unbalanced, orphaned and half-finished changes.
 
 ## Schema files and upgrades
 
@@ -100,10 +102,12 @@ Migration 1 was changed in place until the design was approved on 2026-12-17, wh
 
 **Migration 3** adds a reconciliation's completion time to its edit history, so undoing a deleted reconciliation restores the original time. History written before the upgrade keeps its rows as they were.
 
-**Opening files safely** ([architecture review](ARCHITECTURE_REVIEW.md), findings 1 and 2):
+**Migration 4** assigns a random ledger identity. Daily backups inherit that identity. Hasten counts and rotates copies only when the identity matches and is nonempty.
+
+### Opening files safely
 
 - **Checking** (`validate`, `report`) opens the file read-only and reads one consistent snapshot. It never upgrades, so a version 1 file can be checked as it is.
-- **Editing** upgrades an older file, after saving a backup beside it.
+- **Editing** saves a separate `<ledger>.before-upgrade-<version>` snapshot with `VACUUM INTO` before migrating an older ledger. If the name is taken, the new snapshot gets a distinct suffix. Upgrade snapshots remain outside daily rotation.
 - **Importing** builds the new file in a hidden folder beside the destination and moves it into place only when complete and closed, without replacing an existing file. A refused or failed import leaves nothing behind. Moving it into place uses a hard link, so the destination's disk must support them (most do; some USB sticks and network drives don't).
 - **A report** is written to a temporary file and replaces the old one only when complete. It refuses to write over any of its inputs or the database's SQLite companion files (`-wal`, `-shm`, `-journal`), including through links.
 
@@ -111,16 +115,16 @@ Migration 1 was changed in place until the design was approved on 2026-12-17, wh
 
 ## The eight decisions from the plan
 
-| # | Decision | Proposal |
+| # | Decision | Approved behavior |
 | --- | --- | --- |
-| 1 | Bookkeeping model | **Decided:** like Quicken, single entry with linked transfers |
-| 2 | Where totals live | **Approved:** computed from split lines, never stored. Nothing can disagree. On the reference file, every account's balance takes about 50 ms and the largest register with running balances about 20 ms (see the plan's speed table). If ten times the data needs it, a summary per account and month kept by triggers, which the daily check compares with a fresh calculation |
-| 3 | Transfers inside splits | **Approved:** a split line can be a transfer, and every transfer line has its own partner line on the other side, paired one to one. Unlike Quicken, lines are never combined: a paycheck sending an employee contribution and an employer match to a 401(k) gives the 401(k) one transaction with two lines. The importer splits Quicken's combined lines to match |
-| 4 | Investments | Ordinary transactions plus an `invest` row (above). **Approved:** shares and prices in millionths, and lots stored as Quicken keeps them (phase 6 migration). A `lot` row for each acquisition (purchase, reinvestment, shares moved in, grant or vest) holds its transaction, security, shares, cost and original acquisition date, which can be earlier than the transaction for shares moved from another account. A `lot_use` row records how many shares each sale or removal took from which lot: your specific-lot choice, or else filled in by the account's method (first in, first out by default, or average cost) and kept. Rules: a sale's lot shares add up to the shares sold, no lot gives more than it has left, and a lot belongs to the sale's security and account. A stock split adjusts each open lot's shares and per-share cost. Quicken's lot choices aren't in its QIF export, so the importer assigns lots first in, first out and lists taxable sales for checking against Quicken or the 1099-B |
-| 5 | Editing reconciled transactions | **Approved:** allowed after a warning. The edit is logged, and the reconciliation check shows which statement no longer adds up |
-| 6 | Bank-feed matching | **Approved:** raw items kept untouched in `feed_item`, unique by local account, provider and provider transaction ID. A match links an item to a transaction and never changes what you typed. Renaming rules (phase 4) turn a bank description into the payee shown in the register, and can set the category; the raw description stays in `feed_item`. Renaming a downloaded payee creates its rule at once, without a confirmation; rules are listed and can be edited or removed. Payee names learned while matching, as in the plan's matching rules, become suggested rules |
-| 7 | History and undo | **Approved:** triggers write every change to what you enter to `change_log`, grouped by user action; undo replays a group backwards, newest change first, so a line is restored before its tag assignments. A tag assignment's log row names the line in `row_id` and both keys in its JSON. Kept forever, so undo and redo go back without limit, in order, and survive closing the app. Undoing one old change while keeping later ones is left for later: it is safe only when nothing later touched the same rows |
-| 8 | Upgrades | **Approved:** `PRAGMA user_version` holds the schema number. Numbered upgrade scripts run in order, after an automatic backup with `VACUUM INTO` |
+| 1 | Bookkeeping model | Like Quicken, single entry with linked transfers |
+| 2 | Where totals live | Compute totals from split lines. See [speed measurements and budgets](DESIGN.md#speed) before considering stored summaries. |
+| 3 | Transfers inside splits | A split line can be a transfer, and every transfer line has its own partner line on the other side, paired one to one. Unlike Quicken, lines are never combined: a paycheck sending an employee contribution and an employer match to a 401(k) gives the 401(k) one transaction with two lines. The importer splits Quicken's combined lines to match |
+| 4 | Investments | Use an ordinary transaction plus an `invest` row. Store shares and prices in millionths. The [Phase 6 lot design](INVESTMENTS.md#lots-and-cost-basis) adds explicit acquisitions and sale allocations. |
+| 5 | Editing reconciled transactions | Step 7 of Phase 3b adds a warning before editing. The edit is logged. Phase 4 will identify statements that no longer balance. |
+| 6 | Bank-feed matching | Raw items kept untouched in `feed_item`, unique by local account, provider and provider transaction ID. A match links an item to a transaction and never changes what you typed. Renaming rules (phase 4) turn a bank description into the payee shown in the register, and can set the category; the raw description stays in `feed_item`. Renaming a downloaded payee creates its rule at once, without a confirmation; rules are listed and can be edited or removed. Payee names learned while matching, as in the plan's matching rules, become suggested rules |
+| 7 | History and undo | Triggers write every change to what you enter to `change_log`, grouped by user action; undo replays a group backwards, newest change first, so a line is restored before its tag assignments. A tag assignment's log row names the line in `row_id` and both keys in its JSON. Kept forever, so undo and redo go back without limit, in order, and survive closing the app. Undoing one old change while keeping later ones is left for later: it is safe only when nothing later touched the same rows |
+| 8 | Upgrades | `PRAGMA user_version` holds the schema number. Numbered upgrade scripts run in order, after an automatic backup with `VACUUM INTO` |
 
 ## Phase 4: linking feed accounts and handling downloads
 
@@ -181,6 +185,8 @@ Hasten replaces the uses of Quicken that matter here, not all of Quicken. Its ot
 
 ## Importing QIF
 
+The reference export spans more than 30 years, about 62,000 transactions and 140,000 prices. Preserve fractional quotes such as `20 1/4`, blank prices and space-padded dates with an apostrophe for years from 2000. Flag ambiguous transfers, incomplete share additions and possible duplicates for review.
+
 What the reference export contains, and how each part maps:
 
 | QIF | Becomes |
@@ -219,7 +225,7 @@ What the reference export contains, and how each part maps:
 The desktop import dialog runs the checks on a closed, staged database reopened for inspection. It requires the first three checks to pass before saving. It runs the last two when the user selects the corresponding reports and shows any differences before publication. The command-line validator uses the same checks.
 
 1. **It's the same file:** the QIF's SHA-256 equals the one recorded at import. A different export is reported as such, and the other checks still run, so two exports can be compared on purpose.
-2. **Every record is accounted for:** each QIF transaction, price and security was imported or is on the review list. Each transaction appears exactly once, with the same account, date, payee, memo, number, cleared status and void flag, and for investments the same action, security, shares, price, commission and split ratio. Its lines (amounts, categories, transfer accounts and partners, memos and tags, in order) must equal those of a fresh import of the same file in memory. The fresh import catches a line moved between categories that keeps every total, but not a mistake the importer makes every time; the checks against Quicken's reports below do.
+2. **Every record is accounted for:** each QIF transaction, price and security was imported or is on the review list. Each transaction appears exactly once, with the same account, date, payee, memo, number, cleared status and void flag, and for investments the same action, security, shares, price, commission and split ratio. Its lines (amounts, categories, transfer accounts and partners, memos and tags, in order) must equal those of a fresh import of the same file in memory. The fresh import catches a line moved between categories that keeps every total, but not a mistake the importer makes every time; the checks against Quicken's reports below do. Source line numbers and text must match the export. Check the latest price for each date on every security sharing a ticker. Unknown symbols must appear on the review list.
 3. **The database's own rules hold:** `violations` is empty.
 4. **Balances match Quicken:** account balances on a given date equal Quicken's Account Balances report, saved as CSV. Investment balances there are market value, so they also need the security prices on that date. Every account in the report must match to the cent, and every other account must be zero.
 5. **Shares and cash match Quicken:** each investment account's share counts (to the 4 decimals Quicken shows) and cash equal the Portfolio Value report, saved as tab-separated text, and investment accounts not in it hold nothing. Older Quicken versions can keep an investment account's cash in a linked bank account and report that account's balance as the cash; QIF doesn't record the link, so a cash figure that equals exactly one other account's balance is accepted and listed. Prices that differ are listed but don't fail the check, since they come from Quicken's price history rather than the import.

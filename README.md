@@ -4,7 +4,7 @@
 
 Hasten is a fast, private, open-source alternative to Quicken for Linux and Windows. It is being built to hold decades of history, work offline, and never make you wait.
 
-> **Read-only preview.** The app reopens the ledger you used last, or shows sample accounts the first time. Use File → New to start a ledger, File → Open to open one, or pick a recent ledger from the File menu. Drag Accounts to either side or choose a docking position under View. Select a transfer and press Ctrl+Shift+X to follow it (also Ctrl+X with View → Keyboard shortcuts → Quicken Standard), then Alt+Left to return.
+> **Development preview.** Ctrl+N starts a transaction, Enter records it and Escape discards the draft. Split lines are still read-only. The app reopens the ledger you used last, or shows sample accounts the first time. Use File → New to start a ledger, File → Open to open one, or pick a recent ledger from the File menu. Drag Accounts to either side or choose a docking position under View. Select a transfer and press Ctrl+Shift+X to follow it (also Ctrl+X with View → Keyboard shortcuts → Quicken Standard), then Alt+Left to return.
 
 ## Import from Quicken
 
@@ -12,7 +12,7 @@ Choose **File → New…**, name the ledger, choose **My Quicken data** and sele
 
 Choose **Import**. Hasten checks the source, transactions and ledger rules, then shows any differences and items for review. Missing reports are listed as skipped. **Back** lets you change files and try again. **Cancel** discards the temporary ledger after the current step.
 
-Choose **Save and open** to keep the new ledger and inspect it read-only. Report differences require an explicit choice to save. Failed internal checks block saving. Existing ledgers are never overwritten.
+Choose **Save and open** to keep the new ledger and open it for editing. Report differences require an explicit choice to save. Failed internal checks block saving. Existing ledgers are never overwritten.
 
 ## What it will do
 
@@ -22,7 +22,7 @@ Choose **Save and open** to keep the new ledger and inspect it read-only. Report
 - Reports on spending, income and net worth
 - Your data in a standard SQLite file on your own computer, with CSV export
 
-See the [application shell and account navigation](docs/SHELL.md). See the [project plan](docs/PLAN.md) for the design and the order of work.
+Start with the [implementation plan](docs/PLAN.md) for current progress, the next milestone and links to the design documents. See [register controls](docs/SHELL.md) for keyboard shortcuts.
 
 ## Building
 

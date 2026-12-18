@@ -496,7 +496,7 @@ void testRepeatable()
     check(ledgerContents(second) != a, "the comparison notices a single changed memo");
 }
 
-// docs/PHASE_3B_STEPS_1_3_REVIEW.md, phase 2: six cases where the import
+// The phase 3b steps 1-3 review, phase 2: six cases where the import
 // checks passed what was wrong, or failed what was right. A false failure
 // matters as much as a missed one: the import dialog won't save a ledger
 // whose checks fail.
