@@ -4,7 +4,6 @@
 #include "core/dates.h"
 #include "core/money.h"
 
-#include <map>
 #include <string>
 #include <vector>
 
@@ -40,9 +39,10 @@ public:
     virtual FeedBatch fetchPosted(Date first, Date last) = 0; // Inclusive
 };
 
-// Bindings belong to this connection. Unlinked accounts stay out of the inbox.
-// Returns newly stored items. Matching to ledger entries is a separate step.
-using FeedBindings = std::map<std::string, std::int64_t>;
-std::size_t storeFeed(Database& db, const FeedBatch& batch, const FeedBindings& bindings);
+// Stores the batch's items for the accounts linked in feed_link under the
+// batch's provider; unlinked accounts stay out, and so do items posted
+// before the link's start date. Returns newly stored items. Matching to
+// ledger entries is a separate step.
+std::size_t storeFeed(Database& db, const FeedBatch& batch);
 
 } // namespace core

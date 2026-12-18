@@ -9,9 +9,10 @@ namespace core {
 namespace {
 
 // The tables the edit history logs, the only ones a replay may change.
-const char* const kLogged[] = {"account", "category", "feed_match", "invest", "memorized_line", "memorized_line_tag",
-                               "memorized_payee", "price", "reconciliation", "review", "security", "split",
-                               "split_tag", "tag", "txn"};
+const char* const kLogged[] = {"account", "category", "feed_ignore", "feed_link", "feed_match",
+                               "invest", "memorized_line", "memorized_line_tag",
+                               "memorized_payee", "price", "reconciliation", "rename_rule", "review", "security",
+                               "split", "split_tag", "tag", "txn"};
 
 std::string quoted(const std::string& name)
 {
@@ -245,6 +246,12 @@ std::string described(const std::string& table)
         return "a bank match";
     if (table == "invest")
         return "an investment action";
+    if (table == "feed_link")
+        return "a feed account link";
+    if (table == "feed_ignore")
+        return "an ignored download";
+    if (table == "rename_rule")
+        return "a renaming rule";
     if (table == "memorized_payee" || table == "memorized_line")
         return "a memorized payee";
     if (table == "review")

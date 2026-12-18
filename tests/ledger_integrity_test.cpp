@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Database guarantees from Phase 1 of docs/PLAN.md. No importer or UI.
 #include "core/balances.h"
+#include "core/history.h"
 #include "core/ledger.h"
 #include "core/schema.h"
 
@@ -488,6 +489,224 @@ void constraints()
     write(ledger, "UPDATE txn SET date='2000-02-29', cleared=2, void=0; UPDATE price SET price=0");
 }
 
+// Feed links, ignored items and renaming rules (migration 7).
+bool refuses(Ledger& ledger, std::string_view sql, Ledger::Mode mode = Ledger::Mode::Normal)
+{
+    try {
+        ledger.write([&](Database& db) { db.exec(sql); }, mode);
+    } catch (const std::exception&) {
+        return true;
+    }
+    return false;
+}
+
+bool undoRefused(Ledger& ledger, bool redo = false)
+{
+    try {
+        redo ? core::redo(ledger) : core::undo(ledger);
+    } catch (const std::runtime_error&) {
+        return true;
+    }
+    return false;
+}
+
+constexpr auto linkBase = R"(
+    INSERT INTO account(id,name,kind) VALUES(1,'Checking','bank'),(2,'Savings','bank');
+    INSERT INTO category(id,name,kind) VALUES(3,'Food','expense');
+    INSERT INTO feed_item VALUES(14,1,'P','first','2024-01-01',-2000,'A','raw A'),
+                                (15,1,'P','second','2024-01-02',-2000,'B','raw B');
+)";
+
+void links()
+{
+    // Constraints.
+    {
+        Database db(":memory:");
+        Ledger ledger(db);
+        write(ledger, linkBase);
+        write(ledger, "INSERT INTO feed_link VALUES('P','x',1,'2024-01-01'); INSERT INTO feed_link VALUES('P','y',2,'2024-02-29')");
+        write(ledger, "INSERT INTO feed_link VALUES('Q','x',1,'2024-01-01')"); // Another provider.
+        for (const char* sql : {
+                 "INSERT INTO feed_link VALUES('P','x',2,'2024-01-01')",      // key taken
+                 "INSERT INTO feed_link VALUES('P','z',1,'2024-01-01')",      // account has one per provider
+                 "INSERT INTO feed_link VALUES('P','z',9,'2024-01-01')",      // no such account
+                 "INSERT INTO feed_link VALUES('P','z',2,'2023-02-29')",      // not a date
+                 "INSERT INTO feed_link VALUES('P','z',2,'2024-1-1')",
+                 "INSERT INTO feed_link VALUES('','z',2,'2024-01-01')",
+                 "INSERT INTO feed_link VALUES('P','','2','2024-01-01')",
+                 "INSERT INTO feed_link VALUES('R','z',2,NULL)",
+                 "UPDATE feed_link SET start_date='nope'",
+                 "UPDATE feed_link SET account_id=2 WHERE external_account_id='x' AND provider='P'",
+                 "DELETE FROM account WHERE id=1",
+                 "INSERT INTO feed_ignore VALUES(99)",
+                 "INSERT INTO rename_rule(pattern,match_kind,payee) VALUES('','exact','Cafe')",
+                 "INSERT INTO rename_rule(pattern,match_kind,payee) VALUES('CAFE','exact','')",
+                 "INSERT INTO rename_rule(pattern,match_kind,payee) VALUES('CAFE','contains','Cafe')",
+                 "INSERT INTO rename_rule(pattern,match_kind,payee,category_id) VALUES('CAFE','exact','Cafe',99)"}) {
+            require(refuses(ledger, sql), std::string("accepted ") + sql);
+        }
+        write(ledger, "INSERT INTO feed_ignore VALUES(14)");
+        write(ledger, "INSERT INTO rename_rule(pattern,match_kind,payee,category_id) VALUES('Cafe','exact','The Cafe',3),"
+                      "('cafe','start','The Cafe',NULL)");
+        for (const char* sql : {"INSERT INTO rename_rule(pattern,match_kind,payee) VALUES('CAFE','exact','Other')",
+                                "INSERT INTO feed_ignore VALUES(14)",
+                                "DELETE FROM category WHERE id=3"})
+            require(refuses(ledger, sql), std::string("accepted ") + sql);
+    }
+
+    // Upgrading a version-6 file keeps its data and brings the new tables.
+    {
+        TemporaryBook book;
+        Rows original;
+        {
+            Database db(book.path);
+            for (std::size_t i = 0; i < 6; ++i)
+                db.exec(core::sql::kMigrations[i].text);
+            db.exec("PRAGMA user_version=6");
+            db.exec("PRAGMA application_id=" + std::to_string(0x4873746e));
+            db.exec(records);
+            original = snapshot(db);
+        }
+        Database db(book.path);
+        Ledger ledger(db);
+        require(db.queryInt("PRAGMA user_version") == core::kSchemaVersion && core::kSchemaVersion >= 7, "not upgraded");
+        const auto actual = snapshot(db);
+        for (const auto& [table, rows] : original)
+            require(actual.at(table) == rows, "upgrade to 7 changed " + table);
+        require(actual.at("feed_link").empty() && actual.at("rename_rule").empty(), "new tables not empty");
+        require(fs::exists(book.path + ".before-upgrade-6"), "no backup before the upgrade");
+        write(ledger, "INSERT INTO feed_link VALUES('P','x',1,'2024-01-01')");
+    }
+
+    // Undo and redo, for each table and each action.
+    {
+        Database db(":memory:");
+        Ledger ledger(db);
+        write(ledger, linkBase);
+        const auto state = [&](const char* table) {
+            auto query = db.prepare(std::string("SELECT ifnull(group_concat(json(r), ';'), '') FROM (SELECT ") +
+                                    rowExpression(db, table) + " AS r FROM " + table + " ORDER BY 1)");
+            return query.step() ? query.text(0) : std::string("?");
+        };
+        const struct { const char* table; const char* insert; const char* update; const char* remove; } cases[] = {
+            {"feed_link", "INSERT INTO feed_link VALUES('P','x',1,'2024-01-01'),('P','y',2,'2024-01-05'),('Q','x',2,'2024-01-09')",
+             "UPDATE feed_link SET start_date='2024-03-01', account_id=1 WHERE provider='Q'",
+             "DELETE FROM feed_link WHERE provider='P' AND external_account_id='y'"},
+            {"feed_ignore", "INSERT INTO feed_ignore VALUES(14),(15)", "UPDATE feed_ignore SET feed_item_id=16 WHERE feed_item_id=15",
+             "DELETE FROM feed_ignore WHERE feed_item_id=14"},
+            {"rename_rule", "INSERT INTO rename_rule VALUES(1,'AMZN','start','Amazon',3),(2,'AMZN','exact','Amazon',NULL)",
+             "UPDATE rename_rule SET payee='Amazon.com', category_id=NULL, match_kind='exact', pattern='amazon mktp' WHERE id=1",
+             "DELETE FROM rename_rule WHERE id=2"}};
+        write(ledger, "INSERT INTO feed_item VALUES(16,2,'P','third','2024-01-03',-1,'C','raw C')");
+        for (const auto& c : cases) {
+            const std::string name = c.table;
+            const auto empty = state(c.table);
+            write(ledger, c.insert);
+            const auto inserted = state(c.table);
+            write(ledger, c.update);
+            const auto updated = state(c.table);
+            write(ledger, c.remove);
+            const auto removed = state(c.table);
+            require(empty != inserted && inserted != updated && updated != removed, name + " test data too weak");
+            require(db.queryInt("SELECT count(*) FROM change_log WHERE table_name='" + name + "'") >= 4, name + " not logged");
+            core::undo(ledger);
+            require(state(c.table) == updated, name + " undo of delete");
+            core::undo(ledger);
+            require(state(c.table) == inserted, name + " undo of update");
+            core::undo(ledger);
+            require(state(c.table) == empty, name + " undo of insert");
+            core::redo(ledger);
+            require(state(c.table) == inserted, name + " redo of insert");
+            core::redo(ledger);
+            require(state(c.table) == updated, name + " redo of update");
+            core::redo(ledger);
+            require(state(c.table) == removed, name + " redo of delete");
+        }
+        require(ledger.violations().empty(), "violations after undo");
+    }
+
+    // Outside the history: a changed row refuses undo; a row deleted by a
+    // bulk write refuses undo of what changed it earlier, even if it's back.
+    {
+        Database db(":memory:");
+        Ledger ledger(db);
+        write(ledger, linkBase);
+        write(ledger, "INSERT INTO feed_link VALUES('P','x',1,'2024-01-01')");
+        write(ledger, "UPDATE feed_link SET start_date='2024-02-01'");
+        write(ledger, "UPDATE feed_link SET start_date='2024-02-01'"); // Unchanged: still a group or none, never wrong.
+        write(ledger, "UPDATE feed_link SET start_date='2024-03-01'");
+        write(ledger, "UPDATE feed_link SET start_date='2024-04-01'", Ledger::Mode::Bulk);
+        require(undoRefused(ledger) && db.queryInt("SELECT count(*) FROM feed_link WHERE start_date='2024-04-01'") == 1,
+                "undo over an outside update of a link");
+        write(ledger, "UPDATE feed_link SET start_date='2024-03-01'", Ledger::Mode::Bulk);
+        core::undo(ledger);
+        require(db.queryInt("SELECT count(*) FROM feed_link WHERE start_date='2024-02-01'") == 1, "undo after outside restore");
+        // Deleted and replaced outside the history.
+        write(ledger, "DELETE FROM feed_link; INSERT INTO feed_link VALUES('P','x',1,'2024-02-01')", Ledger::Mode::Bulk);
+        require(undoRefused(ledger), "undo of a link deleted and replaced outside the history");
+        require(db.queryInt("SELECT count(*) FROM outside_delete WHERE table_name='feed_link' AND row_key='[\"P\",\"x\"]'") == 1,
+                "outside deletion of a link keyed by its whole key");
+    }
+    {
+        Database db(":memory:");
+        Ledger ledger(db);
+        write(ledger, linkBase);
+        write(ledger, "INSERT INTO feed_ignore VALUES(14)");
+        write(ledger, "INSERT INTO rename_rule(id,pattern,match_kind,payee) VALUES(1,'A','exact','B')");
+        write(ledger, "UPDATE rename_rule SET payee='C'");
+        write(ledger, "DELETE FROM rename_rule; INSERT INTO rename_rule(id,pattern,match_kind,payee) VALUES(1,'A','exact','B')",
+              Ledger::Mode::Bulk);
+        require(undoRefused(ledger), "undo of a rule deleted and replaced outside the history");
+        // A feed_item deleted outside the history takes its ignore with it, and says so.
+        write(ledger, "DELETE FROM feed_item WHERE id=14", Ledger::Mode::Bulk);
+        require(db.queryInt("SELECT count(*) FROM feed_ignore") == 0, "ignore not cascaded");
+        require(db.queryInt("SELECT count(*) FROM outside_delete WHERE table_name='feed_ignore' AND row_key='[14]'") == 1,
+                "cascaded ignore not recorded as an outside deletion");
+        // The same in the history is logged, and undo (of the cascade) restores the row.
+        write(ledger, "INSERT INTO feed_item VALUES(20,1,'P','t','2024-01-01',-1,'','r'); INSERT INTO feed_ignore VALUES(20)");
+        write(ledger, "DELETE FROM feed_item WHERE id=20");
+        require(db.queryInt("SELECT count(*) FROM change_log WHERE table_name='feed_ignore' AND action='delete'") == 1,
+                "cascaded ignore delete not logged");
+    }
+
+    // Every write form on the new tables is logged, or refused, alike.
+    {
+        Database db(":memory:");
+        Ledger ledger(db);
+        write(ledger, linkBase);
+        write(ledger, "INSERT INTO feed_link VALUES('P','x',1,'2024-01-01'); INSERT INTO feed_ignore VALUES(14);"
+                      "INSERT INTO rename_rule(id,pattern,match_kind,payee) VALUES(1,'A','exact','B')");
+        const auto logged = [&](const char* table) {
+            return db.queryInt(std::string("SELECT count(*) FROM change_log WHERE table_name='") + table + "'");
+        };
+        const auto before = std::array{logged("feed_link"), logged("feed_ignore"), logged("rename_rule")};
+        // OR REPLACE that removes a row: the deletion and the insertion are both logged.
+        write(ledger, "INSERT OR REPLACE INTO feed_link VALUES('P','x',2,'2024-05-01')");
+        write(ledger, "INSERT OR REPLACE INTO feed_link VALUES('P','w',2,'2024-06-01')"); // replaces via UNIQUE(account,provider)
+        write(ledger, "UPDATE OR REPLACE rename_rule SET payee='D' WHERE id=1");
+        write(ledger, "INSERT INTO rename_rule(pattern,match_kind,payee) VALUES('a','exact','E') "
+                      "ON CONFLICT(match_kind,pattern) DO UPDATE SET payee='F'");
+        write(ledger, "INSERT INTO feed_link VALUES('P','w',2,'2024-07-01') "
+                      "ON CONFLICT(provider,external_account_id) DO UPDATE SET start_date=excluded.start_date");
+        write(ledger, "INSERT OR REPLACE INTO feed_ignore VALUES(14)");
+        require(db.queryInt("SELECT payee='F' FROM rename_rule") == 1 && db.queryInt("SELECT count(*) FROM rename_rule") == 1,
+                "upsert");
+        // Every row change is in the log: replaying the log from nothing gives the table.
+        for (const char* table : {"feed_link", "feed_ignore", "rename_rule"}) {
+            const auto inserts = db.queryInt(std::string("SELECT count(*) FROM change_log WHERE action='insert' AND table_name='") + table + "'");
+            const auto deletes = db.queryInt(std::string("SELECT count(*) FROM change_log WHERE action='delete' AND table_name='") + table + "'");
+            const auto rows = db.queryInt(std::string("SELECT count(*) FROM ") + table);
+            require(inserts - deletes == rows, std::string("log out of step with ") + table);
+        }
+        require(logged("feed_link") > before[0] && logged("rename_rule") > before[2] && logged("feed_ignore") > before[1],
+                "replace forms not logged");
+        // Bulk replace is recorded as outside deletions.
+        write(ledger, "INSERT OR REPLACE INTO rename_rule VALUES(1,'Z','start','Y',NULL)", Ledger::Mode::Bulk);
+        require(db.queryInt("SELECT count(*) FROM outside_delete WHERE table_name='rename_rule'") >= 1,
+                "bulk replace not recorded as an outside deletion");
+    }
+}
+
 void crashWriter(const std::string& path, bool before)
 {
     Database db(path);
@@ -541,6 +760,7 @@ int main(int argc, char** argv)
         else if (scenario == "migration") migration();
         else if (scenario == "connections") connections();
         else if (scenario == "constraints") constraints();
+        else if (scenario == "links") links();
         else if (argc == 3 && scenario.starts_with("exit-")) crashWriter(argv[2], scenario == "exit-before");
         else if (argc == 3 && scenario.starts_with("recover-")) recover(argv[2], scenario == "recover-after");
         else throw std::runtime_error("unknown integrity test");
