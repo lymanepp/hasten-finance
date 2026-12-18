@@ -704,6 +704,128 @@ void testUndoConflicts()
         core::undo(ledger);
         check(txn(db, id) == "gone", "and done once it's as recorded again");
 
+        // 7. Something added since that depends on a row, a bank match or a
+        //    tag, refuses a replay that would delete the row (and it with
+        //    it). The rows put back before the refusal come back too.
+        const auto match = core::saveEntry(ledger, core::Entry{0, 1, "2024-03-01", "", "Matched", "",
+                                                               core::EntryLine{1, std::nullopt, "", -7}});
+        bulk(ledger, "INSERT INTO feed_item (id, account_id, provider, provider_txn_id, posted, amount, raw) VALUES "
+                     "(5, 1, 'test', 'm', '2024-03-01', -7, '{}');"
+                     "INSERT INTO feed_match (feed_item_id, txn_id) VALUES (5, " + std::to_string(match) + ");");
+        auto group = core::nextUndo(db)->group;
+        check(refused([&] { core::undo(ledger); }) && db.queryInt("SELECT count(*) FROM feed_match WHERE feed_item_id = 5") == 1
+                  && db.queryInt("SELECT count(*) FROM memorized_payee WHERE payee = 'Matched'") == 1
+                  && core::nextUndo(db)->group == group,
+              "undo is refused when a bank match added since would go with the transaction, changing nothing");
+        bulk(ledger, "DELETE FROM feed_match WHERE feed_item_id = 5");
+        core::undo(ledger);
+        check(txn(db, match) == "gone", "and done once the match is gone");
+        const auto tagged = core::saveEntry(ledger, core::Entry{0, 1, "2024-03-02", "", "Tagged", "",
+                                                                core::EntryLine{1, std::nullopt, "", -8}});
+        bulk(ledger, "INSERT INTO tag (id, name) VALUES (5, 'Later');"
+                     "INSERT INTO split_tag (split_id, tag_id) SELECT id, 5 FROM split WHERE txn_id = " + std::to_string(tagged));
+        check(refused([&] { core::undo(ledger); }) && txn(db, tagged) == "/0"
+                  && db.queryInt("SELECT count(*) FROM split_tag WHERE tag_id = 5") == 1,
+              "undo is refused when a tag added since would go with the line");
+        bulk(ledger, "DELETE FROM split_tag WHERE tag_id = 5");
+        core::undo(ledger);
+        // Redo of a deletion, with a match added after it was undone.
+        const auto redone = core::saveEntry(ledger, core::Entry{0, 1, "2024-03-03", "", "Redone", "",
+                                                                core::EntryLine{1, std::nullopt, "", -9}});
+        core::deleteEntry(ledger, redone);
+        core::undo(ledger);
+        bulk(ledger, "INSERT INTO feed_match (feed_item_id, txn_id) VALUES (5, " + std::to_string(redone) + ");");
+        group = core::nextRedo(db)->group;
+        check(refused([&] { core::redo(ledger); }) && txn(db, redone) == "/0"
+                  && db.queryInt("SELECT count(*) FROM feed_match WHERE feed_item_id = 5") == 1
+                  && core::nextRedo(db)->group == group,
+              "redo of a deletion is refused when a match added since would go with it, and stays to redo");
+        bulk(ledger, "DELETE FROM feed_match WHERE feed_item_id = 5");
+        core::redo(ledger);
+        check(txn(db, redone) == "gone", "and done once the match is gone");
+
+        // 8. A different transaction that took the same ID isn't the one an
+        //    action changed: undo and redo of it are refused, and stay so
+        //    even if it's made to look like the original again, as nothing
+        //    can tell the two apart.
+        const auto make = [&](int row) {
+            const auto n = std::to_string(row);
+            bulk(ledger, "INSERT INTO txn (id, account_id, date, payee) VALUES (" + n + ", 1, '2024-04-01', 'Original');"
+                         "INSERT INTO split (id, txn_id, seq, category_id, amount) VALUES (" + n + ", " + n + ", 0, 1, -100);");
+        };
+        const auto replace = [&](int row, const char* memo) {
+            const auto n = std::to_string(row);
+            bulk(ledger, "DELETE FROM txn WHERE id = " + n + ";"
+                         "INSERT INTO txn (id, account_id, date, payee, memo) VALUES (" + n + ", 1, '2024-09-09', "
+                         "'Someone else', '" + memo + "');"
+                         "INSERT INTO split (id, txn_id, seq, category_id, amount) VALUES (" + n + ", " + n + ", 0, 1, -999);");
+        };
+        const auto restore = [&](int row, const char* memo) {
+            const auto n = std::to_string(row);
+            bulk(ledger, "DELETE FROM txn WHERE id = " + n + ";"
+                         "INSERT INTO txn (id, account_id, date, payee, memo) VALUES (" + n + ", 1, '2024-04-01', "
+                         "'Original', '" + memo + "');"
+                         "INSERT INTO split (id, txn_id, seq, category_id, amount) VALUES (" + n + ", " + n + ", 0, 1, -100);");
+        };
+        make(70);
+        ledger.write([](Database& d) { d.exec("UPDATE txn SET memo = 'changed' WHERE id = 70"); });
+        replace(70, "changed");
+        group = core::nextUndo(db)->group;
+        check(refused([&] { core::undo(ledger); }) && txn(db, 70) == "changed/0" && core::nextUndo(db)->group == group,
+              "undo of a change to a transaction whose ID another took is refused");
+        restore(70, "changed");
+        check(refused([&] { core::undo(ledger); }) && txn(db, 70) == "changed/0" && core::nextUndo(db)->group == group,
+              "and still refused when it's made to look like the original again");
+        make(71);
+        ledger.write([](Database& d) { d.exec("UPDATE txn SET memo = 'changed' WHERE id = 71"); });
+        core::undo(ledger);
+        check(txn(db, 71) == "/0", "another transaction's change undoes");
+        replace(71, "");
+        group = core::nextRedo(db)->group;
+        check(refused([&] { core::redo(ledger); }) && txn(db, 71) == "/0" && core::nextRedo(db)->group == group,
+              "redo of it is refused once another took its ID, and stays to redo");
+
+        // 9. A transaction deleted in bulk and put back with the same ID and
+        //    header but other lines is another purchase: undo and redo of a
+        //    change older than that are refused, also after reopening. A
+        //    reconciliation alone (test 1) still doesn't refuse.
+        const auto seed = [&](std::int64_t first) {
+            bulk(ledger, "DELETE FROM txn WHERE id = 80;"
+                         "INSERT INTO txn (id, account_id, date, payee, memo) VALUES (80, 1, '2026-01-01', 'Shop', 'before');"
+                         "INSERT INTO split (id, txn_id, seq, category_id, amount) VALUES (80, 80, 0, 1, "
+                         + std::to_string(first) + "), (81, 80, 1, 1, -50);");
+        };
+        const auto replaceSplits = [&](const char* memo) {
+            bulk(ledger, std::string("DELETE FROM txn WHERE id = 80;"
+                                     "INSERT INTO txn (id, account_id, date, payee, memo) VALUES (80, 1, '2026-01-01', 'Shop', '")
+                             + memo + "');"
+                                      "INSERT INTO split (id, txn_id, seq, category_id, amount) VALUES (80, 80, 0, 1, -2000), "
+                                      "(81, 80, 1, 1, -50);");
+        };
+        const auto total = [&] { return db.queryInt("SELECT sum(amount) FROM split WHERE txn_id = 80"); };
+        seed(-100);
+        ledger.write([](Database& d) { d.exec("UPDATE txn SET memo = 'after' WHERE id = 80"); });
+        replaceSplits("after");
+        group = core::nextUndo(db)->group;
+        check(refused([&] { core::undo(ledger); }) && txn(db, 80) == "after/0" && total() == -2050
+                  && core::nextUndo(db)->group == group,
+              "undo of a memo change is refused once the transaction was replaced in bulk, other lines and all");
+        seed(-100);
+        ledger.write([](Database& d) { d.exec("UPDATE txn SET memo = 'after' WHERE id = 80"); });
+        core::undo(ledger);
+        check(txn(db, 80) == "before/0", "a later transaction's memo change undoes");
+        replaceSplits("before");
+        group = core::nextRedo(db)->group;
+        check(refused([&] { core::redo(ledger); }) && txn(db, 80) == "before/0" && total() == -2050
+                  && core::nextRedo(db)->group == group,
+              "redo is refused too, and stays to redo");
+        {
+            Database again(core::utf8Path(path)); // As after a restart.
+            Ledger reopened(again);
+            check(refused([&] { core::redo(reopened); }) && total() == -2050 && core::nextRedo(again)->group == group,
+                  "and after reopening");
+        }
+
         // 6. A category tree: a parent's kind carries to every subcategory;
         //    undo and redo restore the tree whole.
         ledger.write([](Database& d) {

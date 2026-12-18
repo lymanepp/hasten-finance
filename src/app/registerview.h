@@ -49,6 +49,11 @@ protected:
     void keyPressEvent(QKeyEvent* event) override;
     bool edit(const QModelIndex& index, EditTrigger trigger, QEvent* event) override;
     void closeEditor(QWidget* editor, QAbstractItemDelegate::EndEditHint hint) override;
+    void commitData(QWidget* editor) override;
+    // Whether `editor` is the field open in the register now: Qt handles a
+    // field's Enter on the next turn of the event loop, by which time the
+    // field may have been closed, as by Redo asking about the row.
+    bool isOpen(QWidget* editor) const;
     void currentChanged(const QModelIndex& current, const QModelIndex& previous) override;
     void focusInEvent(QFocusEvent* event) override;
 

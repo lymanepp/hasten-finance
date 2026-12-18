@@ -1529,6 +1529,169 @@ private slots:
         }
     }
 
+    // The step 6 re-review: Redo with a field refused, then corrected without
+    // leaving it, asks about the corrected value; one still not valid asks to
+    // correct or discard it. Also typed with no pause at all.
+    void redoKeepsCorrection()
+    {
+        QTemporaryDir settings, dir;
+        QVERIFY(settings.isValid() && dir.isValid());
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+        const auto path = dir.filePath(QStringLiteral("Correct.hasten"));
+        {
+            core::Database db(path.toStdString());
+            core::Ledger ledger(db);
+            ledger.write([](core::Database& file) {
+                file.exec("INSERT INTO account(id,name,kind) VALUES (1,'Checking','bank');"
+                          "INSERT INTO category(id,name,kind) VALUES (1,'Groceries','expense');");
+            }, core::Ledger::Mode::Bulk);
+        }
+        const auto count = [&](const char* payee) {
+            core::Database db(path.toStdString(), core::Database::Mode::Inspect);
+            auto query = db.prepare(std::string("SELECT count(*) FROM txn WHERE payee = '") + payee + "'");
+            return query.step() ? query.integer(0) : -1;
+        };
+        for (const bool windowsKeys : {false, true}) {
+            QSettings().setValue(QStringLiteral("windowsKeys"), windowsKeys);
+            {
+                core::Database db(path.toStdString());
+                core::Ledger ledger(db);
+                core::saveEntry(ledger, core::Entry{0, 1, "2025-02-01", "", "One", "", core::EntryLine{1, std::nullopt, "", -100}});
+                core::undo(ledger);
+            }
+            MainWindow window;
+            window.show();
+            QVERIFY(QTest::qWaitForWindowActive(&window));
+            QVERIFY(window.openLedger(path));
+            auto* table = window.findChild<QTableView*>();
+            auto* model = static_cast<RegisterModel*>(table->model());
+            auto* redo = window.findChild<QAction*>(QStringLiteral("redo"));
+            const auto field = [] { return qobject_cast<QLineEdit*>(QApplication::focusWidget()); };
+            const auto activate = [&] {
+                if (!QApplication::activeWindow()) {
+                    window.activateWindow();
+                    QVERIFY(QTest::qWaitForWindowActive(&window));
+                }
+            };
+            const auto toPayment = [&] {
+                activate();
+                table->setCurrentIndex(model->index(model->transactions(), RegisterModel::Payment));
+                if (!field())
+                    QTest::keyClick(table, Qt::Key_F2);
+                QVERIFY(field());
+            };
+            // Types text that isn't an amount and presses Enter: refused.
+            const auto refuse = [&](const QString& text, bool pause) {
+                toPayment();
+                field()->selectAll();
+                QTest::keyClicks(field(), text);
+                QTest::keyClick(field(), Qt::Key_Return);
+                if (pause)
+                    QTRY_VERIFY(field() && field()->property("rejected").toBool());
+            };
+            const auto redoAnswering = [&](QKeyCombination chord, QMessageBox::StandardButton answer) {
+                QString asked;
+                QTimer poll;
+                poll.setInterval(10);
+                QObject::connect(&poll, &QTimer::timeout, [&] {
+                    if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()); box && asked.isEmpty()) {
+                        asked = box->text();
+                        box->button(answer)->click();
+                    }
+                });
+                poll.start();
+                if (!QApplication::activeWindow()) {
+                    window.activateWindow();
+                    if (!QTest::qWaitForWindowActive(&window))
+                        return QStringLiteral("(window not active)");
+                }
+                QTest::keyClick(field() ? static_cast<QWidget*>(field()) : table, chord.key(), chord.keyboardModifiers());
+                (void)QTest::qWaitFor([&] { return !asked.isEmpty(); }, 3000); // Said below if not.
+                return asked.isEmpty() ? QStringLiteral("(no box appeared)") : asked;
+            };
+            const auto ctrlY = QKeyCombination(Qt::ControlModifier, Qt::Key_Y);
+            const auto ctrlShiftZ = QKeyCombination(Qt::ControlModifier | Qt::ShiftModifier, Qt::Key_Z);
+            const auto undoKey = [&] {
+                activate();
+                QTest::keyClick(field() ? static_cast<QWidget*>(field()) : table, Qt::Key_Z, Qt::ControlModifier);
+            };
+
+            // 1. Refused, then corrected in the field: Redo asks about 12.50.
+            //    Cancel keeps it and the redo; Discard goes on to redo.
+            refuse(QStringLiteral("12..50"), true);
+            QCOMPARE(model->draftRow(), -1);
+            field()->selectAll();
+            QTest::keyClicks(field(), QStringLiteral("12.50"));
+            QString asked = redoAnswering(windowsKeys ? ctrlShiftZ : ctrlY, QMessageBox::Cancel);
+            QVERIFY2(asked.contains(QStringLiteral("haven't been recorded")), qPrintable(asked));
+            QCOMPARE(model->index(model->draftRow(), RegisterModel::Payment).data().toString(), QStringLiteral("12.50"));
+            QVERIFY(redo->isEnabled());
+            QCOMPARE(count("One"), 0);
+            asked = redoAnswering(windowsKeys ? ctrlY : ctrlShiftZ, QMessageBox::Discard);
+            QVERIFY2(asked.contains(QStringLiteral("haven't been recorded")), qPrintable(asked));
+            QTRY_COMPARE(count("One"), 1);
+            undoKey();
+            QTRY_COMPARE(count("One"), 0);
+
+            // 2. Still not valid: Redo asks to correct or discard it. Cancel
+            //    keeps the text to correct; Discard goes on to redo.
+            refuse(QStringLiteral("abc"), true);
+            asked = redoAnswering(ctrlY, QMessageBox::Cancel);
+            QVERIFY2(asked.contains(QStringLiteral("isn't valid")), qPrintable(asked));
+            activate(); // The offscreen platform drops the window's activation after a box.
+            auto* kept = qobject_cast<QLineEdit*>(table->indexWidget(table->currentIndex()));
+            QVERIFY(kept); // Still open, to correct.
+            QCOMPARE(kept->text(), QStringLiteral("abc"));
+            QVERIFY(kept->property("rejected").toBool());
+            QVERIFY(redo->isEnabled());
+            QCOMPARE(count("One"), 0);
+            asked = redoAnswering(ctrlShiftZ, QMessageBox::Discard);
+            QVERIFY2(asked.contains(QStringLiteral("isn't valid")), qPrintable(asked));
+            QTRY_COMPARE(count("One"), 1);
+            undoKey();
+            QTRY_COMPARE(count("One"), 0);
+
+            // 3. The same with no pause between the refusal and the correction
+            //    (the review saw a crash this way). The Enter's queued handling
+            //    then takes the corrected 12.50 and records it, as a new change
+            //    after which nothing can be redone; or it's left as a change to
+            //    ask about. Either way it isn't lost, and nothing crashes.
+            refuse(QStringLiteral("12..50"), false);
+            if (field()) {
+                field()->selectAll();
+                QTest::keyClicks(field(), QStringLiteral("12.50"));
+            }
+            {
+                QTimer poll;
+                poll.setInterval(5);
+                QObject::connect(&poll, &QTimer::timeout, [] {
+                    if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
+                        box->button(QMessageBox::Cancel) ? box->button(QMessageBox::Cancel)->click() : box->reject();
+                });
+                poll.start();
+                QTest::keyClick(field() ? static_cast<QWidget*>(field()) : table, Qt::Key_Y, Qt::ControlModifier);
+                QTest::qWait(100);
+            }
+            const auto recorded = [&] {
+                core::Database db(path.toStdString(), core::Database::Mode::Inspect);
+                return db.queryInt("SELECT count(*) FROM split WHERE amount = -1250");
+            };
+            QVERIFY(recorded() == 1
+                    || (model->draftRow() >= 0
+                        && model->index(model->draftRow(), RegisterModel::Payment).data().toString() == QStringLiteral("12.50")));
+            if (model->draftRow() >= 0) {
+                activate();
+                QTest::keyClick(field() ? static_cast<QWidget*>(field()) : table, Qt::Key_Escape);
+            }
+            QVERIFY(window.openLedger({}));
+            core::Database db(path.toStdString());
+            core::Ledger ledger(db);
+            ledger.write([](core::Database& file) {
+                file.exec("DELETE FROM txn WHERE payee = 'One' OR id IN (SELECT txn_id FROM split WHERE amount = -1250)");
+            });
+        }
+    }
+
     // Payee autofill: the payee field completes from payees used in the last
     // 12 months; leaving it in a new transaction fills the category and memo,
     // or a split's lines, from the payee's most recent transaction or its
@@ -2330,8 +2493,31 @@ private slots:
             table->setCurrentIndex(table->model()->index(5, 0));
             QTest::keyClick(focused(table), Qt::Key_X, Qt::ControlModifier);
             QCOMPARE(title->text(), QStringLiteral("Checking"));
+            // Ctrl+X cut the date's text: following the transfer asks about
+            // the empty field first. Cancel stays, with the field to correct.
+            QString asked;
+            const auto answer = [&](QMessageBox::StandardButton button) {
+                QTimer::singleShot(0, [&asked, button] {
+                    if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+                        asked = box->text();
+                        box->button(button)->click();
+                    }
+                });
+            };
+            answer(QMessageBox::Cancel);
             QTest::keyClick(focused(table), Qt::Key_X, Qt::ControlModifier | Qt::ShiftModifier);
+            QVERIFY2(asked.contains(QStringLiteral("can't be left empty")), qPrintable(asked));
+            QCOMPARE(title->text(), QStringLiteral("Checking"));
+            QVERIFY(qobject_cast<QLineEdit*>(table->indexWidget(table->currentIndex())));
+            window.activateWindow(); // The offscreen platform doesn't reactivate a window when a dialog closes.
+            QVERIFY(QTest::qWaitForWindowActive(&window));
+            asked.clear();
+            answer(QMessageBox::Discard);
+            QTest::keyClick(focused(table), Qt::Key_X, Qt::ControlModifier | Qt::ShiftModifier);
+            QVERIFY2(asked.contains(QStringLiteral("can't be left empty")), qPrintable(asked));
             QCOMPARE(title->text(), QStringLiteral("Old savings (closed)"));
+            window.activateWindow();
+            QVERIFY(QTest::qWaitForWindowActive(&window));
             QTest::keyClick(focused(table), Qt::Key_Left, Qt::AltModifier);
             QCOMPARE(title->text(), QStringLiteral("Checking"));
         }
