@@ -281,6 +281,12 @@ std::vector<ItemSuggestion> suggestMatches(Database& db, std::int64_t accountId)
         return found;
     };
 
+    // Freeze independent evidence before this run adds guesses for ranking.
+    std::map<std::string, std::string> confirmed;
+    for (const auto& [name, pairs] : links)
+        if (!name.empty() && pairs.size() == 1)
+            confirmed.emplace(name, pairs.begin()->first);
+
     // Pass 1: in the account-wide window, a pair that is the only one for both
     // sides teaches a link and a gap.
     std::vector<std::vector<int>> wide(items.size());
@@ -305,6 +311,7 @@ std::vector<ItemSuggestion> suggestMatches(Database& db, std::int64_t accountId)
 
     // Pass 2: each item's payee, window, candidates and costs.
     struct Prepared {
+        bool evidence = false;
         std::string payeeKey; // empty: unknown
         std::string payee;
         std::optional<std::int64_t> categoryId;
@@ -343,6 +350,9 @@ std::vector<ItemSuggestion> suggestMatches(Database& db, std::int64_t accountId)
         const int low = hasStats ? stats->second.low() : accountLow;
         const int high = hasStats ? stats->second.high() : accountHigh;
         const bool known = !prep.payeeKey.empty();
+        const auto prior = confirmed.find(item.nameKey);
+        prep.evidence = known && !item.nameKey.empty() &&
+                        (renamed.byRule || (prior != confirmed.end() && prior->second == prep.payeeKey));
         for (int t : candidatesOf(item, low, high)) {
             const int gap = item.day - txns[t].day;
             double cost = kDelayWeight * std::abs(gap - (hasStats ? stats->second.median : 0.0)) /
@@ -455,7 +465,7 @@ std::vector<ItemSuggestion> suggestMatches(Database& db, std::int64_t accountId)
             const Edge* pick = order.front(); // The chosen one; or, if none, the cheapest
             out.suggestedTxnId = txns[pick->txn].id;
             const int matched = !prep.payeeKey.empty() && matchedCount.count(prep.payeeKey) ? matchedCount.at(prep.payeeKey) : 0;
-            const double history = matched >= 2 ? 1.0 : matched == 1 ? 0.9 : 0.6;
+            const double history = !prep.evidence ? 0.6 : matched >= 2 ? 1.0 : matched == 1 ? 0.9 : 0.6;
             out.confidence = chosen[i] < 0 ? 0.0
                                            : std::exp(-pick->cost / 8) * history * (1 - std::exp(-delta[i] / 3));
             out.outcome = out.confidence >= kAutoAcceptConfidence ? MatchOutcome::Suggested : MatchOutcome::Review;
