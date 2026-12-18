@@ -29,6 +29,8 @@ public:
     // Keeps what's typed in the open field, and closes it: before a window
     // such as the Split window works on the same transaction.
     void commitField();
+    // Abandons the row's unrecorded changes, as Escape does.
+    void discardDraft();
     // Ctrl+N: starts a new transaction in the blank row.
     void newTransaction();
     // Deletes the current transaction, after asking.

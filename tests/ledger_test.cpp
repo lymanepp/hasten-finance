@@ -5,6 +5,7 @@
 #include "core/balances.h"
 #include "core/database.h"
 #include "core/entry.h"
+#include "core/history.h"
 #include "core/import_file.h"
 #include "core/ledger.h"
 #include "core/schema.h"
@@ -480,6 +481,148 @@ void seedTransfer(Ledger& ledger)
 // Phase 3b step 4: a split saved from its Split window. Each line keeps
 // its own transfer in step; lines left out go with their other sides; the
 // order is the window's. Checked after reopening.
+// Undo and redo (step 6): one user action at a time, in order, with both
+// sides of a transfer, tags, review items and bank matches; refused undo
+// changes nothing; it all survives a restart.
+void testUndoRedo()
+{
+    namespace fs = std::filesystem;
+    const fs::path path = fs::temp_directory_path() / "hasten-undo.hasten";
+    fs::remove(path);
+    // Every row of what undo touches, to compare whole states.
+    const auto state = [](Database& db) {
+        std::string all;
+        for (const char* sql :
+             {"SELECT group_concat(id || account_id || date || payee || memo, ';') FROM (SELECT * FROM txn ORDER BY id)",
+              "SELECT group_concat(id || '/' || txn_id || '/' || seq || '/' || ifnull(category_id, '-') || '/' || "
+              "ifnull(transfer_account_id, '-') || '/' || ifnull(partner_id, '-') || '/' || amount || memo, ';') FROM "
+              "(SELECT * FROM split ORDER BY id)",
+              "SELECT group_concat(split_id || '/' || tag_id, ';') FROM (SELECT * FROM split_tag ORDER BY split_id)",
+              "SELECT group_concat(id || kind || ifnull(txn_id, '-') || resolved, ';') FROM (SELECT * FROM review ORDER BY id)",
+              "SELECT group_concat(feed_item_id || '/' || txn_id, ';') FROM feed_match",
+              "SELECT group_concat(payee, ';') FROM (SELECT * FROM memorized_payee ORDER BY id)",
+              "SELECT group_concat(name, ';') FROM (SELECT * FROM category ORDER BY id)"}) {
+            auto query = db.prepare(sql);
+            all += (query.step() && !query.isNull(0) ? query.text(0) : std::string()) + " | ";
+        }
+        return all;
+    };
+    {
+        Database db(core::utf8Path(path));
+        Ledger ledger(db);
+        check(!core::nextUndo(db) && !core::nextRedo(db), "a new ledger has nothing to undo or redo");
+        bool threw = false;
+        try {
+            core::undo(ledger);
+        } catch (const std::runtime_error&) {
+            threw = true;
+        }
+        check(threw, "undo with nothing to undo says so");
+        setUp(ledger); // Itself a change that could be undone.
+
+        // 1. A new transfer: undo takes back both sides and the memorized
+        //    payee; redo puts them back as they were, same IDs.
+        const auto empty = state(db);
+        const auto id = core::saveEntry(ledger, core::Entry{0, 1, "2024-05-01", "", "Card payment", "may",
+                                                            core::EntryLine{std::nullopt, 2, "", -5000}});
+        const auto recorded = state(db);
+        const auto logged = db.queryInt("SELECT count(*) FROM change_log");
+        const auto step = core::nextUndo(db);
+        check(step && step->description == "new transaction Card payment, 2024-05-01" && step->transactions.size() == 2
+                  && step->transactions.front() == id,
+              "the next undo names the new transaction and both sides");
+        core::undo(ledger);
+        check(state(db) == empty, "undo takes back both sides of a transfer and its memorized payee");
+        check(core::nextRedo(db) && core::nextUndo(db)->transactions.empty(),
+              "then it can be redone, and the next undo is the setup before it");
+        core::redo(ledger);
+        check(state(db) == recorded, "redo puts back both sides as they were, with the same IDs");
+        check(db.queryInt("SELECT count(*) FROM change_log") == logged, "undo and redo aren't logged again");
+
+        // 2. In order: a change, then a deletion with its tag, review item
+        //    and bank match, each undone newest first and redone oldest first.
+        ledger.write([](Database& d) {
+            d.exec("INSERT INTO tag (id, name) VALUES (1, 'Trip');"
+                   "INSERT INTO txn (id, account_id, date, payee) VALUES (50, 1, '2024-06-01', 'Hotel');"
+                   "INSERT INTO split (id, txn_id, seq, category_id, amount) VALUES (50, 50, 0, 1, -9000), "
+                   "(51, 50, 1, NULL, -1000);"
+                   "INSERT INTO split_tag (split_id, tag_id) VALUES (50, 1);"
+                   "INSERT INTO review (id, kind, txn_id) VALUES (7, 'possible_duplicate', 50);"
+                   "INSERT INTO feed_item (id, account_id, provider, provider_txn_id, posted, amount, raw) VALUES "
+                   "(1, 1, 'test', 'x', '2024-06-02', -10000, '{}');"
+                   "INSERT INTO feed_match (feed_item_id, txn_id) VALUES (1, 50);");
+        }, Ledger::Mode::Bulk);
+        const auto imported = state(db);
+        core::saveEntry(ledger, core::Entry{50, 1, "2024-06-01", "", "Grand Hotel", "", std::nullopt});
+        const auto renamed = state(db);
+        check(core::nextUndo(db)->description == "change to Grand Hotel, 2024-06-01", "a change is named by its transaction");
+        core::deleteEntry(ledger, 50);
+        const auto deleted = state(db);
+        check(core::nextUndo(db)->description == "deleted transaction Grand Hotel, 2024-06-01", "a deletion is named");
+        core::undo(ledger);
+        check(state(db) == renamed, "undoing a deletion brings back its lines, tag, review item and bank match");
+        core::undo(ledger);
+        check(state(db) == imported, "then the change before it");
+        core::undo(ledger);
+        check(db.queryInt("SELECT count(*) FROM txn WHERE payee = 'Card payment'") == 0
+                  && db.queryInt("SELECT count(*) FROM txn WHERE id = 50") == 1,
+              "then the transfer before that, leaving what was imported (not in the history)");
+        core::redo(ledger);
+        check(state(db) == imported, "redo goes oldest first: the transfer");
+        core::redo(ledger);
+        check(state(db) == renamed, "then the change");
+        core::redo(ledger);
+        check(state(db) == deleted, "then the deletion");
+        check(!core::nextRedo(db), "until nothing is left to redo");
+
+        // 3. A new change after undo: what was undone can't be redone, and
+        //    undo passes over it.
+        core::undo(ledger); // The deletion.
+        core::saveEntry(ledger, core::Entry{0, 1, "2024-07-01", "", "Bakery", "", core::EntryLine{1, std::nullopt, "", -300}});
+        check(!core::nextRedo(db), "a new change abandons what was undone");
+        core::undo(ledger); // The bakery.
+        check(core::nextUndo(db)->description == "change to Grand Hotel, 2024-06-01",
+              "undo passes over the abandoned deletion");
+        check(core::nextRedo(db)->description == "new transaction Bakery, 2024-07-01", "and redo offers only the bakery");
+
+        // 4. A refused undo changes nothing: a category deleted, then its ID
+        //    taken by an import, can't come back.
+        core::redo(ledger); // The bakery again.
+        ledger.write([](Database& d) { d.exec("INSERT INTO category (id, name, kind) VALUES (9, 'Gifts', 'expense');"); });
+        ledger.write([](Database& d) { d.exec("DELETE FROM category WHERE id = 9;"); });
+        ledger.write([](Database& d) { d.exec("INSERT INTO category (id, name, kind) VALUES (9, 'Taken', 'expense');"); },
+                     Ledger::Mode::Bulk);
+        const auto before = state(db);
+        const auto undoable = core::nextUndo(db);
+        threw = false;
+        try {
+            core::undo(ledger);
+        } catch (const std::exception&) {
+            threw = true;
+        }
+        check(threw && state(db) == before && core::nextUndo(db)->group == undoable->group && !core::nextRedo(db),
+              "an undo that can't be done is refused, changing nothing");
+        ledger.write([](Database& d) { d.exec("DELETE FROM category WHERE id = 9;"); }, Ledger::Mode::Bulk);
+        core::undo(ledger);
+        check(db.queryInt("SELECT count(*) FROM category WHERE id = 9 AND name = 'Gifts'") == 1, "once it can, it's done");
+        check(core::nextUndo(db)->description == "new category Gifts", "a category change is named");
+        core::undo(ledger);
+    }
+    // 5. Across a restart: what can be undone and redone carries on.
+    {
+        Database db(core::utf8Path(path));
+        Ledger ledger(db);
+        const auto redoable = core::nextRedo(db);
+        check(redoable && redoable->description == "new category Gifts", "what can be redone survives a restart");
+        core::redo(ledger);
+        check(db.queryInt("SELECT count(*) FROM category WHERE name = 'Gifts'") == 1, "and redoes after it");
+        core::undo(ledger);
+        core::undo(ledger); // The bakery.
+        check(db.queryInt("SELECT count(*) FROM txn WHERE payee = 'Bakery'") == 0, "undo carries on after a restart too");
+    }
+    fs::remove(path); // Closed first: Windows can't remove an open file.
+}
+
 // Payee autofill: what a payee recalls, and memorizing new ones.
 void testPayeeAutofill()
 {
@@ -857,7 +1000,8 @@ int main()
                                      Test{"opening balance memo", testOpeningBalanceMemo},
                                      Test{"amount limits", testTransferAmountLimits},
                                      Test{"split entries", testSplitEntries},
-                                     Test{"payee autofill", testPayeeAutofill}}) {
+                                     Test{"payee autofill", testPayeeAutofill},
+                                     Test{"undo and redo", testUndoRedo}}) {
         try {
             test();
         } catch (const std::exception& error) {

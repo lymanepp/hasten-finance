@@ -359,12 +359,21 @@ void RegisterView::keyPressEvent(QKeyEvent* event)
     // Escape abandons the changes, even when it reaches the table rather
     // than the open field (as when Wayland hands back the focus late).
     if (key == Qt::Key_Escape && event->modifiers() == Qt::NoModifier && model_->draftRow() >= 0) {
-        if (state() == EditingState && delegate_->editor())
-            QTableView::closeEditor(delegate_->editor(), QAbstractItemDelegate::NoHint);
-        model_->discard();
+        discardDraft();
         return;
     }
     QTableView::keyPressEvent(event);
+}
+
+void RegisterView::discardDraft()
+{
+    if (state() == EditingState && delegate_->editor())
+        QTableView::closeEditor(delegate_->editor(), QAbstractItemDelegate::NoHint);
+    rejected_.reset();
+    model_->discard();
+    // The field opens again on the row, as it was.
+    if (currentIndex().isValid() && hasFocus())
+        QTableView::edit(currentIndex(), EditKeyPressed, nullptr);
 }
 
 bool RegisterView::edit(const QModelIndex& index, EditTrigger trigger, QEvent* event)
@@ -499,6 +508,16 @@ bool RegisterDelegate::eventFilter(QObject* object, QEvent* event)
             && (key->key() == Qt::Key_A
                 || (key->key() == Qt::Key_X && !QSettings().value(QStringLiteral("windowsKeys"), true).toBool())))
             return true; // Not taken by the field, so the shortcut runs.
+        // Undo and Redo take back the field's typing first, then go to the
+        // window's, which works on recorded changes.
+        if (auto* line = qobject_cast<QLineEdit*>(object)) {
+            const auto chord = key->keyCombination();
+            if (chord == QKeyCombination(Qt::ControlModifier, Qt::Key_Z))
+                return !line->isUndoAvailable();
+            if (chord == QKeyCombination(Qt::ControlModifier, Qt::Key_Y)
+                || chord == QKeyCombination(Qt::ControlModifier | Qt::ShiftModifier, Qt::Key_Z))
+                return !line->isRedoAvailable();
+        }
     }
     // In the category, ":" accepts the completed name, as in Quicken. The
     // list of matches gets only that; the field gets the delegate's own

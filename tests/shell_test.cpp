@@ -1233,6 +1233,186 @@ private slots:
         QVERIFY(window->openLedger({}));
     }
 
+    // Undo and redo (step 6): Ctrl+Z and Ctrl+Y with either keyboard scheme,
+    // the field's typing first, then a draft, then recorded changes; the
+    // register shows where each happened; it survives a restart.
+    void undoRedo()
+    {
+        QTemporaryDir settings, dir;
+        QVERIFY(settings.isValid() && dir.isValid());
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+        const auto path = dir.filePath(QStringLiteral("Undo.hasten"));
+        {
+            core::Database db(path.toStdString());
+            core::Ledger ledger(db);
+            ledger.write([](core::Database& file) {
+                file.exec(R"(
+                    INSERT INTO account(id,name,kind) VALUES (1,'Checking','bank'),(2,'Card','credit_card');
+                    INSERT INTO category(id,name,kind) VALUES (1,'Groceries','expense');
+                    INSERT INTO txn(id,account_id,date,payee) VALUES (1,1,'2025-01-02','Opening');
+                    INSERT INTO split(id,txn_id,seq,category_id,amount) VALUES (1,1,0,NULL,100000);
+                )");
+            }, core::Ledger::Mode::Bulk); // As an import: not a change to undo.
+        }
+        const auto value = [&path](const std::string& sql) {
+            core::Database db(path.toStdString(), core::Database::Mode::Inspect);
+            auto query = db.prepare(sql);
+            return query.step() ? QString::fromStdString(query.text(0)) : QString{};
+        };
+        for (const bool windowsKeys : {false, true}) {
+            QSettings().setValue(QStringLiteral("windowsKeys"), windowsKeys);
+            auto window = std::make_unique<MainWindow>();
+            window->show();
+            QVERIFY(QTest::qWaitForWindowActive(window.get()));
+            QVERIFY(window->openLedger(path));
+            auto* table = window->findChild<QTableView*>();
+            auto* model = static_cast<RegisterModel*>(table->model());
+            auto* undo = window->findChild<QAction*>(QStringLiteral("undo"));
+            auto* redo = window->findChild<QAction*>(QStringLiteral("redo"));
+            auto* title = window->findChild<QLabel*>(QStringLiteral("registerTitle"));
+            const auto field = [] { return qobject_cast<QLineEdit*>(QApplication::focusWidget()); };
+            const auto keys = [&field]() -> QWidget* {
+                if (auto* popup = QApplication::activePopupWidget())
+                    return popup;
+                return field();
+            };
+            const auto activate = [&] {
+                if (!QApplication::activeWindow()) {
+                    window->activateWindow();
+                    QVERIFY(QTest::qWaitForWindowActive(window.get()));
+                }
+            };
+            const auto type = [&](const QString& text) {
+                activate();
+                QVERIFY(field());
+                field()->selectAll();
+                for (const QChar c : text)
+                    QTest::keyClick(keys(), c.toLatin1());
+            };
+            const auto tab = [&] { QTest::keyClick(keys(), Qt::Key_Tab); };
+            const auto toColumn = [&](int column) {
+                activate();
+                table->setCurrentIndex(model->index(model->draftRow() >= 0 ? model->draftRow() : model->transactions(), column));
+                if (!field())
+                    QTest::keyClick(table, Qt::Key_F2);
+                QVERIFY(field());
+            };
+            const auto press = [&](Qt::Key key, Qt::KeyboardModifiers modifiers) {
+                activate();
+                QTest::keyClick(focused(table), key, modifiers);
+            };
+            const auto count = [&](const char* payee) {
+                return value("SELECT count(*) FROM txn WHERE payee = '" + std::string(payee) + "'").toInt();
+            };
+            const auto current = [&] {
+                return model->index(table->currentIndex().row(), RegisterModel::Payee).data().toString();
+            };
+
+            if (!windowsKeys) {
+                // 1. Nothing recorded since the import: nothing to undo.
+                QVERIFY(!undo->isEnabled());
+                QVERIFY(!redo->isEnabled());
+
+                // 2. A recorded transaction: Ctrl+Z takes it back, Ctrl+Y puts
+                //    it back. The menu names it.
+                press(Qt::Key_N, Qt::ControlModifier);
+                toColumn(RegisterModel::Payee);
+                type(QStringLiteral("Market"));
+                tab();
+                type(QStringLiteral("groc"));
+                toColumn(RegisterModel::Payment);
+                type(QStringLiteral("12"));
+                QTest::keyClick(keys(), Qt::Key_Return);
+                QTRY_COMPARE(count("Market"), 1);
+                const QString date = value("SELECT date FROM txn WHERE payee = 'Market'");
+                QTRY_COMPARE(undo->text(), QStringLiteral("&Undo new transaction Market, %1").arg(date));
+                press(Qt::Key_Z, Qt::ControlModifier);
+                QTRY_COMPARE(count("Market"), 0);
+                QVERIFY(window->statusBar()->currentMessage().startsWith(QStringLiteral("Undone: new transaction Market")));
+                QCOMPARE(redo->text(), QStringLiteral("&Redo new transaction Market, %1").arg(date));
+                press(Qt::Key_Y, Qt::ControlModifier);
+                QTRY_COMPARE(count("Market"), 1);
+                QCOMPARE(current(), QStringLiteral("Market")); // Shown where it happened.
+                QVERIFY(!redo->isEnabled());
+
+                // 3. Typing in a field is taken back first, by the field.
+                press(Qt::Key_N, Qt::ControlModifier);
+                toColumn(RegisterModel::Payee);
+                type(QStringLiteral("abc"));
+                QTest::keyClick(field(), Qt::Key_Z, Qt::ControlModifier);
+                QVERIFY(field()->text().isEmpty());
+                QCOMPARE(count("Market"), 1);
+
+                // 4. Then a draft: the first Undo abandons it, the next takes
+                //    back the last recorded change.
+                type(QStringLiteral("Draft"));
+                tab();
+                QVERIFY(model->draftRow() >= 0);
+                QTRY_COMPARE(undo->text(), QStringLiteral("&Undo Unrecorded Changes"));
+                press(Qt::Key_Z, Qt::ControlModifier);
+                QCOMPARE(model->draftRow(), -1);
+                QCOMPARE(count("Market"), 1);
+                press(Qt::Key_Z, Qt::ControlModifier);
+                QTRY_COMPARE(count("Market"), 0);
+                press(Qt::Key_Z, Qt::ControlModifier | Qt::ShiftModifier);
+                QTRY_COMPARE(count("Market"), 1);
+
+                // 5. Both sides of a transfer, from the other account's
+                //    register; and a change in another account opens it.
+                press(Qt::Key_N, Qt::ControlModifier);
+                toColumn(RegisterModel::Payee);
+                type(QStringLiteral("Pay card"));
+                tab();
+                type(QStringLiteral("card"));
+                toColumn(RegisterModel::Payment);
+                type(QStringLiteral("50"));
+                QTest::keyClick(keys(), Qt::Key_Return);
+                QTRY_COMPARE(count("Pay card"), 2);
+                for (int row = 0; row < model->transactions(); ++row)
+                    if (model->index(row, RegisterModel::Payee).data().toString() == QStringLiteral("Pay card"))
+                        table->setCurrentIndex(model->index(row, RegisterModel::Payee));
+                press(Qt::Key_X, Qt::ControlModifier | Qt::ShiftModifier);
+                QTRY_COMPARE(title->text(), QStringLiteral("Card"));
+                press(Qt::Key_Z, Qt::ControlModifier);
+                QTRY_COMPARE(count("Pay card"), 0);
+                QCOMPARE(title->text(), QStringLiteral("Card"));
+                press(Qt::Key_Y, Qt::ControlModifier);
+                QTRY_COMPARE(count("Pay card"), 2);
+                QCOMPARE(title->text(), QStringLiteral("Card"));
+                QCOMPARE(current(), QStringLiteral("Pay card"));
+                press(Qt::Key_Z, Qt::ControlModifier); // The transfer.
+                QTRY_COMPARE(count("Pay card"), 0);
+                press(Qt::Key_Z, Qt::ControlModifier); // Market, in Checking.
+                QTRY_COMPARE(count("Market"), 0);
+                QCOMPARE(title->text(), QStringLiteral("Card")); // Gone, so nothing to show elsewhere.
+                press(Qt::Key_Y, Qt::ControlModifier); // Market again: shown in Checking.
+                QTRY_COMPARE(title->text(), QStringLiteral("Checking"));
+                QCOMPARE(current(), QStringLiteral("Market"));
+                // Leave the transfer undone, to redo after a restart.
+                QVERIFY(redo->text().startsWith(QStringLiteral("&Redo new transaction Pay card")));
+            } else {
+                // 6. After a restart, with Windows keys: the transfer can still
+                //    be redone, and a new change then abandons it.
+                QVERIFY(redo->isEnabled());
+                QVERIFY(redo->text().startsWith(QStringLiteral("&Redo new transaction Pay card")));
+                press(Qt::Key_Y, Qt::ControlModifier);
+                QTRY_COMPARE(count("Pay card"), 2);
+                press(Qt::Key_Z, Qt::ControlModifier);
+                QTRY_COMPARE(count("Pay card"), 0);
+                press(Qt::Key_N, Qt::ControlModifier);
+                toColumn(RegisterModel::Payee);
+                type(QStringLiteral("Bakery"));
+                toColumn(RegisterModel::Payment);
+                type(QStringLiteral("3"));
+                QTest::keyClick(keys(), Qt::Key_Return);
+                QTRY_COMPARE(count("Bakery"), 1);
+                QTRY_VERIFY(!redo->isEnabled());
+                QVERIFY(undo->text().startsWith(QStringLiteral("&Undo new transaction Bakery")));
+            }
+            QVERIFY(window->openLedger({}));
+        }
+    }
+
     // Payee autofill: the payee field completes from payees used in the last
     // 12 months; leaving it in a new transaction fills the category and memo,
     // or a split's lines, from the payee's most recent transaction or its

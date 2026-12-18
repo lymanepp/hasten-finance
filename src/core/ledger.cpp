@@ -50,8 +50,16 @@ void Ledger::write(const std::function<void(Database&)>& change, Mode mode)
         change(db_);
         db_.prepare("UPDATE session_state SET logging = ?1, indexing = 1").bind(1, logging).run();
         db_.exec("INSERT INTO txn_search (txn_search) VALUES ('rebuild')");
+    } else if (mode == Mode::Replay) {
+        const std::int64_t logging = db_.queryInt("SELECT logging FROM session_state");
+        db_.exec("UPDATE session_state SET logging = 0");
+        change(db_);
+        db_.prepare("UPDATE session_state SET logging = ?1").bind(1, logging).run();
     } else {
         change(db_);
+        // A new change: what was undone can't be redone after it.
+        db_.exec("UPDATE undo_state SET state = 'abandoned' WHERE state = 'undone' AND EXISTS "
+                 "(SELECT 1 FROM change_log WHERE group_id = (SELECT group_id FROM session_state))");
     }
     Statement check = db_.prepare(
         "SELECT txn_id, kind, detail FROM violations WHERE txn_id IN (SELECT id FROM temp.touched) "
