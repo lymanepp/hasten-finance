@@ -117,9 +117,21 @@ Add the background sync, matching to your entries, OFX/QFX/CSV import, and state
 
 Linking feed accounts to your accounts, and the Downloaded panel for accepting, matching and ignoring downloads, are designed in the [database design](DATABASE.md#phase-4-linking-feed-accounts-and-handling-downloads) (decisions 9 and 10, approved). Candidate matches are narrowed to the same amount, or none entered, within the payee's or account's usual delay; everything else is hidden.
 
+Complete and test each step before the next; independent steps may run in parallel.
+
+- [x] 1. **Description cleanup and capitals** (`core/description`), the first two items below. Tested in [tests/description_test.cpp](../tests/description_test.cpp).
+- [ ] 2. **Migration 7:** `feed_link`, `feed_ignore` and renaming rules (decisions 6, 9 and 10), logged for undo; downloads follow links and start dates.
+- [ ] 3. **SimpleFIN adapter:** credentials in the OS store, fetch on a worker, and the Connect Accounts window.
+- [ ] 4. **Renaming rules and the matcher** in the core, tested on generated fixtures and checked privately against the trial data.
+- [ ] 5. **Downloaded panel:** accept, match, ignore, accept all and unmatch; the list of renaming rules.
+- [ ] 6. **Transfer detection.**
+- [ ] 7. **OFX, QFX and CSV import.**
+- [ ] 8. **Statement reconciliation.**
+- [ ] 9. **Background sync and disconnect,** then the full statement cycle for every account.
+
 From the review of Quicken's preferences, fixed behavior with no setting:
 
-- [ ] **Description cleanup.** Before anything else uses a bank description, a fixed cleanup takes off what never names the payee, so one payee isn't dozens of near-identical names. In order:
+- [x] **Description cleanup.** Before anything else uses a bank description, a fixed cleanup takes off what never names the payee, so one payee isn't dozens of near-identical names. In order:
   1. A payment processor's prefix: `PAYPAL *`, `PP*`, `SQ *`, `TST*` and the like, from a list kept in the code. Bank wording such as `DEBIT CARD PURCHASE` goes the same way.
   2. Reference codes after `*`: a run of mixed letters and digits, such as `*4K7Q2X9M3`, that changes with every purchase.
   3. Trailing noise that is plainly not a name: phone numbers, authorization and card or virtual-account numbers, date stamps and markers such as `(Cash)`.
@@ -127,7 +139,7 @@ From the review of Quicken's preferences, fixed behavior with no setting:
   The city and state stay: nothing marks where a merchant's name ends and its city begins, and a renaming rule matching the name's start covers them.
 
   What's left is what the renaming rules and the matcher see, and what a new payee is named. Nothing is taken that would leave the name empty: then the description is used as it is. The bank's text stays untouched in `feed_item`, and the Downloaded panel shows it on hover. Tests use made-up descriptions in the same shapes, never real ones.
-- [ ] ALL-CAPS bank descriptions get a capital first letter only, after cleanup and before renaming rules apply.
+- [x] ALL-CAPS bank descriptions get a capital first letter only, after cleanup and before renaming rules apply.
 - [ ] Renaming a downloaded payee creates its rule at once; rules are listed and can be edited or removed (decision 6). A rule matches the cleaned name exactly or by its start, so one rule can cover a merchant's several forms (for example, "Shopmart.com" and "Shopmart mktpl" both to Shopmart).
 - [ ] Transfer detection: opposite downloads in two of your accounts, a few days apart with no other candidate, are entered as one transfer; less certain pairs wait for you.
 
