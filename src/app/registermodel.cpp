@@ -101,12 +101,15 @@ void RegisterModel::load(core::Ledger& ledger, qint64 account)
     }
     // Transfers go to any account but this one; closed ones aren't offered.
     QHash<QString, qint64> accounts;
+    QHash<QString, QString> spelled;
+    QStringList transfers;
     auto list = db.prepare("SELECT id, name, closed FROM account ORDER BY name COLLATE NOCASE");
     while (list.step()) {
         const auto name = QString::fromStdString(list.text(1));
         accounts.insert(name.toCaseFolded(), list.integer(0));
+        spelled.insert(name.toCaseFolded(), name);
         if (list.integer(0) != account && !list.integer(2))
-            names << QLatin1Char('[') + name + QLatin1Char(']');
+            transfers << name;
     }
 
     beginResetModel();
@@ -116,6 +119,8 @@ void RegisterModel::load(core::Ledger& ledger, qint64 account)
     categoryNames_ = std::move(names);
     categoryIds_ = std::move(ids);
     accountIds_ = std::move(accounts);
+    accountNames_ = std::move(spelled);
+    transferNames_ = std::move(transfers);
     draft_.reset();
     endResetModel();
 }
@@ -327,11 +332,23 @@ bool RegisterModel::setData(const QModelIndex& index, const QVariant& value, int
     case Num: draft.num = value.toString().trimmed(); break;
     case Payee: draft.payee = value.toString().trimmed(); break;
     case Category: {
-        // As the list spells it: "[card]" becomes "[Card]".
+        // As the lists spell it. A category comes first; then an account,
+        // with or without its brackets: "card" and "[card]" become "[Card]".
         const QString text = value.toString().trimmed();
         const auto found = std::find_if(categoryNames_.begin(), categoryNames_.end(),
                                         [&](const QString& name) { return name.compare(text, Qt::CaseInsensitive) == 0; });
-        draft.category = found != categoryNames_.end() ? *found : text;
+        QString name = text;
+        if (name.startsWith(QLatin1Char('[')))
+            name.remove(0, 1);
+        if (name.endsWith(QLatin1Char(']')))
+            name.chop(1);
+        const auto account = accountNames_.constFind(name.trimmed().toCaseFolded());
+        if (found != categoryNames_.end())
+            draft.category = *found;
+        else if (account != accountNames_.constEnd())
+            draft.category = QLatin1Char('[') + *account + QLatin1Char(']');
+        else
+            draft.category = text;
         break;
     }
     case Memo: draft.memo = value.toString().trimmed(); break;

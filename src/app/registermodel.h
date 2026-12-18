@@ -91,9 +91,10 @@ public:
     void discard();
     // Deletes a transaction and reloads. Throws with nothing changed.
     void remove(int row);
-    // Category paths, such as "Auto:Fuel", and then open accounts as
-    // "[Name]" transfers, for completing what's typed.
+    // Category paths, such as "Auto:Fuel", for completing what's typed.
     const QStringList& categories() const { return categoryNames_; }
+    // The accounts a transfer can go to: open ones, other than this one.
+    const QStringList& transferAccounts() const { return transferNames_; }
     // Adds a category and reloads, keeping the draft. Throws if it can't.
     void createCategory(const QString& path, bool income);
     // Whether the draft is money coming in, for a new category's kind.
@@ -117,5 +118,7 @@ private:
     QStringList categoryNames_;
     QHash<QString, qint64> categoryIds_; // Case-folded path to ID.
     QHash<QString, qint64> accountIds_;  // Case-folded name to ID.
+    QHash<QString, QString> accountNames_; // Case-folded name to its spelling.
+    QStringList transferNames_;
     QDate lastDate_;
 };
