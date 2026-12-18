@@ -103,3 +103,7 @@ target_link_libraries(sync_test PRIVATE feedclient project_options)
 add_dependencies(sync_test hasten-tool)
 add_test(NAME sync COMMAND sync_test $<TARGET_FILE:hasten-tool>)
 set_tests_properties(sync PROPERTIES TIMEOUT 60)
+
+add_executable(reconcile_test reconcile_test.cpp)
+target_link_libraries(reconcile_test PRIVATE core project_options)
+add_test(NAME reconcile COMMAND reconcile_test)

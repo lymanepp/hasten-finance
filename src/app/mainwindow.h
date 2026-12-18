@@ -8,12 +8,14 @@
 
 #include <QMainWindow>
 #include <QDate>
+#include <QPointer>
 #include <functional>
 #include <map>
 #include <memory>
 #include <vector>
 
 class QDockWidget;
+class ReconcileDialog;
 class QLabel;
 class QPushButton;
 class QLineEdit;
@@ -94,6 +96,13 @@ private:
     int currentLine() const; // The current transaction's row, or -1 on the blank row.
     void refreshBalances();
     void refreshDownloads();
+    void reconcile(qint64 account);
+    void refreshStatementWarnings();
+    QPointer<ReconcileDialog> reconcile_;
+    QLabel* statementWarning_;
+    QLabel* bankCheck_;
+    QPushButton* bankDetails_;
+    QAction* reconcileAction_;
     void handleDownload(DownloadPanel::Action action, qint64 item);
     DownloadPanel* downloads_;
     QAction* unmatch_;

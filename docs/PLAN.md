@@ -29,7 +29,7 @@ See [platform and delivery](DESIGN.md#platform-and-delivery) for Linux packaging
 | [2. Import](#phase-2-importer) | Complete | Repeatable conversion and comparison against source reports |
 | [3a. Navigation](#phase-3a-application-shell-and-navigation) | Complete | Keyboard acceptance checks on Linux and Windows |
 | [3b. Register](#phase-3b-register-editing) | Complete | Full-data entry and speed accepted on Windows and Kubuntu |
-| [4. Feeds](#phase-4-feeds-and-reconciliation) | Steps 1–3 and 5 complete, step 4 partial | Reconcile a full statement cycle for every bank and card |
+| [4. Feeds](#phase-4-feeds-and-reconciliation) | Steps 1–3, 5–6, 8–9 complete, step 4 partial | Reconcile a full statement cycle for every bank and card |
 | [5. Reports](#phase-5-reports) | Planned | Match two years of Quicken totals |
 | [6. Investments](#phase-6-investments) | Designed | Match broker positions and annual taxable gains |
 | [7. Cutover](#phase-7-parallel-run-and-cutover) | Planned | Three matching month-ends and a successful restore |
@@ -81,7 +81,7 @@ Phase 1 passed on Linux and Windows 11 after migration 3, including the release 
 
 Automatic aggregation is a first-release requirement. Users can work offline without connecting an account. Bank-file import (OFX, QFX, CSV) is deferred until after cutover: it isn't needed to replace Quicken. Avoid maintaining separate integrations for individual banks.
 
-Steps 1–3, 5, 6 and 9 are implemented. The [feed interface](../src/core/feed.h), SimpleFIN downloads, account linking, Downloaded panel, transfer detection, background sync and disconnect are in place. Step 4 is partially complete. Matching still needs the bank balance check and validation against the private trial. Statement reconciliation remains open.
+Steps 1–3, 5, 6, 8 and 9 are implemented. The [feed interface](../src/core/feed.h), SimpleFIN downloads, account linking, Downloaded panel, transfer detection, background sync and disconnect are in place. Step 4 is partially complete. The bank balance check and statement reconciliation are implemented. Matching still needs validation against the private trial.
 
 See [provider architecture, sync and privacy](DESIGN.md#planned-network-access) and [linking and download rules](DATABASE.md#phase-4-linking-feed-accounts-and-handling-downloads).
 
@@ -90,11 +90,11 @@ Complete and test each step before the next; independent steps may run in parall
 - [x] 1. **Description cleanup and capitals** (`core/description`). Tested in [tests/description_test.cpp](../tests/description_test.cpp).
 - [x] 2. **Migration 7:** `feed_link`, `feed_ignore` and renaming rules (decisions 6, 9 and 10), logged for undo; downloads follow links and start dates. [Link tests](../tests/ledger_integrity_test.cpp) cover constraints, the upgrade, undo and outside changes; [feed tests](../tests/feed_test.cpp) cover links and start dates.
 - [x] 3. **SimpleFIN adapter:** credentials in the OS store, fetch on a worker, and the Connect Accounts window, with a notice of new accounts and a remembered ignore (migration 8). Tested in [simplefin tests](../tests/simplefin_test.cpp), [link tests](../tests/link_test.cpp) and the Connect Accounts [shell tests](../tests/shell_test.cpp). The connection lives in the ledger (`feed_connection`). Still to do: offering to move a link when a bank issues new account IDs, and an automated test of the web requests.
-- [ ] 4. **Renaming rules and the matcher** in the core (`core/rename`, `core/matcher`). Tested on generated fixtures in [tests/matcher_test.cpp](../tests/matcher_test.cpp); still to do: the private check against the trial data, and the check against the bank's balance (matching rule 4), now that step 3 stores them (`feed_balance`).
+- [ ] 4. **Renaming rules and the matcher** in the core (`core/rename`, `core/matcher`). Tested on generated fixtures in [tests/matcher_test.cpp](../tests/matcher_test.cpp); the bank balance check (matching rule 4) is implemented and covered by [reconciliation tests](../tests/reconcile_test.cpp). The private check against the trial data remains outstanding.
 - [x] 5. **[Downloaded panel](SHELL.md#reviewing-downloads)** with Accept, Match, Ignore, Restore, Accept All, Unmatch and Renaming Rules. Tested in [download tests](../tests/download_test.cpp), [shell tests](../tests/shell_test.cpp) and the [release speed checks](../tests/download_speed.cpp). [Audit regressions](../tests/audit_test.cpp) cover duplicate and conflicting downloads, undo, matching evidence, amount edits, voids, parsing and the account window.
 - [x] 6. **[Detect transfers between downloads](SHELL.md#reviewing-downloads).** Covered by [download tests](../tests/download_test.cpp), [panel tests](../tests/shell_test.cpp) and the [QIF importer tests](../tests/import_test.cpp).
 - [ ] 7. **OFX, QFX and CSV import.** Deferred until after cutover (2026-12-18); not needed to replace Quicken.
-- [ ] 8. **Statement reconciliation.**
+- [x] 8. **[Statement reconciliation](SHELL.md#statement-reconciliation).** Implemented and tested in the [core](../tests/reconcile_test.cpp), [shell](../tests/shell_test.cpp) and [release window speed check](../tests/reconcile_speed.cpp). Review pending.
 - [x] 9. **Background sync and disconnect.** Download Now covers every connection. `hasten-tool fetch` reads the ledger without writing and saves private inbox files; Hasten imports them at startup, reports new downloads and accounts in one notice, and removes each file after storage. Daily scheduling is off by default and uses a current-user Windows task or Linux systemd user timer. Startup catches up connections more than 24 hours stale. Disconnect removes the credential, records migration 11 and stops future fetches while preserving history. Tested in [sync tests](../tests/sync_test.cpp), [feed link tests](../tests/link_test.cpp) and [shell tests](../tests/shell_test.cpp). Completing the full statement cycle for every account remains a Phase 4 goal.
 
 Only posted items enter [cleanup and renaming](DATABASE.md#download-cleanup-and-renaming). The [five matching rules and trial results](DATABASE.md#matching-downloads-to-your-entries) guide review. See [transfer behavior](SHELL.md#preferences-and-fixed-behavior).

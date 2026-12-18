@@ -26,6 +26,7 @@ add_library(core STATIC
     feed.cpp feed.h
     simplefin.cpp simplefin.h credential.h
     balances.cpp balances.h
+    reconcile.cpp reconcile.h
     dates.cpp dates.h
     entry.cpp entry.h
     history.cpp history.h

@@ -3,6 +3,7 @@
 #include "dateedit.h"
 
 #include "core/database.h"
+#include "core/reconcile.h"
 #include "core/money.h"
 
 #include <QDate>
@@ -89,13 +90,19 @@ AccountDialog::AccountDialog(core::Database& db, std::int64_t account, std::int6
         facts->addRow(tr("Dates:"), value(tr("%1 to %2").arg(date(counts.text(1)), date(counts.text(2))),
                                          QStringLiteral("detailDates")));
     auto reconciled = db.prepare("SELECT statement_date, ending_balance FROM reconciliation "
-                                 "WHERE account_id = ?1 ORDER BY statement_date DESC, id DESC LIMIT 1");
+                                 "WHERE account_id = ?1 ORDER BY completed_at DESC, id DESC LIMIT 1");
     reconciled.bind(1, account);
     facts->addRow(tr("Last reconciled:"),
                   value(reconciled.step() ? tr("%1, ending balance %2").arg(date(reconciled.text(0)),
                                                                             money(reconciled.integer(1)))
                                           : tr("Never"),
                         QStringLiteral("detailReconciled")));
+    if (auto warning=core::unbalancedStatement(db,account)) {
+        QString changes=tr("Statement no longer balances. Difference %1").arg(money(warning->difference));
+        for (const auto& change:warning->changes)
+            changes+=QStringLiteral("\n")+QString::fromStdString(change);
+        facts->addRow(value(changes,QStringLiteral("detailStatementWarning")));
+    }
     layout->addWidget(activity);
 
     auto* note = new QLabel(tr("Read-only for now. Editing details arrives with account editing."));

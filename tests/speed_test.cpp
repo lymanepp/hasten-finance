@@ -10,6 +10,7 @@
 // at --scale 10 or more. The budgets include drawing the screen, which this
 // leaves out, so passing here is necessary but not enough.
 #include "core/balances.h"
+#include "core/reconcile.h"
 #include "core/database.h"
 #include "core/ledger.h"
 #include "core/qif.h"
@@ -307,6 +308,8 @@ int run(int argc, char** argv)
         Speed speed(db, ledger);
         std::cout << "Largest register: " << speed.registerSize() << " rows\n\n";
 
+        const auto largest = db.queryInt("SELECT account_id FROM txn GROUP BY account_id ORDER BY count(*) DESC LIMIT 1");
+        results.push_back({"Open reconciliation for largest register", median([&] { (void)core::openReconcile(db,largest); }), 100});
         results.push_back({"Newest 200 rows of the largest register", median([&] { (void)speed.newest(); }), 100});
         results.push_back({"Entire largest register with running balance", median([&] { (void)speed.whole(); }), 100});
         results.push_back({"Balances for every account, at market value", median([&] { (void)speed.balances(); }), 100});

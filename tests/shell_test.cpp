@@ -3946,6 +3946,138 @@ private slots:
         }
     }
 
+    void reconcileStatement_data()
+    {
+        QTest::addColumn<bool>("windows");
+        QTest::newRow("Windows") << true;
+        QTest::newRow("Quicken") << false;
+    }
+
+    void reconcileStatement()
+    {
+        QFETCH(bool, windows);
+        QSettings().setValue(QStringLiteral("windowsKeys"),windows);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto path=dir.filePath(QStringLiteral("Statement.hasten"));
+        core::Database db(path.toStdString());
+        core::Ledger ledger(db);
+        ledger.write([](auto& d){
+            d.exec(R"(
+                INSERT INTO account(id,name,kind) VALUES(1,'Checking','bank');
+                INSERT INTO txn(id,account_id,date,payee,cleared) VALUES
+                    (1,1,'2026-01-01','Opening',2),(2,1,'2026-01-15','Market',0);
+                INSERT INTO split(id,txn_id,seq,amount) VALUES(1,1,0,1000),(2,2,0,-150);
+                INSERT INTO feed_link VALUES('p','a',1,'2026-01-01');
+            )");
+        },core::Ledger::Mode::Bulk);
+        MainWindow window;
+        window.show();
+        QVERIFY(QTest::qWaitForWindowActive(&window));
+        QVERIFY(window.openLedger(path));
+        QString unexpectedMessage;
+        QTimer unexpected;
+        unexpected.callOnTimeout([&]{
+            if (auto* box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+                unexpectedMessage=box->text();
+                box->reject();
+            }
+        });
+        unexpected.start(50);
+        auto* action=window.findChild<QAction*>(QStringLiteral("reconcileAccount"));
+        QVERIFY(action && action->isEnabled());
+        window.activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(&window));
+        QTest::keyClick(focused(window.findChild<RegisterView*>()),Qt::Key_R,Qt::ControlModifier);
+        QTRY_VERIFY(window.findChild<QDialog*>(QStringLiteral("reconcileDialog")));
+        QPointer<QDialog> dialog=window.findChild<QDialog*>(QStringLiteral("reconcileDialog"));
+        QVERIFY(QTest::qWaitForWindowActive(dialog));
+        auto* date=dialog->findChild<DateEdit*>(QStringLiteral("statementDate"));
+        auto* ending=dialog->findChild<QLineEdit*>(QStringLiteral("statementEnding"));
+        auto* list=dialog->findChild<QTreeWidget*>(QStringLiteral("reconcileCandidates"));
+        QVERIFY(date && ending && list);
+        date->setFocus();
+        QTest::keyClick(date,Qt::Key_A,Qt::ControlModifier);
+        QTest::keyClicks(date,QStringLiteral("2026-01-31"));
+        QTest::keyClick(date,Qt::Key_Tab);
+        QCOMPARE(date->date(),QDate(2026,1,31));
+        QVERIFY(ending->text().isEmpty());
+        auto* offer = dialog->findChild<QPushButton*>(QStringLiteral("statementBankOffer"));
+        QVERIFY(offer && !offer->isVisible());
+        // A download arrives during the statement, while the window is active.
+        ledger.write([](auto& d) {
+            d.exec("INSERT INTO feed_balance VALUES('p','a','2026-01-31',850);"
+                   "INSERT INTO feed_item(account_id,provider,provider_txn_id,posted,amount,description,raw) "
+                   "VALUES(1,'p','new','2026-02-01',-50,'Later download','raw')");
+        }, core::Ledger::Mode::Bulk);
+        // The same refresh path used when a background delivery is stored.
+        window.findChild<DownloadPanel*>()->filterChanged();
+        QVERIFY(offer->isVisible());
+        QVERIFY(ending->text().isEmpty());
+        offer->setFocus();
+        QTest::keyClick(offer,Qt::Key_Space);
+        QCOMPARE(ending->text(),QStringLiteral("8.50"));
+        list->setFocus();
+        QTest::keyClick(list,Qt::Key_Space);
+        QCOMPARE(list->currentItem()->checkState(0),Qt::Checked);
+        auto* later=dialog->findChild<QPushButton*>(QStringLiteral("reconcileLater"));
+        later->setFocus();
+        QTest::keyClick(later,Qt::Key_Space);
+        QTRY_VERIFY(!dialog);
+        QCOMPARE(db.queryInt("SELECT cleared FROM txn WHERE id=2"),1);
+        QCOMPARE(db.queryInt("SELECT count(*) FROM reconciliation"),0);
+        QCOMPARE(window.findChild<QLabel*>(QStringLiteral("bankBalanceCheck"))->text(),QStringLiteral("Matches the bank"));
+        window.activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(&window));
+        QTest::keyClick(focused(window.findChild<RegisterView*>()),Qt::Key_R,Qt::ControlModifier);
+        dialog=window.findChild<QDialog*>(QStringLiteral("reconcileDialog"));
+        QVERIFY(dialog);
+        list=dialog->findChild<QTreeWidget*>(QStringLiteral("reconcileCandidates"));
+        QCOMPARE(list->topLevelItem(0)->checkState(0),Qt::Checked);
+        auto* edit = dialog->findChild<QPushButton*>(QStringLiteral("reconcileEdit"));
+        QVERIFY(edit && edit->isEnabled());
+        edit->setFocus();
+        QTest::keyClick(edit,Qt::Key_Space);
+        auto* registerView=window.findChild<RegisterView*>();
+        auto* model=static_cast<RegisterModel*>(registerView->model());
+        QCOMPARE(model->line(registerView->currentIndex().row()).txn,2);
+        action->trigger();
+        QVERIFY(QTest::qWaitForWindowActive(dialog));
+        const auto historyBeforeCancel = db.queryInt("SELECT count(*) FROM change_log");
+        list->setFocus();
+        QTest::keyClick(list,Qt::Key_Space);
+        QCOMPARE(list->currentItem()->checkState(0),Qt::Unchecked);
+        QTest::keyClick(list,Qt::Key_Escape);
+        QTRY_VERIFY(!dialog);
+        QCOMPARE(db.queryInt("SELECT count(*) FROM change_log"),historyBeforeCancel);
+        QCOMPARE(db.queryInt("SELECT cleared FROM txn WHERE id=2"),1);
+        action->trigger();
+        dialog=window.findChild<QDialog*>(QStringLiteral("reconcileDialog"));
+        QVERIFY(dialog);
+        list=dialog->findChild<QTreeWidget*>(QStringLiteral("reconcileCandidates"));
+        QCOMPARE(list->topLevelItem(0)->checkState(0),Qt::Checked);
+        ending=dialog->findChild<QLineEdit*>(QStringLiteral("statementEnding"));
+        ending->setFocus();
+        QTest::keyClicks(ending,QStringLiteral("8.50"));
+        auto* finish=dialog->findChild<QPushButton*>(QStringLiteral("reconcileFinish"));
+        QVERIFY(finish->isEnabled());
+        finish->setFocus();
+        QTest::keyClick(finish,Qt::Key_Space);
+        QTRY_VERIFY(!dialog);
+        QCOMPARE(db.queryInt("SELECT cleared FROM txn WHERE id=2"),2);
+        QCOMPARE(db.queryInt("SELECT count(*) FROM reconciliation"),1);
+        QCOMPARE(db.queryInt("SELECT count(*) FROM feed_item"),1);
+        ledger.write([](auto& d){d.exec("UPDATE split SET amount=-200 WHERE id=2");});
+        QVERIFY(window.openLedger(path));
+        auto* warning=window.findChild<QLabel*>(QStringLiteral("statementWarning"));
+        QVERIFY(warning->isVisible());
+        QVERIFY(warning->text().contains(QStringLiteral("-0.50")));
+        core::undo(ledger);
+        QVERIFY(window.openLedger(path));
+        QVERIFY(!warning->isVisible());
+        QVERIFY2(unexpectedMessage.isEmpty(),qPrintable(unexpectedMessage));
+    }
+
     void downloadedPanel()
     {
         QTemporaryDir dir;

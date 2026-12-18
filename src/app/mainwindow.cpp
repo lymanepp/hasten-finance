@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "mainwindow.h"
 #include "accountdialog.h"
+#include "reconciledialog.h"
+#include "core/reconcile.h"
 #include "connectdialog.h"
 #include "newledgerdialog.h"
 #include "product.h"
@@ -29,6 +31,7 @@
 #include <QDialogButtonBox>
 #include <QInputDialog>
 #include <QPushButton>
+#include <QPlainTextEdit>
 #include <QThread>
 #include <QUuid>
 #include <QDir>
@@ -164,6 +167,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
         QMenu menu(accounts_);
         menu.addAction(tr("&Details…"), this, [this, id] { showAccountDetails(id); })
             ->setObjectName(QStringLiteral("accountDetails"));
+        menu.addAction(tr("&Reconcile…"),this,[this,id]{reconcile(id);});
         menu.exec(accounts_->viewport()->mapToGlobal(accounts_->visualItemRect(item).center()));
     });
     dock_->setWidget(accounts_);
@@ -202,6 +206,54 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
     model_ = new RegisterModel(page);
     table_ = new RegisterView(model_, page);
     layout->addWidget(table_, 1);
+    statementWarning_ = new QLabel(page);
+    statementWarning_->setObjectName(QStringLiteral("statementWarning"));
+    statementWarning_->setWordWrap(true);
+    layout->addWidget(statementWarning_);
+    bankCheck_ = new QLabel(page);
+    bankCheck_->setObjectName(QStringLiteral("bankBalanceCheck"));
+    bankCheck_->setTextFormat(Qt::PlainText);
+    bankCheck_->setWordWrap(true);
+    bankCheck_->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+    auto* bankFooter = new QHBoxLayout;
+    bankFooter->addWidget(bankCheck_,1);
+    bankDetails_ = new QPushButton(tr("Bank balance &details"),page);
+    bankDetails_->setObjectName(QStringLiteral("bankBalanceDetails"));
+    bankFooter->addWidget(bankDetails_);
+    layout->addLayout(bankFooter);
+    connect(bankDetails_,&QPushButton::clicked,this,[this] {
+        QDialog dialog(this);
+        dialog.setWindowTitle(tr("Bank balance check"));
+        dialog.resize(620,420);
+        auto* detailsLayout = new QVBoxLayout(&dialog);
+        auto* text = new QPlainTextEdit(&dialog);
+        text->setReadOnly(true);
+        QString details;
+        try {
+            for (const auto& check : core::bankBalanceChecks(*db_, active_)) {
+                details += QDate::fromString(QString::fromStdString(check.date), Qt::ISODate).toString(DateEdit::format()) + QStringLiteral(" — ");
+                if (check.bank == check.cleared) {
+                    details += tr("Matches the bank\n");
+                } else {
+                    const auto difference = core::Money::fromCents(check.cleared) - core::Money::fromCents(check.bank);
+                    details += tr("Bank balance difference %1\n").arg(QString::fromStdString(difference.toString()));
+                    for (const auto& item : check.pending)
+                        details += tr("Pending download: %1\n").arg(QString::fromStdString(item));
+                    for (const auto& item : check.unmatched)
+                        details += tr("Cleared without download: %1\n").arg(QString::fromStdString(item));
+                }
+            }
+        } catch (const std::exception& error) {
+            QMessageBox::warning(this,tr("Bank balance check"),QString::fromUtf8(error.what()));
+            return;
+        }
+        text->setPlainText(details);
+        detailsLayout->addWidget(text);
+        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close);
+        connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+        detailsLayout->addWidget(buttons);
+        dialog.exec();
+    });
     downloads_ = new DownloadPanel(page);
     layout->addWidget(downloads_);
     connect(downloads_, &DownloadPanel::requested, this, &MainWindow::handleDownload);
@@ -316,6 +368,10 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
     edit->addAction(tr("Find &Previous"), this, [this] { find(-1, false); })
         ->setShortcut(QKeySequence(Qt::SHIFT | Qt::Key_F3));
 
+    auto* accountMenu = menuBar()->addMenu(tr("&Account"));
+    reconcileAction_ = accountMenu->addAction(tr("&Reconcile…"),this,[this]{reconcile(active_);});
+    reconcileAction_->setObjectName(QStringLiteral("reconcileAccount"));
+    reconcileAction_->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_R));
     auto* go = menuBar()->addMenu(tr("&Go"));
     go->addAction(tr("Go to &Date…"), this, &MainWindow::goToDate)->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_G));
     auto* bar = addToolBar(tr("Navigation"));
@@ -607,6 +663,8 @@ bool MainWindow::openLedger(const QString& path)
                 start = last.toLongLong();
         }
         model_->load(*ledger, start);
+        if (reconcile_)
+            reconcile_->reject();
         ledger_.reset();
         db_ = std::move(db);
         ledger_ = std::move(ledger);
@@ -709,6 +767,14 @@ void MainWindow::fillAccounts()
         auto* item = new QTreeWidgetItem(heading, {row.name, QString::fromStdString(core::Money::fromCents(row.balance).toString())});
         item->setData(0, Qt::UserRole, row.id);
         item->setTextAlignment(1, Qt::AlignRight | Qt::AlignVCenter);
+        if (db_) {
+            if (auto warning = core::unbalancedStatement(*db_, row.id, false)) {
+                const auto message = tr("Statement no longer balances (%1)")
+                    .arg(QString::fromStdString(core::Money::fromCents(warning->difference).toString()));
+                item->setText(0,row.name + tr(" ⚠ (%1)").arg(QString::fromStdString(core::Money::fromCents(warning->difference).toString())));
+                item->setToolTip(0,message);
+            }
+        }
         items_[row.id] = item;
     }
     finish();
@@ -1079,10 +1145,73 @@ void MainWindow::refreshBalances()
     updateHistory();
 }
 
+void MainWindow::reconcile(qint64 account)
+{
+    if (!ledger_ || !account || !table_->settle()) return;
+    if (reconcile_) {
+        reconcile_->raise();
+        reconcile_->activateWindow();
+        return;
+    }
+    try {
+        reconcile_ = new ReconcileDialog(*ledger_,account,this,
+            [this]{return table_->settle();},
+            [this,account](qint64 txn){
+                auto q=db_->prepare("SELECT id FROM split WHERE txn_id=?1 ORDER BY seq LIMIT 1");
+                q.bind(1,static_cast<std::int64_t>(txn));
+                navigate(account,q.step()?q.integer(0):0);
+                const int row=model_->findTransaction(txn);
+                if (row>=0) table_->setCurrentIndex(model_->index(row,0));
+                table_->setFocus();
+            },
+            [this]{
+                model_->load(*ledger_,active_);
+                refreshBalances();
+            });
+        const auto row = std::find_if(accountRows_.begin(), accountRows_.end(),
+                                      [account](const AccountRow& r) { return r.id == account; });
+        if (row != accountRows_.end())
+            reconcile_->setWindowTitle(tr("%1 — Reconcile").arg(row->name));
+        reconcile_->setAttribute(Qt::WA_DeleteOnClose);
+        connect(reconcile_,&QDialog::finished,this,[this]{reconcile_.clear();});
+        reconcile_->show();
+    } catch (const std::exception& error) {
+        QMessageBox::warning(this,tr("Reconcile"),QString::fromUtf8(error.what()));
+    }
+}
+
+void MainWindow::refreshStatementWarnings()
+{
+    QString warningText, bankText;
+    if (auto warning=core::unbalancedStatement(*db_, active_, false))
+        warningText=tr("Statement no longer balances. Difference %1")
+            .arg(QString::fromStdString(core::Money::fromCents(warning->difference).toString()));
+    statementWarning_->setText(warningText);
+    statementWarning_->setVisible(!warningText.isEmpty());
+    const auto checks = core::bankBalanceChecks(*db_, active_, true);
+    if (!checks.empty()) {
+        const auto& check = checks.front();
+        if (check.bank == check.cleared) {
+            bankText = tr("Matches the bank");
+        } else {
+            const auto difference = core::Money::fromCents(check.cleared) - core::Money::fromCents(check.bank);
+            bankText = tr("Bank balance difference %1 on %2")
+                .arg(QString::fromStdString(difference.toString()),
+                     QDate::fromString(QString::fromStdString(check.date), Qt::ISODate).toString(DateEdit::format()));
+        }
+    }
+    bankCheck_->setText(bankText);
+    bankCheck_->setVisible(!bankText.isEmpty());
+    bankDetails_->setVisible(!checks.empty());
+}
+
 void MainWindow::refreshDownloads()
 {
     try {
         downloads_->reload(*db_, active_);
+        refreshStatementWarnings();
+        if (reconcile_)
+            reconcile_->refresh();
     } catch (const std::exception& error) {
         downloads_->hide();
         statusBar()->showMessage(tr("Cannot show downloads: %1").arg(QString::fromUtf8(error.what())));
@@ -1147,6 +1276,7 @@ void MainWindow::handleDownload(DownloadPanel::Action action, qint64 item)
 
 void MainWindow::updateActions()
 {
+    reconcileAction_->setEnabled(active_ != 0);
     back_->setEnabled(!past_.empty());
     forward_->setEnabled(!future_.empty());
     const int row = currentLine();

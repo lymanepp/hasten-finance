@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "core/validate.h"
+#include "core/reconcile.h"
 
 #include "core/balances.h"
 #include "core/money.h"
@@ -627,6 +628,17 @@ Check rulesHold(Ledger& ledger)
     for (const Violation& v : broken)
         check.details.push_back("Transaction " + std::to_string(v.txnId) + ": " + v.kind + " " + v.detail);
 
+    auto statements = ledger.database().prepare("SELECT DISTINCT a.id,a.name FROM account a JOIN reconciliation r ON r.account_id=a.id");
+    int unbalanced = 0;
+    while (statements.step()) {
+        if (auto warning = unbalancedStatement(ledger.database(), statements.integer(0), false)) {
+            ++unbalanced;
+            check.details.push_back(statements.text(1) + ": statement no longer balances, difference "
+                                    + Money::fromCents(warning->difference).toString());
+        }
+    }
+    check.passed = check.passed && unbalanced == 0;
+    check.summary.push_back(count("Unbalanced statements", unbalanced));
     check.summary.push_back(count("Transfer pairs", ledger.database().queryInt(
         "SELECT count(*) FROM split WHERE id<partner_id")));
     check.summary.push_back(count("Transfer pairs with different dates", ledger.database().queryInt(kDifferentDatePairs)));

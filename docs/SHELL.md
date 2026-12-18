@@ -30,6 +30,14 @@ When importing Quicken data, **File → New…** shows [transfer review notes](D
 
 Right-click an account in the account bar, or press the Menu key on it, and choose **Details…**. The window shows the account's name, type, description and status, its balance today, how many transactions it has and their date range, and its last reconciliation. It is read-only for now; the details you'd enter, such as institution and account number, are in the [database design](DATABASE.md#account-details) (decision 11, approved).
 
+## Statement reconciliation
+
+Open **Account → Reconcile…** (Ctrl+R in both keyboard schemes), or choose Reconcile… from the account bar menu. Enter the statement date and ending balance; the opening balance is read-only. The suggested date is a month after the last completed statement, or today. If a bank balance exists on the statement date, **Use bank balance** offers it explicitly. The signed-amount list starts with cleared entries checked and groups later-dated entries under **After statement date**.
+
+Use Tab and Shift+Tab between controls, arrows to move through the list and Space to toggle checks or activate a focused button. The cleared balance and difference update as checks change. **Edit in register** selects the transaction; Ctrl+R returns to the Reconcile window and refreshes the list and totals. An arriving download refreshes the bank balance offer. Finish is available at zero difference. Finish Later keeps checked items cleared, and Finish with adjustment asks before adding the difference as a Balance Adjustment. Escape or Cancel discards the checks. Each finish is one Undo or Redo. Reconciled register rows stay grey.
+
+If the reconciled balance differs from the last completed statement, the account bar and register show the difference. Account Details lists changes to reconciled transactions since the statement.
+
 ## Connect Accounts
 
 **New accounts.** The status bar reports accounts that are neither linked nor ignored. Review opens Connect Accounts for those accounts. A Connect Accounts window lists the new feed accounts with their institution, name, last four digits and balance. Each can be linked to an existing Hasten account, linked to a new account, or ignored; until you choose, it stays new. See [linking rules](DATABASE.md#phase-4-linking-feed-accounts-and-handling-downloads).
@@ -49,6 +57,8 @@ The **Downloaded** panel appears below the register when the account has pending
 - Recording a different total releases the match and returns the item to Downloaded. This also applies when editing the opposite side of a transfer. The previous cleared status is restored when recorded. Changing split lines while keeping the same total preserves the match.
 - Undoing a link that created an account keeps the account if it has downloads. The status bar explains why. Redo restores the link.
 - Changing an accepted payee teaches a rule when you record the row. **Edit → Renaming Rules…** lists them. Select a rule, then edit its match, payee or category and save, or choose **Remove**.
+
+The register footer shows **Matches the bank** when the latest stored balance agrees with the cleared balance on its date. Otherwise it shows the difference. **Bank balance details** lists each stored balance date and likely causes of differences (pending downloads and cleared transactions without a matched download in the feed window).
 
 ## Moving between accounts
 
@@ -89,6 +99,7 @@ Use **Windows Standard** by default, so Ctrl+Z, X, C and V work as in other apps
 | Context | Quicken Standard | Windows Standard |
 | --- | --- | --- |
 | Selected transfer | Ctrl+X or Ctrl+Shift+X | Ctrl+Shift+X |
+| Reconcile | Ctrl+R | Same |
 | Account list and history | Ctrl+A, Alt+Left, Alt+Right | Same |
 | Register commands as features arrive | Ctrl+C categories, Ctrl+Y securities, Ctrl+V void | Ctrl+C copy, Ctrl+V paste, Ctrl+X cut where supported |
 | Undo and redo | Ctrl+Z undo, Ctrl+Y or Ctrl+Shift+Z redo (chosen 2026-12-17; revisit if report QuickZoom needs Ctrl+Z) | Same |

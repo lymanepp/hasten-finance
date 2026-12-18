@@ -393,6 +393,13 @@ std::optional<HistoryStep> step(Database& db, std::optional<std::int64_t> group)
                     note(std::stoll(text(db, *json, "txn_id")));
         }
     }
+    const auto statement = std::find_if(changes.begin(), changes.end(), [](const Change& c) {
+        return c.table == "reconciliation" && c.action == "insert";
+    });
+    if (statement != changes.end()) {
+        result.description = "reconciliation, " + text(db, statement->after, "statement_date");
+        return result;
+    }
     // Named by its first transaction, or else its first change.
     const auto first = std::find_if(changes.begin(), changes.end(), [](const Change& c) { return c.table == "txn"; });
     if (first != changes.end()) {

@@ -3,7 +3,7 @@ find_package(Qt6 6.12 REQUIRED COMPONENTS Widgets Network)
 
 configure_file(product.h.in ${CMAKE_CURRENT_BINARY_DIR}/product.h @ONLY)
 
-set(shell_sources downloadpanel.cpp downloadpanel.h accountdialog.cpp accountdialog.h connectdialog.cpp connectdialog.h categoryfield.cpp categoryfield.h newledgerdialog.cpp newledgerdialog.h dateedit.cpp dateedit.h mainwindow.cpp mainwindow.h
+set(shell_sources reconciledialog.cpp reconciledialog.h downloadpanel.cpp downloadpanel.h accountdialog.cpp accountdialog.h connectdialog.cpp connectdialog.h categoryfield.cpp categoryfield.h newledgerdialog.cpp newledgerdialog.h dateedit.cpp dateedit.h mainwindow.cpp mainwindow.h
     registermodel.cpp registermodel.h registerview.cpp registerview.h splitdialog.cpp splitdialog.h)
 qt_add_executable(app WIN32 main.cpp ${shell_sources})
 set_target_properties(app PROPERTIES AUTOMOC ON)
@@ -38,4 +38,13 @@ if(BUILD_TESTING AND CMAKE_BUILD_TYPE STREQUAL "Release")
     add_test(NAME download_speed COMMAND download_speed)
     add_test(NAME download_tied COMMAND download_speed --tied)
     set_tests_properties(download_speed download_tied PROPERTIES LABELS speed ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+endif()
+
+if(BUILD_TESTING AND CMAKE_BUILD_TYPE STREQUAL "Release")
+    qt_add_executable(reconcile_speed ../../tests/reconcile_speed.cpp reconciledialog.cpp reconciledialog.h dateedit.cpp dateedit.h)
+    set_target_properties(reconcile_speed PROPERTIES AUTOMOC ON WIN32_EXECUTABLE FALSE)
+    target_include_directories(reconcile_speed PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(reconcile_speed PRIVATE core project_options Qt6::Widgets)
+    add_test(NAME reconcile_speed COMMAND reconcile_speed)
+    set_tests_properties(reconcile_speed PROPERTIES RUN_SERIAL TRUE LABELS speed ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()
