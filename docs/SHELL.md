@@ -2,11 +2,11 @@
 
 [Implementation plan](PLAN.md#phase-3b-register-editing) · [System design](DESIGN.md) · [Ledger rules](DATABASE.md)
 
-The register supports keyboard navigation, inline edits, split lines, linked transfers, payee autofill, undo and redo, warnings before unusual changes, and column widths that follow the display's scaling offline. A date-format preference too; the speed check finishes phase 3b.
+The register supports keyboard navigation, inline edits, split lines, linked transfers, payee autofill, undo and redo, warnings before unusual changes, a date-format preference and column widths that follow display scaling. These features work offline.
 
 ## Workspace
 
-The Accounts dock can be dragged, floated, hidden or placed on either side from View. Its layout persists between launches. Use the File menu for ledgers. Creating one is rare; switching between them is common. All accounts use a register for now. The account bar shows current total value including holdings. The register shows one row per transaction with a running cash balance, as in Quicken; a split transaction shows "--Split--" and its total. A dedicated investments view is planned later.
+The Accounts dock can be dragged, floated, hidden or placed on either side from View. Its layout persists between launches. Use the File menu for ledgers. Creating one is rare; switching between them is common. All accounts use a register for now. The account bar shows current total value including holdings. The register shows one row per transaction with a running cash balance, as in Quicken; a split transaction shows "--Split--" and its total. A void row retains its original amount and leaves the running balance unchanged. A dedicated investments view is planned later.
 
 Use Ctrl+N for a new transaction. File → New creates a ledger and has no keyboard shortcut.
 
@@ -23,19 +23,25 @@ The File menu holds:
 
 At launch the most recent ledger reopens, on the account last viewed in it. A file named on the command line opens instead. With neither, as on the first run, the sample accounts show.
 
+When importing Quicken data, **File → New…** shows [transfer review notes](DATABASE.md#pairing-qif-transfers) with the validation results. Different dates are informational. Follow a linked transfer with **Go to Matching Transfer** even when the two sides have different dates.
+
 ## Account details
 
 Right-click an account in the account bar, or press the Menu key on it, and choose **Details…**. The window shows the account's name, type, description and status, its balance today, how many transactions it has and their date range, and its last reconciliation. It is read-only for now; the details you'd enter, such as institution and account number, are in the [database design](DATABASE.md#account-details) (decision 11, approved).
 
 ## Reviewing downloads
 
-The **Downloaded** panel appears below the register when the account has pending or ignored items. In both keyboard schemes, use **View → Downloaded** to focus the list. Move with the arrow keys, Tab or Shift+Tab between controls, and press Space to activate a button or toggle **Show Ignored**. Escape returns to the register. Hover over a downloaded name for the bank's original wording.
+The **Downloaded** panel appears below the register when the account has pending items, ignored items or conflicting bank records. In both keyboard schemes, use **View → Downloaded** to focus the list. Move with the arrow keys, Tab or Shift+Tab between controls, and press Space to activate a button or toggle **Show Ignored**. Escape returns to the register. Hover over a downloaded name for the bank's original wording.
 
 - **Accept** creates a cleared transaction. The suggestion shows the payee for a new entry or a possible match and its confidence.
+- **Possible duplicate** shows the existing matched entry if there are no candidates and another download in this account has the same amount and a posting date within three days. Accept asks before adding another entry. Choose **No** to leave it pending. Accept All skips it.
+- **Needs review** shows a changed version of a bank item alongside its original details. The original is preserved. These rows are read-only and excluded from Accept All.
 - **Match…** opens the candidate list. Use the arrow keys and Enter to link the selected transaction. Escape cancels. An empty amount on a single ordinary line takes the downloaded amount.
 - **Accept All** matches only high-confidence suggestions (at least 75%). Review the remaining items individually. The whole batch takes one Undo.
 - **Ignore** hides the item. Toggle **Show Ignored** to select hidden items and **Restore** one.
-- A down arrow in **Clr** marks a linked transaction. Use **Edit → Unmatch Download** to return the download to the list and keep the transaction. A reconciled match stays protected.
+- A down arrow in **Clr** marks a linked transaction. Use **Edit → Unmatch Download** to return the download to the list and keep the transaction. A reconciled match stays protected during undo and redo too.
+- Recording a different total releases the match and returns the item to Downloaded. This also applies when editing the opposite side of a transfer. The previous cleared status is restored when recorded. Changing split lines while keeping the same total preserves the match.
+- Undoing a link that created an account keeps the account if it has downloads. The status bar explains why. Redo restores the link.
 - Changing an accepted payee teaches a rule when you record the row. **Edit → Renaming Rules…** lists them. Select a rule, then edit its match, payee or category and save, or choose **Remove**.
 
 ## Moving between accounts

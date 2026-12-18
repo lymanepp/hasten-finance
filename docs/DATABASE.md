@@ -37,7 +37,7 @@ erDiagram
 | `category` | Name, parent (for `Auto:Fuel`), income or expense, tax line, hidden flag | Name unique under its parent; a child has the parent's income or expense kind, and changing a category's kind changes its subcategories with it; no category is its own parent or sits under its own subcategory |
 | `tag` | Name, description | Name unique |
 | `txn` | Account, date, number, payee, memo, cleared status (none, cleared, reconciled), void flag, source line | A real date (every date column is checked with `date(x) IS x`, because `date()` gives NULL for an impossible date and a CHECK that comes out NULL passes); cleared status from the list; at least one split line |
-| `split` | Transaction, order, category *or* transfer partner, memo, amount in cents | Not both a category and a transfer. A transfer's partner line is in a different transaction, points back, and has the opposite amount |
+| `split` | Transaction, order, category *or* transfer partner, memo, amount in cents | Not both a category and a transfer. A transfer's partner line is in a different transaction, points back, and has the opposite amount. The dates may differ |
 | `split_tag` | Split line, tag | Each pair once |
 | `invest` | For investment transactions: action, security, quantity, price, commission, split ratio | Action from the list; quantity and security present when the action needs them (see below); a ratio only on a stock split. The list of actions can't be changed except by a migration, because every transaction's rules depend on it |
 | `security` | Name, symbol, kind, goal, cash-equivalent flag | Symbol unique when present |
@@ -45,8 +45,9 @@ erDiagram
 | `reconciliation` | Account, statement date, statement ending balance | Checking that the ending balance still adds up is decided in phase 4, with the rule for transactions dated after the statement |
 | `memorized_payee`, `memorized_line`, `memorized_line_tag` | For autofill: a payee and its memo; its usual lines, each with a category *or* transfer account and a memo; each line's tags. No amounts, since a payee's amount differs from one time to the next | Payee unique. Lines link to categories, accounts and tags by id, like a transaction's, so a rename carries through and deleting one in use is refused |
 | `import_file`, `source_line` | Each import: file name, SHA-256 and time; each record's original text and line number. Permanent (see below) | Same file can't be imported twice by accident |
-| `review` | The importer's exception list: kind, transaction, line and the line's state when listed, detail, resolved flag | An open item excuses the matching violation. For a rule about one line (a transfer), it names the line and excuses it only while the line's account and amount are unchanged, so a new problem in the same transaction is still refused |
-| `feed_item`, `feed_match` | Phase 4: raw bank-feed data, untouched, and its link to your transaction | One row per local account, provider and provider transaction ID; each item matches at most one transaction |
+| `review` | Import exceptions and informational notices: kind, transaction, line and the line's state when listed, detail, resolved flag | Only an open item corresponding to a rule violation excuses it. For a rule about one line (a transfer), it names the line and excuses it only while the line's account and amount are unchanged, so a new problem in the same transaction is still refused |
+| `feed_item`, `feed_match` | Phase 4: raw bank-feed data, untouched, and its link to your transaction | One row per local account, provider and provider transaction ID; each item matches at most one transaction. Migration 10 records the external account ID on new items. Older rows keep NULL |
+| `feed_conflict` | Distinct incoming versions of an existing item, including source account ID, raw transaction and arrival time | Changes to amount, date, description or known source account appear for review. Identical retries add nothing. The original stays intact |
 | `feed_link` | Which Hasten account a provider's account feeds, and the start date before which items are skipped | Migration 7. Key: provider and the provider's account ID; an account takes one feed account per provider; real start date. In the edit history |
 | `feed_match_state` | Migration 9 stores the previous cleared status and whether Accept created the transaction | One row per new match. Deleted with the match and logged for undo |
 | `feed_ignore` | Feed items the person ignored (the item stays, so the next download doesn't return it as new) | Migration 7. One row per item; goes with the item. In the edit history |
@@ -116,6 +117,8 @@ Migration 1 was changed in place until the design was approved on 2026-12-17, wh
 
 An early development build of version 6 kept each row by one key column (`row_id`). Opening such a ledger backs it up, as an upgrade does, and converts the table in place, keeping its records; one of a price or a tag, whose second key column is lost, covers every row with the first (`[9,"*"]`), so undo stays refused for them all.
 
+**Migrations 7–10** implement [feed storage and matching](#phase-4-linking-feed-accounts-and-handling-downloads). The QIF pairing change needs no schema upgrade. It runs when creating a ledger from an export.
+
 ### Opening files safely
 
 - **Checking** (`validate`, `report`) opens the file read-only and reads one consistent snapshot. It never upgrades, so a version 1 file can be checked as it is.
@@ -130,11 +133,11 @@ An early development build of version 6 kept each row by one key column (`row_id
 | # | Decision | Approved behavior |
 | --- | --- | --- |
 | 1 | Bookkeeping model | Like Quicken, single entry with linked transfers |
-| 2 | Where totals live | Compute totals from split lines. See [speed measurements and budgets](DESIGN.md#speed) before considering stored summaries. |
+| 2 | Where totals live | Compute totals from split lines. Void entries retain their amounts and contribute zero to balances and holdings. See [speed measurements and budgets](DESIGN.md#speed) before considering stored summaries. |
 | 3 | Transfers inside splits | A split line can be a transfer, and every transfer line has its own partner line on the other side, paired one to one. Unlike Quicken, lines are never combined: a paycheck sending an employee contribution and an employer match to a 401(k) gives the 401(k) one transaction with two lines. The importer splits Quicken's combined lines to match |
 | 4 | Investments | Use an ordinary transaction plus an `invest` row. Store shares and prices in millionths. The [Phase 6 lot design](INVESTMENTS.md#lots-and-cost-basis) adds explicit acquisitions and sale allocations. |
 | 5 | Editing reconciled transactions | Step 7 of Phase 3b adds a warning before editing. The edit is logged. Phase 4 will identify statements that no longer balance. |
-| 6 | Bank-feed matching | Raw items kept untouched in `feed_item`, unique by local account, provider and provider transaction ID. A match links an item to a transaction and never changes what you typed. A fixed cleanup (phase 4) first takes off processor prefixes, reference codes and trailing number noise (the city and state stay); renaming rules then turn the cleaned description into the payee shown in the register, matching it exactly or by its start, and can set the category; the raw description stays in `feed_item`. Renaming a downloaded payee creates its rule at once, without a confirmation; rules are listed and can be edited or removed. Payee names learned while matching, as in the plan's matching rules, become suggested rules |
+| 6 | Bank-feed matching | Raw items kept untouched in `feed_item`, unique by local account, provider and provider transaction ID. A match links an item to a transaction. Decision 10 describes when a blank amount can be filled. A fixed cleanup (phase 4) first takes off processor prefixes, reference codes and trailing number noise (the city and state stay); renaming rules then turn the cleaned description into the payee shown in the register, matching it exactly or by its start, and can set the category; the raw description stays in `feed_item`. Renaming a downloaded payee creates its rule at once, without a confirmation; rules are listed and can be edited or removed. A pairing inferred in the current run can rank candidates but cannot create a permanent rule or justify Accept All |
 | 7 | History and undo | Triggers write every change to what you enter to `change_log`, grouped by user action; undo replays a group backwards, newest change first, and redo forwards, each as one checked write that isn't logged again (`core::undo`, `core::redo`), so a line and its tag assignments, both sides of a transfer, review items and bank matches go together. Each change is checked against the row first and writes only the columns it changed: a row changed since outside the history (an import, a download), gone, or replaced by another under the same ID (every other column must be as logged, but a transaction's cleared status), refuses the whole replay, which keeps its place. So does a deletion that would cascade to a row added since, such as a bank match or a tag, and any change to a row a bulk write deleted after the action (migration 6). A change the schema refuses at its turn, such as a subcategory's kind before its parent's, waits for the rest of the group. A new change abandons what was undone. A tag assignment's log row names the line in `row_id` and both keys in its JSON. Kept forever, so undo and redo go back without limit, in order, and survive closing the app. Undoing one old change while keeping later ones is left for later: it is safe only when nothing later touched the same rows |
 | 8 | Upgrades | `PRAGMA user_version` holds the schema number. Numbered upgrade scripts run in order, after an automatic backup with `VACUUM INTO` |
 
@@ -151,17 +154,16 @@ An early development build of version 6 kept each row by one key column (`row_id
 | `start_date` | Items posted before it are skipped, because the history already holds them. Defaults to the day after the account's newest transaction |
 
 - **Connections.** The `provider` value in `feed_item`, `feed_link`, `feed_account_ignore`, `feed_balance` and `feed_sync` is a connection ID, made when a connection is claimed ("simplefin:" and a random part), never derived from the access URL. Connections are rows of `feed_connection` (`id`, `kind`, `credential_name`, `created`; migration 8), in the edit history like links, because the app's settings hold only preferences, never data; the feed tables can't reference it (migration 7's can't be rebuilt), so storing a download or a link refuses an unknown ID. `credential_name` is the OS credential store target. Each new connection uses `Hasten/SimpleFIN/<connection id>` across all ledgers. Existing connections keep their stored target, including the trial’s `Hasten/SimpleFIN`. Links are therefore per connection: two connections whose accounts reuse an external ID stay apart, and claiming a new token starts a new connection whose accounts are linked afresh.
-- **New accounts.** After each download, a feed account that is neither linked nor ignored is new. The main window says so in its status bar, without a box (a sync may run in the background): the provider has N new accounts, with a Review action that opens Connect Accounts showing only those. Nothing is downloaded for an account until you choose.
+- **New accounts.** The status bar reports accounts that are neither linked nor ignored. Review opens Connect Accounts for those accounts.
 - **Choosing.** A Connect Accounts window lists the new feed accounts with their institution, name, last four digits and balance. Each can be linked to an existing Hasten account, linked to a new account, or ignored; until you choose, it stays new. An ignored account is remembered in `feed_account_ignore` (`provider`, `external_account_id`, together the key), so it isn't new again. "Show ignored" lists them too, so one can be linked later; linking it removes its ignore in the same undoable change. Nothing is linked without your choice, however strong the evidence. Names alone are too easily confused across many accounts, so the suggestion weighs, strongest first:
   - **Recent transactions:** the feed account's last few weeks of items have the same amounts, on nearby dates, as entries in the Hasten account. This works even when names and balances don't help.
   - **Last four digits:** SimpleFIN has no account-number field, so they come from the feed account's name, and agree if they appear in the Hasten account's name or number.
   - **Balance:** the Hasten balance on the provider's balance date equals the provider's. Items still in transit can make them differ, so this only supports the others.
   - **Institution:** only accounts that look like they belong to the same institution are suggested.
-- **New accounts.** After each download, a feed account that is neither linked nor ignored is new. Hasten tells you in the main window, without a modal box, that the provider has new accounts, and Review opens Connect Accounts with only those. Nothing is downloaded for an account until you choose. The same applies to every provider, and later to the account in an OFX or QFX file.
-- **Ignoring.** "Don't download" is remembered in `feed_account_ignore` (provider and the provider's account ID; migration 8), so the account isn't offered again. Connect Accounts can show ignored accounts to link them later. Ignoring is undoable, like linking.
-- **Unlinked accounts' items** are not stored. When one is linked, the next download reaches back to its start date, up to the provider's limit (SimpleFIN: 90 days, fetched in requests of at most 45).
-- **Relinking.** A provider can issue new account IDs when an institution is reconnected. When a new feed account's institution, last four digits and balance agree with a linked one that has stopped reporting, the window offers to move the link. Items that come back under new transaction IDs are recognized by the matcher (the plan's phase 4) rather than entered twice.
-- Changes to links and ignores are logged and can be undone, like any other change.
+- **Unlinked accounts.** Hasten stores bank items only for linked accounts. Linking can save items from the current download. Later downloads use the start date within the provider's limits. SimpleFIN allows 90 days of history in requests of up to 45 days.
+- **Relinking (planned).** When a bank reissues account IDs, offer to move a link after comparing institution, last four digits and balance. The existing possible-duplicate check helps review overlapping downloads.
+- Changes to links and ignores are logged for undo. Undoing a link that created an account removes the link. If downloads exist, Hasten keeps the account and its downloaded items and tells you why. Redo restores the link even after a restart.
+- **SimpleFIN validation.** A response must contain an accounts array, which may be empty. A pending flag must be a JSON boolean. Malformed responses leave `feed_sync` unchanged. Skip accounts with an explicit currency other than USD, including URL currencies, and name them in a notice. An omitted currency defaults to USD.
 
 **10. Entering, matching and ignoring downloads.** A Downloaded panel under each register lists the account's items that are neither matched nor ignored, with the date, the bank's description, the amount, and a suggestion from the matcher:
 
@@ -169,8 +171,8 @@ An early development build of version 6 kept each row by one key column (`row_id
 - **Possible duplicate** identifies an existing matched entry with the same amount and a bank date within three days when there are no candidates. Accept asks before adding a second entry. A conflicting retry of the same ID appears separately for review and preserves the original.
 - **Match** links the item to a transaction you entered, through `feed_match`. A match never changes what you typed, with one exception: a transaction entered without an amount takes the item's. Candidates come from the matcher; you can choose a different one, but only among them (below).
 - **Ignore** hides the item. A `feed_ignore` row (the item's ID) records it, and the item itself stays, so the next download doesn't bring it back as new. Show Ignored lists them to restore.
-- **Accept all** takes every suggestion above the matcher's confidence threshold. Anything below it waits for you, never accepted silently.
-- **Unmatch**, from a register transaction, returns its item to the panel. The transaction keeps its current amount and gets its former cleared status back. Older links without a saved status keep the current status. Reconciled transactions cannot be unmatched. Voiding, deleting or changing the total of a transaction releases the download. Unlinking an account stops future downloads and leaves earlier inbox items available.
+- **Accept All** takes suggestions with at least 75% confidence. Anything below it waits for you, never accepted silently.
+- **Unmatch**, from a register transaction, returns its item to the panel. The transaction keeps its current amount and gets its former cleared status back. Older links without a saved status keep the current status. Reconciled matches are protected during direct edits, undo and redo. Voiding, deleting or changing the total of a transaction releases the download. Unlinking an account stops future downloads and leaves earlier inbox items available.
 - Accepting or matching marks the transaction cleared, as in Quicken. The register marks transactions linked to a download.
 - Every action is one undoable step in `change_log`.
 
@@ -180,7 +182,7 @@ An early development build of version 6 kept each row by one key column (`row_id
 - Its amount equals the item's, or it has none yet (entered with a zero amount).
 - Its date is within the window for that payee and account. The window comes from the [plan's matching rules](PLAN.md#phase-4-feeds-and-reconciliation): the payee's usual delay between your date and the bank's, and its direction, once there is history. Without payee history, the account window runs from 30 days before the item's posted date through 7 days after. Only after at least five confirmed matches in that account can its observed delays plus a margin narrow the account window.
 
-What remains is ranked by the matcher: the date gap against the expected delay, then the payee. With nothing left, the item offers Accept only. A transaction with a mistyped amount is corrected first, then matched. Renaming rules (decision 6) will make the payee comparison stronger and, later, narrow candidates by payee as well.
+Rank candidates by date relative to the expected delay and by payee agreement. Only a renaming rule or an unambiguous prior confirmed description-to-payee link can support high confidence. A blank description or a first-time guess stays for review. Without candidates, Match is unavailable. Correct a mistyped amount in the register before trying again.
 
 ## Account details
 
@@ -208,7 +210,7 @@ What the reference export contains, and how each part maps:
 
 | QIF | Becomes |
 | --- | --- |
-| `!Account` (types `Bank`, `CCard`, `Cash`, `Oth A`, `Oth L`, `Invst`, `Port`, `401(k)/403(b)`) | `account`, with the kind mapped; every investment type becomes `investment`. QIF doesn't say which accounts are tax-deferred, so all are imported as taxable and marked afterwards |
+| `!Account` (types `Bank`, `CCard`, `Cash`, `Oth A`, `Oth L`, `Invst`, `Port`, `401(k)/403(b)`) | `account`, with the kind mapped; every investment type becomes `investment`. The explicit `401(k)/403(b)` type is imported as `tax_deferred`. Other types default to `taxable` |
 | `!Type:Cat` | `category`; `Parent:Child` names become the tree |
 | `!Type:Tag` | `tag`. `Category/Tag` in transactions gives the line's tag |
 | `!Type:Bank`, `CCard`, `Oth A`, `Oth L` records | `txn` and `split`. `S`, `E` and `$` lines are split lines; otherwise `L` and `T` make one line |
@@ -218,7 +220,18 @@ What the reference export contains, and how each part maps:
 
 **Reading the text:** the file is Windows-1252 with CRLF line ends. Dates like `1/ 5'04` (apostrophe means 2000 or later) and `1/5/99`. Amounts with thousands commas. Prices as decimals, fractions such as `20 1/4`, or blank (skipped, and counted). Cleared `*` or `c` means cleared, `X` or `R` reconciled.
 
-**Transfers:** QIF writes each transfer twice, once in each account. The importer pairs them by account pair, opposite amount and date, then by payee when several match. A transfer to the account itself (an opening balance, or cash moving inside an investment account) needs no partner. When one transaction sends several lines to the same account, as a paycheck with an employee contribution and an employer match both going to a 401(k), Quicken writes the other side as one combined line; partners are line to line, so that line is split to match, keeping its total, but only when the match on that date is unique. Anything that doesn't pair exactly goes to `review`; nothing is guessed.
+### Pairing QIF transfers
+
+A transfer between two accounts has a line in each account. Each line keeps its original date, payee and cleared or reconciled status. Transfers within one account, including opening balances and investment cash movements, need no partner.
+
+1. **Exact dates first.** Match reciprocal accounts and opposite amounts on the same date. Prefer the same payee, then the first candidate in file order. Try exact-date combined lines before considering other dates.
+2. **Up to 10 calendar days apart.** Group the remaining lines by account pair and signed amount. Sort each side by date, keeping file order within a date. Choose the largest set of pairs that preserves this order, then minimize the sum of the gaps. This keeps a weekly payment from slipping into the following week when it posts four days late. Different payees are allowed.
+3. **Ambiguity.** Leave ties for review. Also drop a proposed pair if either side has a closer unpaired alternative. Repeat until dropping a pair frees no further competing candidates.
+4. **Combined lines.** A paycheck may send several contributions to one retirement account that records a single receipt. Split a unique combined line into matching pieces, preserving the total, memo and tags. In the final 10-day pass, require a single fitting receipt and a single group claiming it.
+
+Each different-date pair gets an informational `transfer_date_differs` item with both accounts, dates, line numbers and gap. A split receipt gets one item per pair. Each `unpaired_transfer` item explains the ambiguity or missing partner. It gives the nearest opposite amount's date and gap if outside the window, otherwise the nearest return transfer's date and amount or a statement that no transfer back exists. A destination missing from the export gets an `unknown_account` item.
+
+### Investment conversion
 
 **Investment rules learned from the reference export,** each confirmed against Quicken's own balances:
 
@@ -230,7 +243,9 @@ What the reference export contains, and how each part maps:
 - A security with no symbol has no price lines in the QIF, so its value uses its latest transaction price, which can be out of date.
 - Two securities can share a symbol. The schema keeps symbols unique, so the second keeps none, but both get the prices written under that symbol.
 
-**Review list,** never silently fixed: unpaired transfers, shares added without a quantity or cost, negative share quantities and holdings, possible duplicates, balance adjustments, blank prices, shared symbols, repeated memorized payees, and anything the importer can't read.
+### Import review
+
+The review list covers transfer date differences, unpaired transfers, shares added without a quantity or cost, negative share quantities and holdings, possible duplicates, balance adjustments, blank prices, shared symbols, repeated memorized payees, and anything the importer can't read.
 
 - **Possible duplicates** are transactions in one account with the same date, payee and amount that nothing else tells apart: the same check number, memo and lines, no transfer partner of their own, and not every copy reconciled. In the reference export 256 groups share date, payee and amount, but 255 were reconciled against statements in full, so they are genuine (several airline tickets, two purchases at one shop); one is listed.
 - **Balance adjustments** are amounts that force a balance: Quicken's "Balance Adjustment", "Update Cash Balance", or a transfer of an account to itself other than its opening balance. Outside asset accounts each is listed; in asset accounts they are value estimates, such as a home's, and are grouped by account for a check that each account is one where estimates belong.
@@ -249,7 +264,9 @@ The desktop import dialog runs the checks on a closed, staged database reopened 
 
 Run it with `hasten-tool validate <file.qif> <file.hasten> --balances <report.csv> --portfolio <report.txt>`. It prints counts only; `--details` lists each failure or note by account and amount.
 
-On the reference export, checks 1, 2, 3 and 5 pass: every record is accounted for, no rule is broken, and all 6 holdings, 12 cash balances and 21 empty investment accounts match. For check 4, 121 of 122 accounts match to the cent. The one left holds a security with no symbol, so the QIF has no price lines for it and its latest price is from a February 2026 transaction; with the price the Portfolio Value report shows, it matches too.
+The validator counts all transfer pairs and pairs with different dates separately. Use `--details` for the transfer notes, or generate a local HTML report with `hasten-tool report <file.hasten> --qif <file.qif> -o <review.html>`. Both outputs contain financial details. Use a freshly imported ledger for comparison because the record check replays the current pairing rules.
+
+**Reference results before the 10-day pairing change.** Checks 1, 2, 3 and 5 passed on the earlier import. Every record is accounted for, no rule is broken, and all 6 holdings, 12 cash balances and 21 empty investment accounts match. For check 4, 121 of 122 accounts match to the cent. The remaining account holds a security with no symbol, so the QIF has no price lines for it and its latest price is from a February 2026 transaction; with the price the Portfolio Value report shows, it matches too.
 
 ## Renaming
 

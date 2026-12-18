@@ -44,6 +44,8 @@ tools/dev/run test release
 tools/dev/run-windows test
 ```
 
+The [Windows CI job](../.github/workflows/ci.yml) lists the eight slowest GUI checks. The 60-second CTest timeout covers the complete `shell` suite. Qt records individual durations in `src/app/shell-timing.xml` under the build directory. Two consecutive [CI runs](https://github.com/lymanepp/hasten-finance/actions/runs/50368712395) passed on `8c7e6df`. Windows ran 39 tests in each. Each Linux job passed 38 and skipped the credential test.
+
 Phase 1 passed on Linux and Windows 11 after migration 3, including the release speed budgets. The Linux Docker review of `a4ab159` passed 31/31 debug, 31/31 checked and 33/33 release tests, including the 1× and 10× [speed checks](DESIGN.md#speed). The independent checked Qt probe displayed the minimum signed split total safely. Each fix in that review also passed `tools/dev/run-windows test` on Windows 11 and the shell tests on the Kubuntu VM.
 
 ## Readiness checks
@@ -65,7 +67,8 @@ Phase 1 passed on Linux and Windows 11 after migration 3, including the release 
 ### Check 3: Old data
 
 - [x] Parse a full QIF export and test splits, transfers and share history
-- [x] Compare account balances and share counts with Quicken's own reports for the same date. **Completed** with `hasten-tool validate`: every active account matched to the cent except one whose fund has no ticker, so the QIF carries no current price; with the report's own price it matches too. All share counts matched the Portfolio Value report
+- [x] Compare account balances and share counts with Quicken's own reports for the same date. **Completed** with `hasten-tool validate`: every active account matched to the cent except one whose fund has no ticker, so the QIF carries no current price; with the report's own price it matches too. All share counts matched the Portfolio Value report.
+- [ ] **Verify the updated QIF transfer pairing on the reference export.** Use [File → New and the validator](../README.md#check-imported-transfers) with the original reports. Compare against the previous 7,899 pairs and 57 unpaired lines. Spot-check each different-date pair, including split retirement contributions. Confirm each remaining line has an explanation and rerun the source, ledger, balance and portfolio checks.
 
 **Pass:** all active accounts match to the cent, all share counts match, and every difference in a closed account is explained.
 
@@ -100,8 +103,8 @@ Complete and test each step before the next; independent steps may run in parall
 - [x] 2. **Migration 7:** `feed_link`, `feed_ignore` and renaming rules (decisions 6, 9 and 10), logged for undo; downloads follow links and start dates. [Link tests](../tests/ledger_integrity_test.cpp) cover constraints, the upgrade, undo and outside changes; [feed tests](../tests/feed_test.cpp) cover links and start dates.
 - [x] 3. **SimpleFIN adapter:** credentials in the OS store, fetch on a worker, and the Connect Accounts window, with a notice of new accounts and a remembered ignore (migration 8). Tested in [simplefin tests](../tests/simplefin_test.cpp), [link tests](../tests/link_test.cpp) and the Connect Accounts [shell tests](../tests/shell_test.cpp). The connection lives in the ledger (`feed_connection`). Still to do: offering to move a link when a bank issues new account IDs, Disconnect (step 9), downloading every connection rather than the newest (step 9), and an automated test of the web requests.
 - [ ] 4. **Renaming rules and the matcher** in the core (`core/rename`, `core/matcher`). Tested on generated fixtures in [tests/matcher_test.cpp](../tests/matcher_test.cpp); still to do: the private check against the trial data, and the check against the bank's balance (matching rule 4), now that step 3 stores them (`feed_balance`).
-- [x] 5. **[Downloaded panel](SHELL.md#reviewing-downloads)** with Accept, Match, Ignore, Restore, Accept All, Unmatch and Renaming Rules. Tested in [download tests](../tests/download_test.cpp), [shell tests](../tests/shell_test.cpp) and the [release speed check](../tests/download_speed.cpp).
-- [ ] 6. **Transfer detection.**
+- [x] 5. **[Downloaded panel](SHELL.md#reviewing-downloads)** with Accept, Match, Ignore, Restore, Accept All, Unmatch and Renaming Rules. Tested in [download tests](../tests/download_test.cpp), [shell tests](../tests/shell_test.cpp) and the [release speed checks](../tests/download_speed.cpp). [Audit regressions](../tests/audit_test.cpp) cover duplicate and conflicting downloads, undo, matching evidence, amount edits, voids, parsing and the account window.
+- [ ] 6. **Detect transfers between two downloaded bank items.** The [QIF importer](DATABASE.md#pairing-qif-transfers) already pairs transfers explicitly identified in an export. Downloaded items still need their own detection and review flow.
 - [ ] 7. **OFX, QFX and CSV import.** Deferred until after cutover (2026-12-18); not needed to replace Quicken.
 - [ ] 8. **Statement reconciliation.**
 - [ ] 9. **Background sync and disconnect,** then the full statement cycle for every account. Sync runs on demand in the app and in the background on a schedule (Windows Task Scheduler, a systemd user timer), also while Hasten is closed. A background fetch never writes to the ledger: it saves each response in an inbox folder next to the ledger. At startup Hasten reads the inbox in, then shows one notice, without a modal box, with new downloads for linked accounts and any new accounts to link or ignore. It deletes each inbox file once it has been read. An on-demand sync uses the same fetch code.
@@ -124,13 +127,13 @@ Import only posted transactions, and never show pending ones. SimpleFIN returns 
 
 **Matching downloads to your entries** can't rely on the amount and a fixed date window. In a test against 20 months of a real checking account's bank history, more than half of the bank's rows shared their amount with another row, because recurring bills repeat. Matching on the amount and nearest date paired many bills with the wrong month. Each payee also has its own delay: direct debits post the same day, mailed bill payments clear 6 to 24 days after the date entered, and some payers take longer still. The matcher works like this:
 
-1. **Learn payee names.** Pairs with only one possible match teach which cleaned bank description goes with which payee. Keep that link and use it from then on.
-2. **Learn each payee's delay.** Record the usual gap between your date and the bank's date for each payee, and its direction. The match window for a payee follows its history, not a fixed limit. A payee with no history gets a wide window and low confidence.
+1. **Learn payee names.** A unique candidate can help rank the current batch. Only a renaming rule or an unambiguous link from previously confirmed matches counts toward high confidence. Refreshing the panel does not turn a guess into a rule.
+2. **Learn each payee's delay.** Record the usual gap between your date and the bank's date for each payee, and its direction. The match window for a payee follows its history, not a fixed limit. Without payee history the account window starts at 30 days before through 7 days after posting. It can narrow after five confirmed matches in that account.
 3. **Assign as a whole.** Among entries with the same amount, choose the set of pairs with the lowest total cost, rather than taking the nearest match one row at a time. The cost combines the date gap measured against the payee's usual delay, whether the payee names agree, and whether the gap runs in the expected direction.
-4. **Check against the balance.** After matching, the account's running balance must equal the bank's on each day the bank reports one, apart from items still in transit. Any difference left over shows up as an unmatched item, never as an adjustment.
+4. **Check against the balance (pending).** After matching, the account's running balance must equal the bank's on each day the bank reports one, apart from items still in transit. Any difference left over shows up as an unmatched item, never as an adjustment.
 5. **Ask when unsure.** A match below the confidence threshold goes on a review list with its candidates, and is never accepted silently.
 
-In that test, these rules raised payee agreement to 590 of 596 matches. The only rows left over were genuine errors.
+In the earlier research test, these rules raised payee agreement to 590 of 596 matches. The only rows left over were genuine errors.
 
 ### Phase 5: Reports
 
@@ -164,7 +167,9 @@ File → New converts a QIF file into a separate ledger. Failed internal checks 
 
 The [import tests](../tests/import_test.cpp) exercise repeatability, changed source records, missing account names or shares, shared tickers, revised quotes and unknown symbols. [Shell tests](../tests/shell_test.cpp) cover cancellation, retry, existing destinations and opening the result. Direct GUI simulation of an internal verification failure remains a coverage gap.
 
-Two private imports reproduced 647,351 rows after excluding import time and file name. Use reports from the same snapshot for the [reference comparison](DATABASE.md#the-validator).
+[Transfer pairing](DATABASE.md#pairing-qif-transfers) now covers gaps of up to 10 days after exact-date matching. Generated tests cover repeated weekly and monthly payments, ambiguity, split contributions, reconciliation flags, balances, shares, repeatability and validator notes. Reference-file verification is tracked in [Check 3](#check-3-old-data).
+
+Before this change, two private imports reproduced 647,351 rows after excluding import time and file name. Use reports from the same snapshot for the [reference comparison](DATABASE.md#the-validator).
 
 ### Phase 3a: Application shell and navigation
 

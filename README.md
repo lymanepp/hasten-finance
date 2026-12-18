@@ -14,7 +14,24 @@ Choose **Import**. Hasten checks the source, transactions and ledger rules, then
 
 Choose **Save and open** to keep the new ledger and open it for editing. Report differences require an explicit choice to save. Failed internal checks block saving. Existing ledgers are never overwritten.
 
-## What it will do
+### Check imported transfers
+
+Hasten tries exact dates first, then looks up to 10 calendar days either side. A checking payment and a card receipt can have different payees and dates. Both dates stay as entered. A transfer within one account needs no partner.
+
+To check the new pairing rules on an older export, use **File → New…** to import it into a separate ledger. Opening an existing ledger leaves its links unchanged. Run these commands with the same QIF and reports used for that import.
+
+```sh
+hasten-tool validate export.qif new.hasten --balances balances.csv --portfolio portfolio.txt --details
+hasten-tool report new.hasten --qif export.qif -o review.html
+```
+
+Compare **Transfer pairs** with **Transfer pairs with different dates**. Spot-check the `transfer_date_differs` notices, then read the reason for each `unpaired_transfer` or `unknown_account`. The detailed output and HTML contain financial information. Keep them private. See [how transfers are paired](docs/DATABASE.md#pairing-qif-transfers).
+
+## Download from SimpleFIN
+
+With a ledger open, choose **File → Connect to SimpleFIN…** and enter a setup token. Use **Connect Accounts…** to link each bank account, create an account or ignore it. **Download Now** fetches posted transactions. Review them in [Downloaded](docs/SHELL.md#reviewing-downloads) before adding or matching them. Scheduled sync and statement reconciliation are still planned.
+
+## Release scope
 
 - Registers with splits, transfers, categories, tags and payee autofill
 - Reconciliation, plus optional automatic downloads through a replaceable aggregator, starting with [SimpleFIN](https://www.simplefin.org/)

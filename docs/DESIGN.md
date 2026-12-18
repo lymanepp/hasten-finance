@@ -16,7 +16,7 @@ Hasten is a local, single-user desktop ledger for decades of financial history. 
 ### From a draft to a saved transaction
 
 1. The register holds edits in memory. Invalid input keeps the draft open. Enter records a valid transaction and Escape discards the draft.
-2. [Entry operations](../src/core/entry.cpp) update the transaction, its lines and linked transfers together. A total is the sum of its lines. Money uses signed cents and shares and prices use millionths.
+2. [Entry operations](../src/core/entry.cpp) update the transaction, its lines and linked transfers together. A total is the sum of its lines. Money uses signed cents and shares and prices use millionths. The [shared void rule](../src/core/balances.h) keeps original amounts visible but excludes void entries from running balances, account totals, holdings and transaction-derived prices.
 3. [Ledger writes](DATABASE.md#how-the-rules-are-enforced) validate affected records before commit. A rejected change rolls back as a unit. The history groups changes by user action for planned undo and redo.
 4. Recompute balances from the ledger. Format negative payments without negating the minimum signed value.
 
@@ -76,5 +76,7 @@ These are median database times in a release build on Linux, leaving out screen 
 4. **Index for the real screens:** account and date, category and date, plus full-text search.
 5. **Store money as whole cents.** Shares and prices are stored as scaled whole numbers. This is both exact and fast.
 6. **Test speed on every change.** The release build's tests fail if an operation exceeds its budget on a generated dataset the size of the reference file, or twice its budget on a 10× copy (`tests/speed_test`). They run on the target machines, with `tools/dev/run test release` and `tools/dev/run-windows test`, ideally idle. CI builds them but skips them: shared runners' times vary too much to judge a budget.
+
+The [Downloaded panel release tests](../tests/download_speed.cpp) time 200 pending items against 7,600 transactions. Both the ordinary case and a group of 150 equal amounts on one date must open in under 100 ms. The [matcher](../src/core/matcher.cpp) leaves interchangeable candidates for review, skips repeated confidence calculations above 50 competing items and uses a review-only greedy assignment above 150 items or candidates.
 
 See [Qt supported platforms](https://doc.qt.io/qt-6/supported-platforms.html) and the [speed tests](../tests/speed_test.cpp).
