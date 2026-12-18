@@ -23,7 +23,7 @@ std::string isoDate(Date date)
 std::int64_t cashBalance(Database& db, std::int64_t accountId, Date asOf)
 {
     Statement query = db.prepare("SELECT ifnull(sum(s.amount), 0) FROM split s JOIN txn t ON t.id = s.txn_id "
-                                 "WHERE t.account_id = ?1 AND t.date <= ?2");
+                                 "WHERE " + kContributes + " AND t.account_id = ?1 AND t.date <= ?2");
     query.bind(1, accountId).bind(2, isoDate(asOf));
     query.step();
     return query.integer(0);
@@ -87,7 +87,7 @@ constexpr const char* kHoldingRows =
 std::map<std::int64_t, std::int64_t> holdings(Database& db, std::int64_t accountId, Date asOf)
 {
     Statement query = db.prepare(std::string(kHoldingRows)
-                                 + "WHERE t.account_id = ?1 AND t.date <= ?2 AND i.security_id IS NOT NULL "
+                                 + "WHERE " + kContributes + " AND t.account_id = ?1 AND t.date <= ?2 AND i.security_id IS NOT NULL "
                                    "ORDER BY t.date, t.id");
     query.bind(1, accountId).bind(2, isoDate(asOf));
     std::map<std::int64_t, std::int64_t> shares;
@@ -107,7 +107,7 @@ Statement latestPrice(Database& db, std::int64_t securityId, Date asOf)
         "                 ORDER BY date DESC LIMIT 1) "
         "  UNION ALL "
         "  SELECT * FROM (SELECT i.price, t.date, 2 FROM invest i JOIN txn t ON t.id = i.txn_id "
-        "                 WHERE i.security_id = ?1 AND t.date <= ?2 AND i.price > 0 ORDER BY t.date DESC LIMIT 1)) "
+        "                 WHERE " + kContributes + " AND i.security_id = ?1 AND t.date <= ?2 AND i.price > 0 ORDER BY t.date DESC LIMIT 1)) "
         "ORDER BY rank LIMIT 1"); // Each side takes only its newest row, so only two rows are sorted.
     query.bind(1, securityId).bind(2, isoDate(asOf));
     return query;
@@ -197,7 +197,7 @@ std::map<std::int64_t, std::int64_t> accountBalances(Database& db, Date asOf)
     // transaction meant a random lookup per line. The unary plus keeps SQLite
     // from reading transactions through the date index, out of order.
     std::vector<std::int64_t> accountOf; // By transaction ID; 0 if after asOf.
-    Statement txns = db.prepare("SELECT id, account_id FROM txn WHERE +date <= ?1");
+    Statement txns = db.prepare("SELECT id, account_id FROM txn t WHERE " + kContributes + " AND +date <= ?1");
     txns.bind(1, isoDate(asOf));
     while (txns.step()) {
         const auto id = static_cast<std::size_t>(txns.integer(0));
@@ -218,7 +218,7 @@ std::map<std::int64_t, std::int64_t> accountBalances(Database& db, Date asOf)
     // Every investment account's holdings in one pass, in each account's date order.
     std::map<std::int64_t, std::map<std::int64_t, std::int64_t>> shares; // Account, security, shares.
     Statement rows = db.prepare(std::string(kHoldingRows)
-                                + "WHERE t.account_id IN (SELECT id FROM account WHERE kind = 'investment') "
+                                + "WHERE " + kContributes + " AND t.account_id IN (SELECT id FROM account WHERE kind = 'investment') "
                                   "AND t.date <= ?1 AND i.security_id IS NOT NULL ORDER BY t.account_id, t.date, t.id");
     rows.bind(1, isoDate(asOf));
     while (rows.step())

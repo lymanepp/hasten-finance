@@ -18,6 +18,7 @@
 //            * (1 - exp(-delta/3))                 delta: how much worse the best
 //              whole assignment gets if this pair is forbidden. A tie gives 0.
 #include "core/matcher.h"
+#include "core/balances.h"
 
 #include "core/database.h"
 #include "core/description.h"
@@ -235,7 +236,7 @@ std::vector<ItemSuggestion> suggestMatches(Database& db, std::int64_t accountId)
     std::vector<Txn> txns;
     {
         Statement q = db.prepare("SELECT t.id, t.date, t.payee, ifnull((SELECT sum(s.amount) FROM split s WHERE s.txn_id = t.id), 0) "
-                                 "FROM txn t WHERE t.account_id = ?1 AND t.date BETWEEN ?2 AND ?3 AND t.void = 0 AND t.cleared <> 2 "
+                                 "FROM txn t WHERE t.account_id = ?1 AND t.date BETWEEN ?2 AND ?3 AND " + kContributes + " AND t.cleared <> 2 "
                                  "ORDER BY t.date, t.id");
         q.bind(1, accountId).bind(2, dateString(firstDay - accountHigh)).bind(3, dateString(lastDay - accountLow));
         // A zero total on an allocation or investment is not an omitted amount.

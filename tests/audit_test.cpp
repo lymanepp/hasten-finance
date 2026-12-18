@@ -68,6 +68,34 @@ void payeeEvidence()
     }
 }
 
+void voidAmounts()
+{
+    Book b;
+    core::accept(b.ledger, 1);
+    b.ledger.write([](auto& d) { d.exec("UPDATE txn SET void=1"); });
+    CHECK(core::cashBalance(b.db, 1, today) == 0);
+    CHECK(core::accountBalances(b.db, today).at(1) == 0);
+    CHECK(b.db.queryInt("SELECT amount FROM split") == -1000);
+    core::undo(b.ledger);
+    CHECK(core::cashBalance(b.db, 1, today) == -1000);
+    core::redo(b.ledger);
+    core::accept(b.ledger, 1);
+    CHECK(core::accountBalance(b.db, 1, today) == -1000);
+
+    core::Database db(":memory:");
+    core::Ledger ledger(db);
+    const std::string qif = "!Account\r\nNHome\r\nTBank\r\n^\r\n!Type:Bank\r\nD1/ 1'24\r\nT-10.00\r\nP**VOID**Market\r\n^\r\n";
+    core::importQif(ledger, core::qif::parse(qif), "test.qif", core::sha256Hex(qif));
+    CHECK(db.queryInt("SELECT amount FROM split") == -1000);
+    CHECK(core::cashBalance(db, db.queryInt("SELECT id FROM account"), today) == 0);
+    b.db.exec("INSERT INTO account(id,name,kind) VALUES(3,'Invest','investment');"
+              "INSERT INTO security(id,name) VALUES(1,'Fund');"
+              "INSERT INTO txn(id,account_id,date,void) VALUES(3,3,'2026-01-01',1);"
+              "INSERT INTO invest(txn_id,action,security_id,quantity,price) VALUES(3,'Buy',1,1000000,1000000)");
+    CHECK(core::holdings(b.db, 3, today).empty());
+    CHECK(!core::priceOn(b.db, 1, today));
+}
+
 } // namespace
 
 int main()
@@ -82,5 +110,6 @@ int main()
         }
     };
     run("payeeEvidence", payeeEvidence);
+    run("voidAmounts", voidAmounts);
     return failures;
 }

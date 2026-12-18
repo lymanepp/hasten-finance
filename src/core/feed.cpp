@@ -198,7 +198,7 @@ StoreResult storeDownload(Database& db, const FeedBatch& batch, std::chrono::sys
 
 std::string defaultStartDate(Database& db, std::int64_t accountId, Date today, Date reach)
 {
-    auto newest = db.prepare("SELECT max(date) FROM txn WHERE account_id = ?1");
+    auto newest = db.prepare("SELECT max(date) FROM txn t WHERE " + kContributes + " AND account_id = ?1");
     newest.bind(1, accountId);
     std::string start = isoDate(reach);
     if (newest.step() && !newest.isNull(0)) {
@@ -393,7 +393,7 @@ std::optional<LinkSuggestion> suggestLink(Database& db, const std::string& provi
     std::vector<Candidate> found;
     auto accounts = db.prepare("SELECT id, name FROM account WHERE closed = 0 AND kind IN ('bank', 'cash', 'credit_card') ORDER BY id");
     auto entries = db.prepare("SELECT t.date, sum(s.amount) FROM txn t JOIN split s ON s.txn_id = t.id "
-                              "WHERE t.account_id = ?1 AND t.void = 0 AND t.date >= ?2 GROUP BY t.id");
+                              "WHERE t.account_id = ?1 AND " + kContributes + " AND t.date >= ?2 GROUP BY t.id");
     std::string earliest;
     for (const auto& item : feed.items)
         if (validIso(item.posted) && (earliest.empty() || item.posted < earliest))

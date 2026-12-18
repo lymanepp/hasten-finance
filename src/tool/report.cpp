@@ -443,7 +443,7 @@ int reportCommand(const std::string& dbPath, const std::string& outPath, const s
                 "SELECT a.name, count(*), min(t.date), max(t.date), "
                 "sum((SELECT sum(amount) FROM split WHERE txn_id = t.id)) "
                 "FROM review r JOIN txn t ON t.id = r.txn_id JOIN account a ON a.id = t.account_id "
-                "WHERE r.kind = 'asset_value_update' AND r.resolved = 0 GROUP BY a.id ORDER BY a.name");
+                "WHERE " + core::kContributes + " AND r.kind = 'asset_value_update' AND r.resolved = 0 GROUP BY a.id ORDER BY a.name");
             out << "<table class=\"plain\"><thead><tr><th>Account</th><th class=\"num\">Updates</th><th>From</th>"
                    "<th>To</th><th class=\"num\">Total change</th></tr></thead><tbody>";
             while (byAccount.step()) {
