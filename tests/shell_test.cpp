@@ -1902,6 +1902,48 @@ private slots:
         model->setSplitLines(mixed, lines);
         QVERIFY2(warned().isEmpty(), qPrintable(warned()));
         model->discard();
+
+        // From Savings, the other side of Home's split, now reconciled: a
+        // split there keeps its own payee, so changing this payee alone
+        // warns of nothing and leaves Home's as it was.
+        {
+            core::Database db(path.toStdString());
+            core::Ledger ledger(db);
+            ledger.write([split](core::Database& file) {
+                file.exec("UPDATE txn SET cleared = 2 WHERE id = " + std::to_string(split));
+            }, core::Ledger::Mode::Bulk);
+        }
+        window.openLedger(path);
+        auto* accounts = window.findChild<QTreeWidget*>();
+        const auto found = accounts->findItems(QStringLiteral("Savings"), Qt::MatchRecursive | Qt::MatchExactly);
+        QCOMPARE(found.size(), 1);
+        emit accounts->itemClicked(found.front(), 0);
+        QCOMPARE(window.findChild<QLabel*>(QStringLiteral("registerTitle"))->text(), QStringLiteral("Savings"));
+        int side = -1;
+        for (int each = 0; each < model->transactions(); ++each)
+            if (model->line(each).payee == QStringLiteral("Mixed"))
+                side = each;
+        QVERIFY(side >= 0);
+        QVERIFY(model->line(side).parts.front().partnerFixed);
+        QVERIFY(model->setData(model->index(side, RegisterModel::Payee), QStringLiteral("Mine")));
+        QVERIFY2(warned().isEmpty(), qPrintable(warned()));
+        QVERIFY(model->record() != 0);
+        QCOMPARE(value("SELECT count(*) FROM txn WHERE id = " + std::to_string(split) + " AND payee = 'Mixed'"), 1);
+        QCOMPARE(value("SELECT count(*) FROM txn WHERE account_id = 2 AND payee = 'Mine'"), 1);
+        // The ordinary transfer still warns: its reconciled other side's
+        // payee follows.
+        {
+            core::Database db(path.toStdString());
+            core::Ledger ledger(db);
+            ledger.write([](core::Database& file) { file.exec("UPDATE txn SET cleared = 2 WHERE account_id = 3"); },
+                         core::Ledger::Mode::Bulk);
+        }
+        window.openLedger(path);
+        emit accounts->itemClicked(accounts->findItems(QStringLiteral("Home"), Qt::MatchRecursive | Qt::MatchExactly).front(), 0);
+        const int plain = model->findTransaction(simple);
+        QVERIFY(model->setData(model->index(plain, RegisterModel::Payee), QStringLiteral("Renamed")));
+        QVERIFY2(warned().contains(QStringLiteral("in Other, has been reconciled")), qPrintable(warned()));
+        model->discard();
     }
 
     // Payees and categories get a capital first letter as typed, and each

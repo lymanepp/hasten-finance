@@ -662,8 +662,13 @@ QStringList RegisterModel::partnerWarnings(const Draft& draft, const Row& item) 
         const bool moved = kept && target && target != part.destination;
         const bool removed = !kept || !target;
         const bool changed = removed || moved || cents != part.cents
-                             || (draft.date != item.date && QString::fromStdString(query.text(1)) == item.date)
-                             || (draft.payee != item.payee && QString::fromStdString(query.text(2)) == item.payee);
+                             // A date or payee the sides shared follows, unless the other
+                             // side is one line of a split or an investment action: it keeps
+                             // its own payee, and a date change there is refused.
+                             || (!part.partnerFixed && draft.date != item.date
+                                 && QString::fromStdString(query.text(1)) == item.date)
+                             || (!part.partnerFixed && draft.payee != item.payee
+                                 && QString::fromStdString(query.text(2)) == item.payee);
         if (!changed)
             continue;
         if (reconciled)
