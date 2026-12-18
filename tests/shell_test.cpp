@@ -41,6 +41,7 @@
 #include <QRegularExpression>
 #include <QScrollBar>
 #include <QSettings>
+#include <QSemaphore>
 #include <QStatusBar>
 #include <QTableView>
 #include <QTableWidget>
@@ -3493,6 +3494,235 @@ private slots:
         QVERIFY2(unexpected.isEmpty(), qPrintable(unexpected));
     }
 
+    void failedClaimSave()
+    {
+        QTemporaryDir dir;
+        const auto path = dir.filePath(QStringLiteral("Denied.hasten"));
+        core::Database db(path.toStdString());
+        core::Ledger ledger(db);
+        db.exec("CREATE TRIGGER fail_save BEFORE INSERT ON feed_connection BEGIN SELECT RAISE(ABORT,'cannot save'); END");
+        QString message;
+        QTimer poll;
+        poll.callOnTimeout([&] {
+            if (auto* token = qobject_cast<QInputDialog*>(QApplication::activeModalWidget())) {
+                token->setTextValue(QStringLiteral("trial"));
+                token->accept();
+            } else if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+                message = box->text();
+                box->reject();
+            }
+        });
+        poll.start(5);
+        std::string saved, removed;
+        MainWindow window;
+        window.setFeedServices({{}, [&](const auto& c, const auto&) { saved = c.credentialName; },
+                               [&](const auto& c) { removed = c.credentialName; }});
+        window.show();
+        QVERIFY(window.openLedger(path));
+        window.findChild<QAction*>(QStringLiteral("connectSimpleFin"))->trigger();
+        QTRY_VERIFY(message.contains(QStringLiteral("cannot save")));
+        QVERIFY(!saved.empty());
+        QCOMPARE(removed, saved);
+        QCOMPARE(db.queryInt("SELECT count(*) FROM feed_connection"), 0);
+        QVERIFY(window.close());
+    }
+
+    void missingFeedCredential()
+    {
+        struct EmptyStore final : core::CredentialStore {
+            std::optional<std::string> read() override { return std::nullopt; }
+            void write(const std::string&) override {}
+            void remove() override {}
+        };
+        feedclient::SimpleFinClient client(std::make_shared<EmptyStore>(), "p");
+        const auto today = std::chrono::year{2026}/1/1;
+        QVERIFY_THROWS_EXCEPTION(core::FeedError, client.download(today, today));
+    }
+
+    void claimStaysInLedger()
+    {
+        QTemporaryDir dir;
+        const auto a = dir.filePath(QStringLiteral("A.hasten"));
+        const auto b = dir.filePath(QStringLiteral("B.hasten"));
+        core::createLedger(QFileInfo(a).filesystemAbsoluteFilePath());
+        core::createLedger(QFileInfo(b).filesystemAbsoluteFilePath());
+        QSemaphore release;
+        std::atomic<int> downloads{0};
+        MainWindow window;
+        window.setFeedServices({[&](const auto& c, core::Date, core::Date) {
+            ++downloads;
+            return feedclient::FeedDownload{{}, {c.id, {{"x","Example",{}}}}};
+        }, [&](const auto&, const auto&) { release.tryAcquire(1, 3000); }});
+        window.show();
+        QVERIFY(window.openLedger(a));
+        QString error;
+        QTimer poll;
+        poll.callOnTimeout([&] {
+            if (auto* input = qobject_cast<QInputDialog*>(QApplication::activeModalWidget())) {
+                input->setTextValue(QStringLiteral("fake"));
+                input->accept();
+            } else if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+                error = box->text();
+                box->reject();
+            }
+        });
+        poll.start(5);
+        window.findChild<QAction*>(QStringLiteral("connectSimpleFin"))->trigger();
+        const bool switched = window.openLedger(b);
+        const bool closed = window.close();
+        release.release();
+        QTRY_VERIFY(window.findChild<QAction*>(QStringLiteral("downloadNow"))->isEnabled());
+        core::Database check(b.toStdString(), core::Database::Mode::Inspect);
+        QCOMPARE(check.queryInt("SELECT count(*) FROM feed_connection"), 0);
+        QCOMPARE(check.queryInt("SELECT count(*) FROM feed_sync"), 0);
+        QVERIFY(!switched && !closed);
+        QCOMPARE(downloads.load(), 1);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        auto* dialog = window.findChild<ConnectAccountsDialog*>();
+        QVERIFY(dialog);
+        dialog->reject();
+        QVERIFY(window.openLedger(b));
+    }
+
+    void emptyFeed_data()
+    {
+        QTest::addColumn<QString>("message");
+        QTest::newRow("empty") << QString();
+        QTest::newRow("notice") << QStringLiteral("Please reconnect");
+    }
+
+    void emptyFeed()
+    {
+        QFETCH(QString, message);
+        QTemporaryDir dir;
+        const auto path = dir.filePath(QStringLiteral("Empty.hasten"));
+        core::Database db(path.toStdString());
+        core::Ledger ledger(db);
+        db.exec("INSERT INTO feed_connection VALUES('p','simplefin','Hasten/SimpleFIN','2026-01-01T00:00:00Z')");
+        std::atomic<int> calls{0};
+        MainWindow window;
+        window.setFeedServices({[&](const auto& c, core::Date, core::Date) {
+            if (++calls > 1)
+                throw core::FeedError("Repeated download");
+            feedclient::FeedDownload result;
+            result.batch.provider = c.id;
+            if (!message.isEmpty())
+                result.batch.messages.push_back(message.toStdString());
+            return result;
+        }, {}});
+        QString error;
+        QTimer poll;
+        poll.callOnTimeout([&] {
+            if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+                error = box->text();
+                box->reject();
+            }
+        });
+        poll.start(5);
+        window.show();
+        QVERIFY(window.openLedger(path));
+        window.findChild<QAction*>(QStringLiteral("connectAccounts"))->trigger();
+        auto* download = window.findChild<QAction*>(QStringLiteral("downloadNow"));
+        download->trigger();
+        QTRY_VERIFY(download->isEnabled());
+        QCOMPARE(calls.load(), 1);
+        QVERIFY(window.statusBar()->currentMessage().contains(message));
+        window.findChild<QAction*>(QStringLiteral("connectAccounts"))->trigger();
+        QVERIFY(download->isEnabled());
+        QCOMPARE(calls.load(), 1);
+        QVERIFY(error.isEmpty());
+        QVERIFY(!window.findChild<ConnectAccountsDialog*>());
+        QVERIFY(window.close());
+    }
+
+    void firstDownload()
+    {
+        QTemporaryDir dir;
+        const auto path = dir.filePath(QStringLiteral("First.hasten"));
+        core::Database db(path.toStdString());
+        core::Ledger ledger(db);
+        db.exec("INSERT INTO feed_connection VALUES('p','simplefin','Hasten/SimpleFIN','2026-01-01T00:00:00Z');"
+                "INSERT INTO account(id,name,kind) VALUES(1,'Home','bank');"
+                "INSERT INTO txn(id,account_id,date,payee) VALUES(1,1,date('now','localtime','-70 days'),'Shop');"
+                "INSERT INTO split(txn_id,seq,amount) VALUES(1,0,-300)");
+        const auto today = QDate::currentDate();
+        const auto day = [&](int offset){ return today.addDays(offset).toString(Qt::ISODate).toStdString(); };
+        std::atomic<int> calls{0};
+        std::vector<std::pair<core::Date,core::Date>> ranges;
+        MainWindow window;
+        window.setFeedServices({[&](const auto& c, core::Date first, core::Date last) {
+            ++calls;
+            ranges.emplace_back(first,last);
+            core::FeedAccount home{"x","Home",{}, "Bank", core::Money::fromCents(500), day(0)};
+            const auto amount = core::Money::fromCents(-300);
+            if (calls != 2)
+                home.items = {{"recent",day(-1),amount,"SHOP","r"},{"early",day(-70),amount,"Old","r"}};
+            if (calls != 1)
+                home.items.push_back({"older",day(-69),amount,"SHOP","r"});
+            auto ignored = home;
+            ignored.externalId = "y";
+            return feedclient::FeedDownload{{}, {c.id, {home,ignored}}};
+        }, {}});
+        QString error;
+        QTimer poll;
+        poll.callOnTimeout([&] {
+            if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+                error = box->text();
+                box->reject();
+            }
+        });
+        poll.start(5);
+        window.show();
+        QVERIFY(window.openLedger(path));
+        auto* review = window.findChild<QAction*>(QStringLiteral("connectAccounts"));
+        review->trigger();
+        QPointer<ConnectAccountsDialog> dialog;
+        QTRY_VERIFY((dialog = window.findChild<ConnectAccountsDialog*>()));
+        dialog->reject();
+        QTRY_VERIFY(dialog.isNull());
+        QCOMPARE(db.queryInt("SELECT count(*) FROM feed_item"), 0);
+        QCOMPARE(db.queryInt("SELECT count(*) FROM feed_link"), 0);
+        review->trigger();
+        QTRY_VERIFY((dialog = window.findChild<ConnectAccountsDialog*>()));
+        auto* choice = dialog->findChild<QComboBox*>(QStringLiteral("choice-x"));
+        QVERIFY(choice);
+        choice->setCurrentIndex(choice->findText(QStringLiteral("Link to Home"), Qt::MatchStartsWith));
+        dialog->findChild<QComboBox*>(QStringLiteral("choice-y"))->setCurrentIndex(1);
+        dialog->accept();
+        QCOMPARE(db.queryInt("SELECT count(*) FROM feed_item WHERE provider_txn_id='recent'"), 1);
+        QCOMPARE(db.queryInt("SELECT count(*) FROM feed_balance WHERE external_account_id='x' AND balance=500"), 1);
+        auto* panel = window.findChild<QTableWidget*>(QStringLiteral("downloads"));
+        QVERIFY(panel && panel->isVisible());
+        QCOMPARE(panel->rowCount(), 1);
+        QVERIFY(!panel->isEnabled());
+        for (const auto* name : {"acceptDownload","matchDownload","ignoreDownload","acceptAllDownloads"}) {
+            auto* button = window.findChild<QPushButton*>(QString::fromLatin1(name));
+            QVERIFY(button && !button->isEnabled());
+            button->click();
+        }
+        QCOMPARE(db.queryInt("SELECT count(*) FROM feed_ignore"), 0);
+        auto* download = window.findChild<QAction*>(QStringLiteral("downloadNow"));
+        QTRY_VERIFY(download->isEnabled());
+        QCOMPARE(calls.load(), 2);
+        QVERIFY(panel->isEnabled());
+        const auto cutoff = today.addDays(-69);
+        QVERIFY(ranges[1].first == std::chrono::year{cutoff.year()} / cutoff.month() / cutoff.day());
+        QVERIFY(ranges[1].second == core::Date(std::chrono::sys_days(ranges[0].first) - std::chrono::days{1}));
+        QCOMPARE(panel->rowCount(), 2);
+        QVERIFY(panel->item(0,3)->text().contains(QStringLiteral("Shop")));
+        QCOMPARE(db.queryInt("SELECT count(*) FROM feed_match"), 0);
+        QCOMPARE(db.queryInt("SELECT count(*) FROM txn"), 1);
+        download->trigger();
+        download->trigger();
+        QVERIFY(!window.close());
+        QTRY_VERIFY(download->isEnabled());
+        QCOMPARE(calls.load(), 3);
+        QCOMPARE(db.queryInt("SELECT count(*) FROM feed_item"), 2);
+        QCOMPARE(db.queryInt("SELECT count(*) FROM feed_balance"), 1);
+        QCOMPARE(db.queryInt("SELECT count(*) FROM feed_account_ignore"), 1);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+    }
+
     void downloadedPanel()
     {
         QTemporaryDir dir;
@@ -3748,12 +3978,12 @@ private slots:
         QTRY_COMPARE(claimed, std::string("good-token"));
         QTRY_COMPARE(rows(), qint64(1));
         QTRY_VERIFY(!downloadedVia.empty()); // The claim goes on to download through the new connection
-        QCOMPARE(claimedAs, std::string("Hasten/SimpleFIN"));
+        QVERIFY(claimedAs.rfind("Hasten/SimpleFIN/simplefin:", 0) == 0);
         {
             core::Database check(path.toStdString(), core::Database::Mode::Inspect);
             const auto connection = core::latestFeedConnection(check);
             QVERIFY(connection && connection->id.rfind("simplefin:", 0) == 0);
-            QCOMPARE(downloadedVia, connection->id + "|Hasten/SimpleFIN");
+            QCOMPARE(downloadedVia, connection->id + "|" + claimedAs);
         }
         QTRY_VERIFY(download->isEnabled());
         // A second claim gets a credential name of its own.

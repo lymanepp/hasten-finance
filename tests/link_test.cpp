@@ -13,6 +13,7 @@
 #include <chrono>
 #include <filesystem>
 #include <iostream>
+#include <map>
 #include <string>
 
 using namespace std::chrono;
@@ -409,6 +410,42 @@ int main()
         CHECK(thrown);
         CHECK(core::fetchWindowed(2026y / March / 31, 2026y / January / 1, good).accounts.empty()); // Reversed: nothing to fetch
     }
+    // Legacy targets keep working. Linking a new account stores its eligible
+    // history, or rolls the entire operation back if the batch is bad.
+    {
+        core::Database db(":memory:");
+        core::Ledger ledger(db);
+        db.exec("INSERT INTO feed_connection VALUES('p','simplefin','Hasten/SimpleFIN','2026-01-01T00:00:00Z')");
+        CHECK(core::latestFeedConnection(db)->credentialName == "Hasten/SimpleFIN");
+        core::FeedBatch cache{"p", {{"x", "Checking", {
+            {"1", "2026-01-01", core::Money::fromCents(1), "Early", "r"},
+            {"2", "2026-01-02", core::Money::fromCents(2), "First", "r"},
+            {"3", "2026-02-30", core::Money::fromCents(3), "Bad", "r"}
+        }, "Bank", core::Money::fromCents(100), "2026-03-31"}}};
+        const auto link = [&] { return core::linkFeedAccounts(ledger, "p", {fresh("x")}, today, reach, &cache); };
+        CHECK(!refusal(link).empty());
+        CHECK(db.queryInt("SELECT count(*) FROM account") == 0 && db.queryInt("SELECT count(*) FROM feed_item") == 0);
+        cache.accounts.front().items.pop_back();
+        CHECK(link() == 1);
+        CHECK(db.queryInt("SELECT count(*) FROM feed_item") == 1 && db.queryInt("SELECT amount FROM feed_item") == 2);
+        CHECK(db.queryInt("SELECT balance FROM feed_balance") == 100);
+        CHECK(core::storeDownload(db, cache).added == 0);
+    }
+    // Two files share the OS credential namespace.
+    {
+        core::Database a(":memory:"), b(":memory:");
+        core::Ledger home(a), work(b);
+        std::map<std::string, std::string> store;
+        const auto connect = [&](core::Ledger& ledger, const std::string& id, const std::string& url) {
+            const auto connection = core::newFeedConnection(ledger.database(), "simplefin", id);
+            store[connection.credentialName] = url;
+            core::addFeedConnection(ledger, connection);
+        };
+        connect(home, "aaaa", "https://example.invalid/a");
+        connect(work, "bbbb", "https://example.invalid/b");
+        CHECK(store.at(core::latestFeedConnection(a)->credentialName) == "https://example.invalid/a");
+        CHECK(store.at(core::latestFeedConnection(b)->credentialName) == "https://example.invalid/b");
+    }
     // Connections: named, undoable, and the only providers a download or a link may use.
     {
         core::Database db(":memory:");
@@ -417,7 +454,7 @@ int main()
         CHECK(!core::latestFeedConnection(db));
         const auto when = system_clock::time_point{} + hours{24 * 365 * 56}; // Some day in 2026
         const auto first = core::newFeedConnection(db, "simplefin", "1111-aaaa");
-        CHECK(first.id == "simplefin:1111-aaaa" && first.credentialName == "Hasten/SimpleFIN");
+        CHECK(first.id == "simplefin:1111-aaaa" && first.credentialName == "Hasten/SimpleFIN/simplefin:1111-aaaa");
         core::addFeedConnection(ledger, first, when);
         const auto second = core::newFeedConnection(db, "simplefin", "2222-bbbb");
         CHECK(second.credentialName == "Hasten/SimpleFIN/simplefin:2222-bbbb");

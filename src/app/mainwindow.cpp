@@ -93,6 +93,8 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
     resize(1160, 720);
     auto* file = menuBar()->addMenu(tr("&File"));
     auto* create = file->addAction(tr("&New…"), this, [this] {
+        if (blockedByFeed())
+            return;
         auto* dialog = new NewLedgerDialog(this);
         dialog->setAttribute(Qt::WA_DeleteOnClose);
         connect(dialog, &QDialog::accepted, this, [this, dialog] { openLedger(dialog->destination()); });
@@ -101,6 +103,8 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
     // No shortcut: creating a ledger is rare, and Ctrl+N is for a new transaction.
     create->setObjectName(QStringLiteral("newLedger"));
     auto* open = file->addAction(tr("&Open…"), this, [this] {
+        if (blockedByFeed())
+            return;
         const auto folder = path_.isEmpty() ? NewLedgerDialog::defaultFolder() : QFileInfo(path_).absolutePath();
         const auto path = QFileDialog::getOpenFileName(this, tr("Open Hasten ledger"), folder,
                                                        tr("Hasten ledgers (*.hasten);;All files (*)"));
@@ -261,6 +265,9 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
             const auto store = feedclient::platformCredentialStore(connection.credentialName);
             feedclient::SimpleFinClient::claim(token, *store);
         };
+        feed_.forget = [](const core::FeedConnection& connection) {
+            feedclient::platformCredentialStore(connection.credentialName)->remove();
+        };
     }
     updateFeed();
     connect(findText_, &QLineEdit::textEdited, this, [this] { find(1, true); });
@@ -409,9 +416,16 @@ MainWindow::~MainWindow()
     }
 }
 
+bool MainWindow::blockedByFeed()
+{
+    if (feedBusy_)
+        statusBar()->showMessage(tr("Wait for SimpleFIN to finish before continuing."));
+    return feedBusy_;
+}
+
 void MainWindow::closeEvent(QCloseEvent* event)
 {
-    if (!table_->settle()) {
+    if (blockedByFeed() || !table_->settle()) {
         event->ignore();
         return;
     }
@@ -552,7 +566,7 @@ void MainWindow::openLast()
 
 bool MainWindow::openLedger(const QString& path)
 {
-    if (!table_->settle())
+    if (blockedByFeed() || !table_->settle())
         return false;
     try {
         const bool demo = path.isEmpty();
@@ -632,6 +646,7 @@ bool MainWindow::openLedger(const QString& path)
             showVisit({active_});
         }
         lastDownload_ = {};
+        downloadedFrom_ = {};
         updateFeed();
         if (!backupProblem.isEmpty())
             QMessageBox::warning(this, tr("Backup"), backupProblem);
@@ -1060,7 +1075,7 @@ void MainWindow::refreshDownloads()
 void MainWindow::handleDownload(DownloadPanel::Action action, qint64 item)
 {
     using Action = DownloadPanel::Action;
-    if (!ledger_ || !table_->settle())
+    if (blockedByFeed() || !ledger_ || !table_->settle())
         return;
     const int row = currentLine();
     qint64 txn = row < 0 ? 0 : model_->line(row).txn;
@@ -1117,6 +1132,9 @@ void MainWindow::updateFeed()
     if (!feedNotice_)
         return;
     const bool ready = ledger_ && !path_.isEmpty();
+    downloads_->setEnabled(!feedBusy_);
+    feedReview_->setEnabled(!feedBusy_);
+    connectFeed_->setEnabled(ready && !feedBusy_);
     if (downloadFeed_)
         downloadFeed_->setEnabled(ready && !feedBusy_);
     if (reviewFeed_)
@@ -1135,6 +1153,8 @@ void MainWindow::updateFeed()
 
 void MainWindow::connectSimpleFin()
 {
+    if (blockedByFeed())
+        return;
     bool ok = false;
     const QString token = QInputDialog::getText(this, tr("Connect to SimpleFIN"),
                                                 tr("Paste the setup token from your SimpleFIN account. It works once, "
@@ -1166,17 +1186,39 @@ void MainWindow::connectSimpleFin()
     });
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
     connect(thread, &QThread::finished, this, [this, error, connection] {
-        feedBusy_ = false;
-        if (error->isEmpty() && ledger_) {
+        if (error->isEmpty()) {
             try {
                 core::addFeedConnection(*ledger_, connection);
+                lastDownload_ = {};
+                downloadedFrom_ = {};
             } catch (const std::exception& failure) {
                 *error = QString::fromUtf8(failure.what());
+                // This job still owns the session until the blocking OS
+                // credential removal has finished on its own worker.
+                auto* cleanup = QThread::create([forget = feed_.forget, connection, error] {
+                    try {
+                        if (forget)
+                            forget(connection);
+                    } catch (const std::exception&) {
+                        *error += tr(" The unused SimpleFIN credential could not be removed.");
+                    }
+                });
+                cleanup->setParent(this);
+                connect(cleanup, &QThread::finished, cleanup, &QObject::deleteLater);
+                connect(cleanup, &QThread::finished, this, [this, error] {
+                    feedBusy_ = false;
+                    updateFeed();
+                    statusBar()->clearMessage();
+                    QMessageBox::warning(this, tr("Connect to SimpleFIN"), *error);
+                });
+                cleanup->start();
+                return;
             }
         }
+        feedBusy_ = false;
+        updateFeed();
         if (!error->isEmpty()) {
             statusBar()->clearMessage();
-            updateFeed();
             QMessageBox::warning(this, tr("Connect to SimpleFIN"), *error);
             return;
         }
@@ -1189,12 +1231,14 @@ void MainWindow::connectSimpleFin()
 
 // Fetch on a worker, then store and look for new accounts here: the worker
 // never touches the ledger.
-void MainWindow::downloadNow(bool thenReview)
+void MainWindow::downloadNow(bool thenReview, bool older)
 {
     if (!ledger_ || path_.isEmpty() || feedBusy_)
         return;
     const auto day = QDate::currentDate();
-    const core::Date last = std::chrono::year{day.year()} / day.month() / day.day();
+    const auto until = older ? downloadedFrom_.addDays(-1) : day;
+    const core::Date last = std::chrono::year{until.year()} / until.month() / until.day();
+    QDate from;
     core::Date first = last;
     core::FeedConnection connection;
     try {
@@ -1205,9 +1249,15 @@ void MainWindow::downloadNow(bool thenReview)
         }
         connection = *latest;
         // From the earliest link's start (the provider caps the reach), else a recent stretch to see the accounts.
-        auto start = db_->prepare("SELECT min(start_date) FROM feed_link");
+        if (older && connection.id != lastDownload_.provider)
+            return;
+        auto start = db_->prepare("SELECT min(start_date) FROM feed_link WHERE provider=?1");
+        start.bind(1, connection.id);
         const auto earliest = start.step() && !start.isNull(0) ? QDate::fromString(QString::fromStdString(start.text(0)), Qt::ISODate) : QDate();
-        const auto from = earliest.isValid() ? earliest : day.addDays(1 - core::kSimpleFinWindowDays);
+        from = earliest.isValid() ? earliest : day.addDays(1 - core::kSimpleFinWindowDays);
+        from = std::max(from, day.addDays(1 - core::kSimpleFinReachDays));
+        if (from > until)
+            return;
         first = std::chrono::year{from.year()} / from.month() / from.day();
     } catch (const std::exception& failure) {
         QMessageBox::warning(this, tr("Download"), QString::fromUtf8(failure.what()));
@@ -1230,17 +1280,27 @@ void MainWindow::downloadNow(bool thenReview)
         }
     });
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
-    connect(thread, &QThread::finished, this, [this, outcome, thenReview] {
+    connect(thread, &QThread::finished, this, [this, outcome, thenReview, older, from, connection] {
         feedBusy_ = false;
         QString problem = outcome->error;
         if (problem.isEmpty() && outcome->download && db_) {
             try {
-                const auto stored = core::storeDownload(*db_, outcome->download->batch);
-                lastDownload_ = outcome->download->batch;
+                const auto& batch = outcome->download->batch;
+                if (batch.provider != connection.id)
+                    throw core::FeedError("This download belongs to another connection.");
+                auto combined = older ? core::mergeBatches({batch, lastDownload_}) : batch;
+                const auto stored = core::storeDownload(*db_, combined);
+                lastDownload_ = std::move(combined);
+                downloadedFrom_ = from;
                 refreshDownloads();
                 statusBar()->showMessage(tr("Downloaded %n new transaction(s).", nullptr, static_cast<int>(stored.added)), 8000);
-                for (const auto& message : lastDownload_.messages)
-                    statusBar()->showMessage(QString::fromStdString(message), 15000); // The provider's own notice
+                QStringList notices;
+                for (const auto& message : batch.messages)
+                    notices << QString::fromStdString(message);
+                if (!notices.isEmpty())
+                    statusBar()->showMessage(notices.join(QStringLiteral(" • ")), 15000);
+                else if (batch.accounts.empty())
+                    statusBar()->showMessage(tr("SimpleFIN returned no accounts."), 8000);
             } catch (const std::exception& failure) {
                 problem = QString::fromUtf8(failure.what());
             }
@@ -1251,7 +1311,7 @@ void MainWindow::downloadNow(bool thenReview)
             QMessageBox::warning(this, tr("Download from SimpleFIN"), problem);
             return;
         }
-        if (thenReview)
+        if (thenReview && !lastDownload_.accounts.empty())
             reviewNewAccounts();
     });
     thread->setParent(this);
@@ -1260,21 +1320,32 @@ void MainWindow::downloadNow(bool thenReview)
 
 void MainWindow::reviewNewAccounts()
 {
-    if (!ledger_ || path_.isEmpty())
+    if (!ledger_ || path_.isEmpty() || feedBusy_)
         return;
-    if (lastDownload_.accounts.empty()) {
+    if (!downloadedFrom_.isValid()) {
         downloadNow(true); // The window needs to know what the provider reports
+        return;
+    }
+    if (lastDownload_.accounts.empty()) {
+        statusBar()->showMessage(tr("No accounts to link. Use Download Now to check again."), 8000);
         return;
     }
     auto* dialog = new ConnectAccountsDialog(*ledger_, lastDownload_, this);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
-    connect(dialog, &QDialog::accepted, this, [this] {
+    connect(dialog, &QDialog::accepted, this, [this, dialog] {
         try {
             accountRows_ = accountRowsOf(*db_);
-        } catch (const std::exception&) {
+            fillAccounts();
+            if (!active_ && !accountRows_.empty())
+                showVisit({accountRows_.front().id});
+            else
+                refreshDownloads();
+            updateHistory();
+            if (dialog->linkedAccounts())
+                downloadNow(false, true);
+        } catch (const std::exception& error) {
+            statusBar()->showMessage(QString::fromUtf8(error.what()));
         }
-        fillAccounts();
-        updateHistory();
     });
     dialog->open();
 }

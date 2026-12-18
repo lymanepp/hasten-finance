@@ -6,6 +6,7 @@
 #include "feedclient/simplefinclient.h"
 
 #include <QMainWindow>
+#include <QDate>
 #include <functional>
 #include <map>
 #include <memory>
@@ -31,6 +32,8 @@ struct FeedServices {
     std::function<feedclient::FeedDownload(const core::FeedConnection& connection, core::Date first, core::Date last)> download;
     // Exchanges a setup token for access, which is kept in the credential store under the connection's credential name.
     std::function<void(const core::FeedConnection& connection, const std::string& setupToken)> claim;
+    // Roll back a successful claim when saving its ledger row fails.
+    std::function<void(const core::FeedConnection&)> forget = {};
 };
 
 class MainWindow final : public QMainWindow {
@@ -96,7 +99,9 @@ private:
     // Feeds (phase 4, step 3). Downloading is fetch, then store, then the
     // notice about new accounts; the notice is a label in the status bar, never a box.
     void connectSimpleFin();
-    void downloadNow(bool thenReview);
+    bool blockedByFeed();
+    void downloadNow(bool thenReview, bool older = false);
+    QDate downloadedFrom_; // Invalid until a successful fetch, even an empty one.
     void reviewNewAccounts();
     void updateFeed();
     FeedServices feed_;
