@@ -85,13 +85,60 @@ std::vector<Change> changesOf(Database& db, std::int64_t group)
     return changes;
 }
 
-// Makes the row `from` describes (or none) into the one `to` describes (or none).
-void apply(Database& db, const std::string& table, const std::string& from, const std::string& to)
+// Something an action changed has been changed since outside the history,
+// as by an import, or is gone: putting it back would lose that.
+struct Conflict : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
+void checkTable(const std::string& table)
 {
     if (std::find(std::begin(kLogged), std::end(kLogged), table) == std::end(kLogged))
         throw std::runtime_error("The edit history names a table it doesn't log: " + table);
+}
+
+// Whether the row `json` names has the values `json` gives for `columns`.
+bool matches(Database& db, const std::string& table, const std::vector<std::string>& key,
+             const std::vector<std::string>& columns, const std::string& json)
+{
+    std::string where = locate(key, 1);
+    for (const auto& column : columns)
+        where += " AND " + quoted(column) + " IS " + field(1, column);
+    auto query = db.prepare("SELECT EXISTS (SELECT 1 FROM " + quoted(table) + " WHERE " + where + ")");
+    query.bind(1, json);
+    return query.step() && query.integer(0) != 0;
+}
+
+// The columns one logged update changed.
+std::vector<std::string> changed(Database& db, const std::string& from, const std::string& to)
+{
+    std::vector<std::string> result;
+    for (const auto& column : keys(db, to)) {
+        auto query = db.prepare("SELECT " + field(1, column) + " IS " + field(2, column));
+        query.bind(1, from).bind(2, to);
+        if (query.step() && query.integer(0) == 0)
+            result.push_back(column);
+    }
+    return result;
+}
+
+// Makes the row `from` describes (or none) into the one `to` describes (or
+// none), checking first that it's as `from` says: a later change outside the
+// history is never overwritten. An update writes only the columns the action
+// changed. `cascaded` says the row was there when the replay began, so if
+// it's gone, a deletion earlier in this replay took it with it.
+void apply(Database& db, const std::string& table, const std::string& from, const std::string& to, bool cascaded)
+{
+    checkTable(table);
     const auto key = primaryKey(db, table);
     if (to.empty()) {
+        if (!matches(db, table, key, {}, from)) {
+            if (cascaded)
+                return;
+            throw Conflict("it's no longer in the ledger");
+        }
+        if (!matches(db, table, key, keys(db, from), from))
+            throw Conflict("it has been changed since");
         db.prepare("DELETE FROM " + quoted(table) + " WHERE " + locate(key, 1)).bind(1, from).run();
         return;
     }
@@ -105,10 +152,56 @@ void apply(Database& db, const std::string& table, const std::string& from, cons
         db.prepare("INSERT INTO " + quoted(table) + " (" + names + ") VALUES (" + values + ")").bind(1, to).run();
         return;
     }
+    if (!matches(db, table, key, {}, from))
+        throw Conflict("it's no longer in the ledger");
+    const auto columns2 = changed(db, from, to);
+    if (columns2.empty() || matches(db, table, key, columns2, to))
+        return; // Already so, as when a parent category's kind carried to it.
+    if (!matches(db, table, key, columns2, from))
+        throw Conflict("it has been changed since");
     std::string set;
-    for (const auto& column : columns)
+    for (const auto& column : columns2)
         set += (set.empty() ? "" : ", ") + quoted(column) + " = " + field(2, column);
     db.prepare("UPDATE " + quoted(table) + " SET " + set + " WHERE " + locate(key, 1)).bind(1, from).bind(2, to).run();
+}
+
+// Replays changes, `from` to `to` each, in order. A change the schema
+// refuses at its turn, such as a subcategory's kind before its parent's,
+// waits for the others and is tried again; one still refused when nothing
+// else can go in is the replay's error. Throws, with the write rolled back.
+void replay(Database& db, const std::vector<std::pair<std::string, std::pair<std::string, std::string>>>& changes,
+            const std::string& verb)
+{
+    // Rows a deletion expects that are there now: one gone later was taken
+    // by a deletion in this replay.
+    std::vector<bool> present;
+    for (const auto& [table, states] : changes) {
+        checkTable(table);
+        present.push_back(states.second.empty() && matches(db, table, primaryKey(db, table), {}, states.first));
+    }
+    std::vector<std::size_t> waiting(changes.size());
+    for (std::size_t i = 0; i < waiting.size(); ++i)
+        waiting[i] = i;
+    while (!waiting.empty()) {
+        std::vector<std::size_t> refused;
+        std::string reason;
+        for (const auto i : waiting) {
+            const auto& [table, states] = changes[i];
+            try {
+                apply(db, table, states.first, states.second, present[i]);
+            } catch (const Conflict& conflict) {
+                throw std::runtime_error("This can't be " + verb + ": a " + table + " it changed " + conflict.what()
+                                         + ", as by an import or a download.");
+            } catch (const DatabaseError& error) {
+                refused.push_back(i);
+                if (reason.empty())
+                    reason = error.what();
+            }
+        }
+        if (refused.size() == waiting.size())
+            throw std::runtime_error("This can't be " + verb + ": " + reason);
+        waiting = std::move(refused);
+    }
 }
 
 std::string text(Database& db, const std::string& json, const char* key)
@@ -203,8 +296,10 @@ HistoryStep undo(Ledger& ledger)
         db.exec("PRAGMA defer_foreign_keys = ON");
         auto changes = changesOf(db, next->group);
         std::reverse(changes.begin(), changes.end());
+        std::vector<std::pair<std::string, std::pair<std::string, std::string>>> steps;
         for (const auto& change : changes)
-            apply(db, change.table, change.after, change.before);
+            steps.push_back({change.table, {change.after, change.before}});
+        replay(db, steps, "undone");
         db.prepare("INSERT INTO undo_state (group_id, state) VALUES (?1, 'undone')").bind(1, next->group).run();
     }, Ledger::Mode::Replay);
     return *next;
@@ -217,8 +312,10 @@ HistoryStep redo(Ledger& ledger)
         throw std::runtime_error("There's nothing to redo.");
     ledger.write([&](Database& db) {
         db.exec("PRAGMA defer_foreign_keys = ON");
+        std::vector<std::pair<std::string, std::pair<std::string, std::string>>> steps;
         for (const auto& change : changesOf(db, next->group))
-            apply(db, change.table, change.before, change.after);
+            steps.push_back({change.table, {change.before, change.after}});
+        replay(db, steps, "redone");
         db.prepare("DELETE FROM undo_state WHERE group_id = ?1").bind(1, next->group).run();
     }, Ledger::Mode::Replay);
     return *next;

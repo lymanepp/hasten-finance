@@ -6,6 +6,8 @@
 #include "registermodel.h"
 #include "registerview.h"
 #include "core/import_file.h"
+#include "core/entry.h"
+#include "core/history.h"
 #include "core/ledger.h"
 #include "core/schema.h"
 
@@ -1410,6 +1412,120 @@ private slots:
                 QVERIFY(undo->text().startsWith(QStringLiteral("&Undo new transaction Bakery")));
             }
             QVERIFY(window->openLedger({}));
+        }
+    }
+
+    // The step 6 review: Redo with typing in the first field asks about it,
+    // after a restart, under both keyboard schemes. Cancel keeps the typing
+    // and the redo; Discard goes on to redo; Record saves the typing and,
+    // being a new change, leaves nothing to redo.
+    void redoKeepsTyping()
+    {
+        QTemporaryDir settings, dir;
+        QVERIFY(settings.isValid() && dir.isValid());
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+        const auto path = dir.filePath(QStringLiteral("Redo.hasten"));
+        {
+            core::Database db(path.toStdString());
+            core::Ledger ledger(db);
+            ledger.write([](core::Database& file) {
+                file.exec("INSERT INTO account(id,name,kind) VALUES (1,'Checking','bank');"
+                          "INSERT INTO category(id,name,kind) VALUES (1,'Groceries','expense');");
+            }, core::Ledger::Mode::Bulk);
+        }
+        const auto value = [&path](const std::string& sql) {
+            core::Database db(path.toStdString(), core::Database::Mode::Inspect);
+            auto query = db.prepare(sql);
+            return query.step() ? QString::fromStdString(query.text(0)) : QString{};
+        };
+        const auto count = [&](const char* where) {
+            return value(std::string("SELECT count(*) FROM txn WHERE ") + where).toInt();
+        };
+        for (const bool windowsKeys : {false, true}) {
+            QSettings().setValue(QStringLiteral("windowsKeys"), windowsKeys);
+            // A recorded change, undone, then the ledger reopened.
+            {
+                core::Database db(path.toStdString());
+                core::Ledger ledger(db);
+                core::saveEntry(ledger, core::Entry{0, 1, "2025-02-01", "", "Market", "", core::EntryLine{1, std::nullopt, "", -100}});
+                core::undo(ledger);
+            }
+            MainWindow window;
+            window.show();
+            QVERIFY(QTest::qWaitForWindowActive(&window));
+            QVERIFY(window.openLedger(path));
+            auto* table = window.findChild<QTableView*>();
+            auto* model = static_cast<RegisterModel*>(table->model());
+            auto* redo = window.findChild<QAction*>(QStringLiteral("redo"));
+            QVERIFY(redo->isEnabled());
+            const auto field = [] { return qobject_cast<QLineEdit*>(QApplication::focusWidget()); };
+            const auto activate = [&] {
+                if (!QApplication::activeWindow()) {
+                    window.activateWindow();
+                    QVERIFY(QTest::qWaitForWindowActive(&window));
+                }
+            };
+            // Types in the blank row's memo, staying in the field.
+            const auto typeMemo = [&] {
+                activate();
+                table->setCurrentIndex(model->index(model->transactions(), RegisterModel::Memo));
+                if (!field())
+                    QTest::keyClick(table, Qt::Key_F2);
+                QVERIFY(field());
+                field()->selectAll();
+                QTest::keyClicks(field(), QStringLiteral("keepme"));
+                QCOMPARE(model->draftRow(), -1); // Not yet a change to the row.
+            };
+            // Presses a redo key and answers the box about the typing.
+            const auto redoAnswering = [&](QKeyCombination chord, QMessageBox::StandardButton answer) {
+                QString asked;
+                QTimer poll;
+                poll.setInterval(10);
+                QObject::connect(&poll, &QTimer::timeout, [&] {
+                    if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()); box && asked.isEmpty()) {
+                        asked = box->text();
+                        box->button(answer)->click();
+                    }
+                });
+                poll.start();
+                if (!QApplication::activeWindow()) {
+                    window.activateWindow();
+                    if (!QTest::qWaitForWindowActive(&window))
+                        return QStringLiteral("(window not active)");
+                }
+                QTest::keyClick(field() ? static_cast<QWidget*>(field()) : table, chord.key(), chord.keyboardModifiers());
+                (void)QTest::qWaitFor([&] { return !asked.isEmpty(); }, 3000); // Said below if not.
+                return asked.isEmpty() ? QStringLiteral("(no box appeared)") : asked;
+            };
+            const auto ctrlY = QKeyCombination(Qt::ControlModifier, Qt::Key_Y);
+            const auto ctrlShiftZ = QKeyCombination(Qt::ControlModifier | Qt::ShiftModifier, Qt::Key_Z);
+
+            typeMemo();
+            const QString asked = redoAnswering(ctrlY, QMessageBox::Cancel);
+            QVERIFY2(asked.contains(QStringLiteral("haven't been recorded")), qPrintable(asked));
+            QCOMPARE(model->index(model->draftRow(), RegisterModel::Memo).data().toString(), QStringLiteral("keepme"));
+            QVERIFY(redo->isEnabled());
+            QCOMPARE(count("payee = 'Market'"), 0);
+
+            QVERIFY(redoAnswering(ctrlShiftZ, QMessageBox::Discard).contains(QStringLiteral("haven't been recorded")));
+            QTRY_COMPARE(count("payee = 'Market'"), 1);
+            QCOMPARE(count("memo = 'keepme'"), 0);
+            activate();
+            QTest::keyClick(field() ? static_cast<QWidget*>(field()) : table, Qt::Key_Z, Qt::ControlModifier);
+            QTRY_COMPARE(count("payee = 'Market'"), 0);
+
+            typeMemo();
+            QVERIFY(redoAnswering(windowsKeys ? ctrlShiftZ : ctrlY, QMessageBox::Save) // Record.
+                        .contains(QStringLiteral("haven't been recorded")));
+            QTRY_COMPARE(count("memo = 'keepme'"), 1);
+            QCOMPARE(count("payee = 'Market'"), 0); // Nothing redone after a new change.
+            QTRY_VERIFY(!redo->isEnabled());
+            QVERIFY(window.statusBar()->currentMessage().contains(QStringLiteral("nothing to redo")));
+            QVERIFY(window.openLedger({}));
+            // Ready for the next scheme: start again from no typing recorded.
+            core::Database db(path.toStdString());
+            core::Ledger ledger(db);
+            ledger.write([](core::Database& file) { file.exec("DELETE FROM txn WHERE memo = 'keepme'"); });
         }
     }
 

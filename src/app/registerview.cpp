@@ -204,6 +204,10 @@ bool RegisterView::record()
 
 bool RegisterView::settle()
 {
+    // What's being typed in the open field counts, even before it's become
+    // a change to the row: commit it first, so it's asked about, not lost.
+    if (state() == EditingState && delegate_->editor() && !delegate_->editor()->property("rejected").toBool())
+        commitData(delegate_->editor());
     const int row = model_->draftRow();
     if (row < 0)
         return true;

@@ -623,6 +623,119 @@ void testUndoRedo()
     fs::remove(path); // Closed first: Windows can't remove an open file.
 }
 
+// The step 6 review: replay never overwrites a change made since outside
+// the history, refuses a missing row, keeps everything (and its place in
+// the history) when it refuses, and restores a category tree whole.
+void testUndoConflicts()
+{
+    namespace fs = std::filesystem;
+    const fs::path path = fs::temp_directory_path() / "hasten-undo-conflicts.hasten";
+    fs::remove(path);
+    const auto refused = [](const std::function<void()>& act) {
+        try {
+            act();
+        } catch (const std::exception&) {
+            return true;
+        }
+        return false;
+    };
+    const auto txn = [](Database& db, std::int64_t id) {
+        auto query = db.prepare("SELECT memo || '/' || cleared FROM txn WHERE id = ?1");
+        query.bind(1, id);
+        return query.step() ? query.text(0) : std::string("gone");
+    };
+    const auto kinds = [](Database& db) {
+        auto query = db.prepare("SELECT group_concat(name || '=' || kind, ' ') FROM (SELECT * FROM category "
+                                "WHERE id >= 10 ORDER BY id)");
+        return query.step() ? query.text(0) : std::string();
+    };
+    const auto bulk = [](Ledger& ledger, const std::string& sql) {
+        ledger.write([&](Database& d) { d.exec(sql); }, Ledger::Mode::Bulk);
+    };
+    {
+        Database db(core::utf8Path(path));
+        Ledger ledger(db);
+        setUp(ledger);
+        bulk(ledger, "INSERT INTO txn (id, account_id, date, payee) VALUES (60, 1, '2024-01-05', 'A'), "
+                     "(61, 1, '2024-01-06', 'B');"
+                     "INSERT INTO split (id, txn_id, seq, category_id, amount) VALUES (60, 60, 0, 1, -100), "
+                     "(61, 61, 0, 1, -200);");
+
+        // 1. Undo writes only what the action changed: a later bulk change
+        //    to another column (a reconciliation) stays.
+        ledger.write([](Database& d) { d.exec("UPDATE txn SET memo = 'note' WHERE id = 60"); });
+        bulk(ledger, "UPDATE txn SET cleared = 2 WHERE id = 60");
+        core::undo(ledger);
+        check(txn(db, 60) == "/2", "undo keeps a later change to another column");
+        core::redo(ledger);
+        check(txn(db, 60) == "note/2", "and so does redo");
+
+        // 2. The same column changed since: refused, nothing changed, still
+        //    next to undo.
+        bulk(ledger, "UPDATE txn SET memo = 'imported' WHERE id = 60");
+        const auto next = core::nextUndo(db)->group;
+        check(refused([&] { core::undo(ledger); }) && txn(db, 60) == "imported/2" && core::nextUndo(db)->group == next
+                  && !core::nextRedo(db),
+              "undo of a column changed since is refused, changing nothing");
+        bulk(ledger, "UPDATE txn SET memo = 'note' WHERE id = 60");
+
+        // 3. In one action of two rows, the conflict on the row put back
+        //    second leaves the first as it was too.
+        ledger.write([](Database& d) {
+            d.exec("UPDATE txn SET memo = 'b1' WHERE id = 61; UPDATE txn SET memo = 'a1' WHERE id = 60;");
+        });
+        bulk(ledger, "UPDATE txn SET memo = 'b2' WHERE id = 61");
+        check(refused([&] { core::undo(ledger); }) && txn(db, 60) == "a1/2" && txn(db, 61) == "b2/0",
+              "a conflict partway through an action rolls back the rows before it");
+        bulk(ledger, "UPDATE txn SET memo = 'b1' WHERE id = 61");
+        core::undo(ledger);
+        check(txn(db, 60) == "note/2" && txn(db, 61) == "/0", "once the conflict is gone, the whole action is undone");
+
+        // 4. Redo of a row deleted since: refused, and still to redo.
+        bulk(ledger, "DELETE FROM txn WHERE id = 61");
+        check(refused([&] { core::redo(ledger); }) && txn(db, 61) == "gone" && core::nextRedo(db),
+              "redo of a row deleted since is refused and stays to redo");
+
+        // 5. Undoing a new transaction changed since: refused.
+        const auto id = core::saveEntry(ledger, core::Entry{0, 1, "2024-02-01", "", "C", "", core::EntryLine{1, std::nullopt, "", -5}});
+        bulk(ledger, "UPDATE txn SET cleared = 1 WHERE id = " + std::to_string(id));
+        check(refused([&] { core::undo(ledger); }) && txn(db, id) == "/1", "undoing a transaction cleared since is refused");
+        bulk(ledger, "UPDATE txn SET cleared = 0 WHERE id = " + std::to_string(id));
+        core::undo(ledger);
+        check(txn(db, id) == "gone", "and done once it's as recorded again");
+
+        // 6. A category tree: a parent's kind carries to every subcategory;
+        //    undo and redo restore the tree whole.
+        ledger.write([](Database& d) {
+            d.exec("INSERT INTO category (id, parent_id, name, kind) VALUES (10, NULL, 'Home', 'expense'), "
+                   "(11, 10, 'Repairs', 'expense'), (12, 10, 'Garden', 'expense'), (13, 11, 'Roof', 'expense');");
+        });
+        ledger.write([](Database& d) { d.exec("UPDATE category SET kind = 'income' WHERE id = 10"); });
+        check(kinds(db) == "Home=income Repairs=income Garden=income Roof=income", "a parent's kind carries down");
+        core::undo(ledger);
+        check(kinds(db) == "Home=expense Repairs=expense Garden=expense Roof=expense",
+              "undo restores a parent's kind and every subcategory's");
+        core::redo(ledger);
+        check(kinds(db) == "Home=income Repairs=income Garden=income Roof=income", "and redo changes them all again");
+        core::undo(ledger);
+        check(refused([&] {
+                  ledger.write([](Database& d) { d.exec("UPDATE category SET kind = 'income' WHERE id = 13"); });
+              }),
+              "a subcategory of a different kind is still refused");
+    }
+    // After reopening: a refused redo is still there, and the tree carries on.
+    {
+        Database db(core::utf8Path(path));
+        Ledger ledger(db);
+        check(core::nextRedo(db) && core::nextRedo(db)->description == "change to category Home", "what can be redone survives a restart");
+        core::redo(ledger);
+        check(kinds(db) == "Home=income Repairs=income Garden=income Roof=income", "redo after a restart");
+        core::undo(ledger);
+        check(kinds(db) == "Home=expense Repairs=expense Garden=expense Roof=expense", "undo after a restart");
+    }
+    fs::remove(path);
+}
+
 // Payee autofill: what a payee recalls, and memorizing new ones.
 void testPayeeAutofill()
 {
@@ -1001,7 +1114,8 @@ int main()
                                      Test{"amount limits", testTransferAmountLimits},
                                      Test{"split entries", testSplitEntries},
                                      Test{"payee autofill", testPayeeAutofill},
-                                     Test{"undo and redo", testUndoRedo}}) {
+                                     Test{"undo and redo", testUndoRedo},
+                                     Test{"undo conflicts", testUndoConflicts}}) {
         try {
             test();
         } catch (const std::exception& error) {

@@ -483,10 +483,7 @@ bool MainWindow::openLedger(const QString& path)
         auto ledger = std::make_unique<core::Ledger>(*db);
         if (demo)
             ledger->write(sample, core::Ledger::Mode::Bulk); // Not a change to undo.
-        const auto today = QDate::currentDate();
-        const auto balances = core::accountBalances(*db, std::chrono::year{today.year()}
-            / today.month() / today.day());
-        std::vector<AccountRow> rows = accountRowsOf(*db);
+        std::vector<AccountRow> rows = accountRowsOf(*db); // With balances.
         // Open the first open account, or the first of all if every one is
         // closed. A new ledger has none: account 0 shows an empty register.
         const auto first = std::find_if(rows.begin(), rows.end(), [](const AccountRow& row) { return row.group != 4; });
@@ -866,8 +863,19 @@ void MainWindow::undoOrRedo(bool undo)
         updateHistory();
         return;
     }
-    if (!undo && !table_->settle())
-        return;
+    if (!undo) {
+        // Asks about the row's changes first. Recording them is a new change,
+        // after which nothing can be redone.
+        const auto pending = core::nextRedo(*db_);
+        if (!table_->settle())
+            return;
+        const auto still = core::nextRedo(*db_);
+        if (!still || !pending || still->group != pending->group) {
+            statusBar()->showMessage(tr("Recording that change means there's nothing to redo."), 5000);
+            updateHistory();
+            return;
+        }
+    }
     core::HistoryStep step;
     try {
         step = undo ? core::undo(*ledger_) : core::redo(*ledger_);
