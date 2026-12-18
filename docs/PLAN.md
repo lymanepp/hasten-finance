@@ -16,7 +16,7 @@ Replace Quicken for personal use on Linux and Windows while preserving decades o
 
 **In the first release:** registers, splits, transfers, categories, tags, payee autofill, reconciliation, bank feeds, core reports and investment accounts.
 
-**Left out:** bill pay, tax filing, mobile apps, and budgeting or forecasting.
+**Left out:** bank-file import (OFX, QFX, CSV) until after cutover, bill pay, tax filing, mobile apps, and budgeting or forecasting.
 
 ## Delivery status
 
@@ -107,13 +107,13 @@ Also track [account editing](DATABASE.md#account-details), [category merges and 
 
 ### Phase 4: Feeds and reconciliation
 
-Automatic aggregation is a first-release requirement. Users can work offline without connecting an account. File imports remain a fallback. Avoid maintaining separate integrations for individual banks.
+Automatic aggregation is a first-release requirement. Users can work offline without connecting an account. Bank-file import (OFX, QFX, CSV) is deferred until after cutover: it isn't needed to replace Quicken. Avoid maintaining separate integrations for individual banks.
 
 The [core feed interface](../src/core/feed.h) and [inbox tests](../tests/feed_test.cpp) exist. The live adapter, connection management, scheduling and matching remain to be built.
 
 Use one aggregation provider for all institutions. Start with SimpleFIN behind the [FeedProvider interface](../src/core/feed.h). Keep authentication, request limits and response parsing in the adapter. Fetch on a worker and pass posted transactions to the shared inbox. Keep external account mappings and sync progress separate for each connection. On a provider switch, confirm links to existing local accounts and review overlapping downloads before creating ledger entries. Different providers may assign different IDs to the same purchase. Keep prior downloads and matches intact.
 
-Add the background sync, matching to your entries, OFX/QFX/CSV import, and statement reconciliation. Keep credentials in the OS credential store and out of logs and raw inbox records. Disconnecting must stop sync and remove local credentials while preserving local history. Explain that provider-side deletion is separate. Under the [SimpleFIN privacy policy](https://beta-bridge.simplefin.org/info/privacy), MX retains banking data indefinitely while connected and removes associated data within two weeks of account or connection deletion.
+Add the background sync, matching to your entries, and statement reconciliation. Keep credentials in the OS credential store and out of logs and raw inbox records. Disconnecting must stop sync and remove local credentials while preserving local history. Explain that provider-side deletion is separate. Under the [SimpleFIN privacy policy](https://beta-bridge.simplefin.org/info/privacy), MX retains banking data indefinitely while connected and removes associated data within two weeks of account or connection deletion.
 
 Linking feed accounts to your accounts, and the Downloaded panel for accepting, matching and ignoring downloads, are designed in the [database design](DATABASE.md#phase-4-linking-feed-accounts-and-handling-downloads) (decisions 9 and 10, approved). Candidate matches are narrowed to the same amount, or none entered, within the payee's or account's usual delay; everything else is hidden.
 
@@ -125,7 +125,7 @@ Complete and test each step before the next; independent steps may run in parall
 - [x] 4. **Renaming rules and the matcher** in the core (`core/rename`, `core/matcher`). Tested on generated fixtures in [tests/matcher_test.cpp](../tests/matcher_test.cpp); still to do: the private check against the trial data, and the check against the bank's balance (matching rule 4), once step 3 stores balances.
 - [ ] 5. **Downloaded panel:** accept, match, ignore, accept all and unmatch; the list of renaming rules.
 - [ ] 6. **Transfer detection.**
-- [ ] 7. **OFX, QFX and CSV import.**
+- [ ] 7. **OFX, QFX and CSV import.** Deferred until after cutover (2026-12-18); not needed to replace Quicken.
 - [ ] 8. **Statement reconciliation.**
 - [ ] 9. **Background sync and disconnect,** then the full statement cycle for every account. Sync runs on demand in the app and in the background on a schedule (Windows Task Scheduler, a systemd user timer), also while Hasten is closed. A background fetch never writes to the ledger: it saves each response in an inbox folder next to the ledger. At startup Hasten reads the inbox in, then shows one notice, without a modal box, with new downloads for linked accounts and any new accounts to link or ignore. It deletes each inbox file once it has been read. An on-demand sync uses the same fetch code.
 
@@ -197,7 +197,7 @@ The [navigation acceptance checks](SHELL.md#acceptance-checks) passed on Linux D
 
 | Risk | Response |
 | --- | --- |
-| A bank connection breaks or is dropped | Keep local history available offline and offer file import while restoring aggregation |
+| A bank connection breaks or is dropped | Keep local history available offline and enter transactions by hand while restoring aggregation |
 | SimpleFIN limits | Requests cover at most 90 days and about 24 are allowed per day. One daily sync stays well inside both |
 | Cost basis from the feed is wrong | Other apps have [reported mismatched cost basis](https://github.com/we-promise/sure/issues/5679) through SimpleFIN. Use the feed to check share counts only |
 | Lot choices missing from QIF | The export doesn't show which lots were sold. Rebuild open lots from the broker's records; keep past gains as Quicken reported them |
