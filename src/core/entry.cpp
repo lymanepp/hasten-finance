@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "core/download.h"
 #include "core/entry.h"
 
 #include <algorithm>
@@ -319,6 +320,8 @@ std::int64_t saveEntry(Ledger& ledger, const Entry& entry)
             if (payee)
                 db.prepare("UPDATE txn SET payee = ?2 WHERE id = ?1").bind(1, each.partnerTxn).bind(2, entry.payee).run();
         }
+        if (entry.payee != oldPayee)
+            learnDownloadName(db, id, entry.payee);
         memorize(db, id, entry.payee);
     });
     return id;

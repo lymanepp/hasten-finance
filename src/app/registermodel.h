@@ -60,6 +60,7 @@ public:
         bool hasAmount = false; // A noncash investment action has none.
         int cleared = 0;        // Not cleared, cleared, reconciled.
         bool invest = false;
+        bool matched = false;
         QString txnMemo;        // The transaction's own memo, when a line's memo is shown instead.
         bool memoOnLine = false;
         qint64 id() const { return parts.front().split; } // Names the row in visits.

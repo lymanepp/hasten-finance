@@ -48,6 +48,7 @@ erDiagram
 | `review` | The importer's exception list: kind, transaction, line and the line's state when listed, detail, resolved flag | An open item excuses the matching violation. For a rule about one line (a transfer), it names the line and excuses it only while the line's account and amount are unchanged, so a new problem in the same transaction is still refused |
 | `feed_item`, `feed_match` | Phase 4: raw bank-feed data, untouched, and its link to your transaction | One row per local account, provider and provider transaction ID; each item matches at most one transaction |
 | `feed_link` | Which Hasten account a provider's account feeds, and the start date before which items are skipped | Migration 7. Key: provider and the provider's account ID; an account takes one feed account per provider; real start date. In the edit history |
+| `feed_match_state` | Migration 9 stores the previous cleared status and whether Accept created the transaction | One row per new match. Deleted with the match and logged for undo |
 | `feed_ignore` | Feed items the person ignored (the item stays, so the next download doesn't return it as new) | Migration 7. One row per item; goes with the item. In the edit history |
 | `rename_rule` | Bank description pattern (exact or start), the payee to use, optional category | Migration 7. Pattern unique ignoring case per match kind; pattern and payee not empty. In the edit history |
 | `undo_state` | Each action in the edit history that is undone (can be redone) or abandoned (undone, then followed by a new change) | Migration 5. Not itself logged |
@@ -164,11 +165,11 @@ An early development build of version 6 kept each row by one key column (`row_id
 
 **10. Entering, matching and ignoring downloads.** A Downloaded panel under each register lists the account's items that are neither matched nor ignored, with the date, the bank's description, the amount, and a suggestion from the matcher:
 
-- **Accept** creates a transaction from the item: the posted date and the amount, the payee from the renaming rules, and the category from the memorized payee. It is linked through `feed_match`.
+- **Accept** creates a transaction from the item: the posted date and the amount, the payee from the renaming rules, and the category from the rule or, if absent, the first memorized line. It is linked through `feed_match`.
 - **Match** links the item to a transaction you entered, through `feed_match`. A match never changes what you typed, with one exception: a transaction entered without an amount takes the item's. Candidates come from the matcher; you can choose a different one, but only among them (below).
 - **Ignore** hides the item. A `feed_ignore` row (the item's ID) records it, and the item itself stays, so the next download doesn't bring it back as new. Show Ignored lists them to restore.
 - **Accept all** takes every suggestion above the matcher's confidence threshold. Anything below it waits for you, never accepted silently.
-- **Unmatch**, from a register transaction, returns its item to the panel.
+- **Unmatch**, from a register transaction, returns its item to the panel. The transaction keeps its current amount and gets its former cleared status back. Older links without a saved status keep the current status. Reconciled transactions cannot be unmatched. Voiding or deleting a transaction releases the download. Unlinking an account stops future downloads and leaves earlier inbox items available.
 - Accepting or matching marks the transaction cleared, as in Quicken. The register marks transactions linked to a download.
 - Every action is one undoable step in `change_log`.
 

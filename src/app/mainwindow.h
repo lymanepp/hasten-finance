@@ -2,6 +2,7 @@
 #pragma once
 
 #include "core/feed.h"
+#include "downloadpanel.h"
 #include "feedclient/simplefinclient.h"
 
 #include <QMainWindow>
@@ -87,6 +88,10 @@ private:
     void updateActions();
     int currentLine() const; // The current transaction's row, or -1 on the blank row.
     void refreshBalances();
+    void refreshDownloads();
+    void handleDownload(DownloadPanel::Action action, qint64 item);
+    DownloadPanel* downloads_;
+    QAction* unmatch_;
     void showAbout();
     // Feeds (phase 4, step 3). Downloading is fetch, then store, then the
     // notice about new accounts; the notice is a label in the status bar, never a box.

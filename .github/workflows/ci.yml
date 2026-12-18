@@ -76,6 +76,14 @@ jobs:
       - run: cmake --build build
       - run: ctest --test-dir build --output-on-failure -LE speed
 
+      - name: Verify Windows network deployment
+        shell: pwsh
+        run: |
+          windeployqt --release --dir build/deploy build/src/app/hasten.exe
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path build/deploy/Qt6Network.dll)) {
+            throw "Windows deployment is missing Qt6Network.dll"
+          }
+
   no-financial-data:
     name: No financial data
     runs-on: ubuntu-24.04

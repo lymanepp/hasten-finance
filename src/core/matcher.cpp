@@ -96,6 +96,7 @@ struct Txn {
     int day;
     std::int64_t cents;
     std::string date, payee, key;
+    bool blankAmount;
 };
 
 struct Delays {
@@ -237,11 +238,20 @@ std::vector<ItemSuggestion> suggestMatches(Database& db, std::int64_t accountId)
                                  "FROM txn t WHERE t.account_id = ?1 AND t.date BETWEEN ?2 AND ?3 AND t.void = 0 AND t.cleared <> 2 "
                                  "ORDER BY t.date, t.id");
         q.bind(1, accountId).bind(2, dateString(firstDay - accountHigh)).bind(3, dateString(lastDay - accountLow));
+        // A zero total on an allocation or investment is not an omitted amount.
+        auto blank = db.prepare("SELECT count(*)=1 AND count(transfer_account_id)=0 "
+                                "AND NOT EXISTS (SELECT 1 FROM invest WHERE txn_id=?1) FROM split WHERE txn_id=?1");
         while (q.step()) {
             if (taken.count(q.integer(0)))
                 continue;
             std::string date = q.text(1), payee = q.text(2);
-            txns.push_back({q.integer(0), dayNumber(date), q.integer(3), date, payee, lowerKey(payee)});
+            bool fill = false;
+            if (!q.integer(3)) {
+                blank.bind(1, q.integer(0));
+                fill = blank.step() && blank.integer(0);
+                blank.reset();
+            }
+            txns.push_back({q.integer(0), dayNumber(date), q.integer(3), date, payee, lowerKey(payee), fill});
         }
     }
     std::map<std::int64_t, std::vector<int>> byAmount; // cents -> txn indices, date order
@@ -264,7 +274,9 @@ std::vector<ItemSuggestion> suggestMatches(Database& db, std::int64_t accountId)
         std::vector<int> found = inWindow(item, item.cents, low, high);
         if (item.cents != 0) {
             const std::vector<int> zero = inWindow(item, 0, low, high);
-            found.insert(found.end(), zero.begin(), zero.end());
+            for (int t : zero)
+                if (txns[t].blankAmount)
+                    found.push_back(t);
         }
         return found;
     };

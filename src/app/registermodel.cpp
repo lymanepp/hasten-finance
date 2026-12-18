@@ -64,7 +64,8 @@ void RegisterModel::load(core::Ledger& ledger, qint64 account)
                s.transfer_account_id IS NOT NULL AND dest.account_id IS NULL,
                t.num, t.cleared, ifnull(s.category_id, 0), i.txn_id IS NOT NULL, s.transfer_account_id IS NOT NULL,
                p.id IS NOT NULL AND ((SELECT count(*) FROM split WHERE txn_id = p.txn_id) > 1
-                                     OR EXISTS (SELECT 1 FROM invest WHERE txn_id = p.txn_id))
+                                     OR EXISTS (SELECT 1 FROM invest WHERE txn_id = p.txn_id)),
+               EXISTS (SELECT 1 FROM feed_match WHERE txn_id=t.id)
         FROM txn t LEFT JOIN split s ON s.txn_id=t.id
         LEFT JOIN invest i ON i.txn_id=t.id
         LEFT JOIN security sec ON sec.id=i.security_id
@@ -106,6 +107,7 @@ void RegisterModel::load(core::Ledger& ledger, qint64 account)
             row.num = QString::fromStdString(query.text(11));
             row.cleared = static_cast<int>(query.integer(12));
             row.invest = query.integer(14) != 0;
+            row.matched = query.integer(17) != 0;
             rows.push_back(std::move(row));
         }
         const auto amount = core::Money::fromCents(query.integer(9));
@@ -291,10 +293,14 @@ QVariant RegisterModel::data(const QModelIndex& index, int role) const
     case Payee: return drafted ? draft_->payee : item->payee;
     case Category: return drafted ? draft_->category : item->category;
     case Memo: return drafted ? draft_->memo : item->memo;
-    case Cleared:
+    case Cleared: {
         if (!item)
             return {};
-        return item->cleared == 2 ? QStringLiteral("R") : item->cleared == 1 ? QStringLiteral("c") : QString{};
+        if (role == Qt::ToolTipRole && item->matched)
+            return tr("Linked to a download");
+        const QString marker = item->matched ? QStringLiteral("↓") : QString{};
+        return marker + (item->cleared == 2 ? QStringLiteral("R") : item->cleared == 1 ? QStringLiteral("c") : QString{});
+    }
     case Payment: return hasAmount && cents < 0 ? payment(cents) : QString{};
     case Deposit: return hasAmount && cents > 0 ? money(cents) : QString{};
     case Amount: return hasAmount ? money(cents) : QString{};

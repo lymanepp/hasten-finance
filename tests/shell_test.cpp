@@ -30,6 +30,7 @@
 #include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
@@ -3492,6 +3493,102 @@ private slots:
         QVERIFY2(unexpected.isEmpty(), qPrintable(unexpected));
     }
 
+    void downloadedPanel()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto path = dir.filePath(QStringLiteral("Panel.hasten"));
+        core::Database db(path.toStdString());
+        core::Ledger ledger(db);
+        ledger.write([](auto& d) {
+            d.exec(R"(
+              INSERT INTO account(id,name,kind) VALUES(1,'Checking','bank');
+              INSERT INTO txn(id,account_id,date,payee) VALUES(1,1,'2026-01-02','My entry');
+              INSERT INTO split(txn_id,seq,amount) VALUES(1,0,-400);
+              INSERT INTO feed_item VALUES(1,1,'p','a','2026-01-01',-300,'SQ *SHOP','raw'),
+                (2,1,'p','b','2026-01-02',-400,'CAFE','raw');
+              INSERT INTO rename_rule(pattern,match_kind,payee) VALUES('Shop','exact','My shop');
+            )");
+        }, core::Ledger::Mode::Bulk);
+        MainWindow window;
+        QString unexpected;
+        bool picked = false, edited = false;
+        QTimer poll;
+        poll.callOnTimeout([&] {
+            auto* box = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!box)
+                return;
+            if (picked || edited) {
+                unexpected = QStringLiteral("A dialog did not close");
+                box->reject();
+                return;
+            }
+            if (auto* candidates = box->findChild<QListWidget*>(QStringLiteral("matchCandidates"))) {
+                picked = candidates->count() == 1 && candidates->currentItem()->text().contains(QStringLiteral("My entry"));
+                QTest::keyClick(candidates, Qt::Key_Return);
+            } else if (auto* field = box->findChild<QLineEdit*>(QStringLiteral("rulePayee"))) {
+                edited = field->text() == QStringLiteral("My shop");
+                field->selectAll();
+                QTest::keyClicks(field, QStringLiteral("Another shop"));
+                QTest::keyClick(field, Qt::Key_Return);
+            } else {
+                unexpected = box->windowTitle();
+                box->reject();
+            }
+        });
+        poll.start(10);
+        window.show();
+        QVERIFY(QTest::qWaitForWindowActive(&window));
+        QVERIFY(window.openLedger(path));
+        auto* list = window.findChild<QTableWidget*>(QStringLiteral("downloads"));
+        auto* table = window.findChild<RegisterView*>();
+        auto* filter = window.findChild<QCheckBox*>(QStringLiteral("ignoredDownloads"));
+        QVERIFY(list && list->isVisible() && filter && table);
+        QCOMPARE(list->rowCount(), 2);
+        QCOMPARE(list->item(0, 1)->text(), QStringLiteral("Shop"));
+        QVERIFY(list->item(0, 1)->toolTip().contains(QStringLiteral("SQ *SHOP")));
+        window.findChild<QAction*>(QStringLiteral("focusDownloads"))->trigger();
+        QTRY_VERIFY(list->hasFocus());
+        QTest::keyClick(list, Qt::Key_Tab);
+        QTRY_VERIFY(window.findChild<QPushButton*>(QStringLiteral("acceptDownload"))->hasFocus());
+        const auto press = [&](const char* name) {
+            auto* button = window.findChild<QPushButton*>(QString::fromLatin1(name));
+            QVERIFY(button && button->isEnabled());
+            button->setFocus();
+            QTest::keyClick(button, Qt::Key_Space);
+        };
+        press("ignoreDownload");
+        QCOMPARE(list->rowCount(), 1);
+        QTest::keyClick(filter, Qt::Key_Space);
+        QCOMPARE(list->item(0, 1)->text(), QStringLiteral("Shop"));
+        press("ignoreDownload"); // Restore
+        QCOMPARE(list->rowCount(), 2);
+        press("acceptDownload");
+        QCOMPARE(db.queryInt("SELECT count(*) FROM txn WHERE payee='My shop' AND cleared=1"), 1);
+        QCOMPARE(list->rowCount(), 1);
+        auto* model = static_cast<RegisterModel*>(table->model());
+        QVERIFY(model->line(0).matched);
+        QTest::keyClick(table, Qt::Key_Z, Qt::ControlModifier);
+        QTRY_COMPARE(list->rowCount(), 2);
+        QCOMPARE(db.queryInt("SELECT count(*) FROM txn"), 1);
+        list->setCurrentCell(1, 0);
+        press("matchDownload");
+        QVERIFY(picked);
+        picked = false;
+        QCOMPARE(db.queryInt("SELECT txn_id FROM feed_match"), 1);
+        QCOMPARE(list->rowCount(), 1);
+        QTest::keyClick(list, Qt::Key_Escape);
+        table->setCurrentIndex(model->index(0, 0));
+        QVERIFY(model->line(0).matched);
+        window.findChild<QAction*>(QStringLiteral("unmatchDownload"))->trigger();
+        QCOMPARE(list->rowCount(), 2);
+        QVERIFY(!model->line(0).matched);
+        window.findChild<QAction*>(QStringLiteral("editRenameRules"))->trigger();
+        QVERIFY(edited);
+        QCOMPARE(db.queryInt("SELECT count(*) FROM rename_rule WHERE payee='Another shop'"), 1);
+        QVERIFY2(unexpected.isEmpty(), qPrintable(unexpected));
+    }
+
     // The notice about new accounts: in the status bar, after a download, until they are dealt with.
     void newAccountNotice()
     {
@@ -3537,6 +3634,10 @@ private slots:
         download->trigger();
         QTRY_VERIFY(notice->isVisible());
         QCOMPARE(downloads.load(), 1);
+        auto* panel = window.findChild<QTableWidget*>(QStringLiteral("downloads"));
+        QVERIFY(panel && panel->isVisible());
+        QCOMPARE(panel->rowCount(), 1);
+        QCOMPARE(panel->item(0, 1)->text(), QStringLiteral("Cafe"));
         QVERIFY2(window.findChild<QLabel*>(QStringLiteral("feedNoticeText"))->text().contains(QStringLiteral("1 new account")),
                  qPrintable(window.findChild<QLabel*>(QStringLiteral("feedNoticeText"))->text()));
         QVERIFY(!QApplication::activeModalWidget()); // A notice, not a box

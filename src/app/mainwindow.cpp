@@ -12,6 +12,7 @@
 #include "feedclient/credentialstore.h"
 #include "core/balances.h"
 #include "core/history.h"
+#include "core/download.h"
 #include "core/ledger.h"
 #include "core/money.h"
 
@@ -191,7 +192,21 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
     layout->addWidget(title_);
     model_ = new RegisterModel(page);
     table_ = new RegisterView(model_, page);
-    layout->addWidget(table_);
+    layout->addWidget(table_, 1);
+    downloads_ = new DownloadPanel(page);
+    layout->addWidget(downloads_);
+    connect(downloads_, &DownloadPanel::requested, this, &MainWindow::handleDownload);
+    connect(downloads_, &DownloadPanel::filterChanged, this, &MainWindow::refreshDownloads);
+    auto* leaveDownloads = new QShortcut(QKeySequence(Qt::Key_Escape), downloads_);
+    leaveDownloads->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(leaveDownloads, &QShortcut::activated, this, [this] { table_->setFocus(); });
+    auto* focusDownloads = view->addAction(tr("&Downloaded"), this, [this] {
+        if (table_->settle())
+            downloads_->focusList();
+    });
+    focusDownloads->setObjectName(QStringLiteral("focusDownloads"));
+    focusDownloads->setEnabled(false);
+    connect(downloads_, &DownloadPanel::available, focusDownloads, &QAction::setEnabled);
     connect(table_, &RegisterView::recorded, this, &MainWindow::refreshBalances);
     // Undo's menu item names what it would take back, and abandons a draft first.
     connect(model_, &QAbstractItemModel::dataChanged, this, &MainWindow::updateHistory);
@@ -273,6 +288,14 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
     redo_ = edit->addAction(tr("&Redo"), this, [this] { undoOrRedo(false); });
     redo_->setObjectName(QStringLiteral("redo"));
     redo_->setShortcuts({QKeySequence(Qt::CTRL | Qt::Key_Y), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_Z)});
+    edit->addSeparator();
+    unmatch_ = edit->addAction(tr("Unmatch Download"), this, [this] {
+        handleDownload(DownloadPanel::Action::Unmatch, 0);
+    });
+    unmatch_->setObjectName(QStringLiteral("unmatchDownload"));
+    edit->addAction(tr("Renaming Rules…"), this, [this] {
+        handleDownload(DownloadPanel::Action::Rules, 0);
+    })->setObjectName(QStringLiteral("editRenameRules"));
     edit->addSeparator();
     edit->addAction(tr("&Find…"), this, [this] {
         findBar_->show();
@@ -602,6 +625,7 @@ bool MainWindow::openLedger(const QString& path)
             statusBar()->clearMessage();
         if (accountRows_.empty()) {
             title_->setText(tr("No accounts yet"));
+            refreshDownloads();
             statusBar()->showMessage(tr("This ledger has no accounts yet."));
             updateActions();
         } else {
@@ -809,6 +833,7 @@ bool MainWindow::showVisit(Visit visit)
         }
     }
     active_ = visit.account;
+    refreshDownloads();
     if (!path_.isEmpty()) {
         QSettings settings;
         auto last = settings.value(QStringLiteral("lastAccounts")).toMap();
@@ -995,6 +1020,7 @@ void MainWindow::undoOrRedo(bool undo)
         table_->setFocus();
     }
     statusBar()->showMessage((undo ? tr("Undone: %1") : tr("Redone: %1")).arg(QString::fromStdString(step.description)));
+    refreshDownloads();
     updateActions();
     updateHistory();
 }
@@ -1016,8 +1042,61 @@ void MainWindow::refreshBalances()
         table_->setFocus();
     statusBar()->showMessage(tr("%1 transactions   •   Account balances as of %2")
                                  .arg(model_->transactions()).arg(today.toString(DateEdit::format())));
+    refreshDownloads();
     updateActions();
     updateHistory();
+}
+
+void MainWindow::refreshDownloads()
+{
+    try {
+        downloads_->reload(*db_, active_);
+    } catch (const std::exception& error) {
+        downloads_->hide();
+        statusBar()->showMessage(tr("Cannot show downloads: %1").arg(QString::fromUtf8(error.what())));
+    }
+}
+
+void MainWindow::handleDownload(DownloadPanel::Action action, qint64 item)
+{
+    using Action = DownloadPanel::Action;
+    if (!ledger_ || !table_->settle())
+        return;
+    const int row = currentLine();
+    qint64 txn = row < 0 ? 0 : model_->line(row).txn;
+    try {
+        switch (action) {
+        case Action::Accept: txn = core::accept(*ledger_, item); break;
+        case Action::Match:
+            if (!downloads_->chooseMatch(*ledger_, item))
+                return;
+            break;
+        case Action::All: core::acceptAll(*ledger_, active_); break;
+        case Action::Ignore: core::ignore(*ledger_, item); break;
+        case Action::Restore: core::restore(*ledger_, item); break;
+        case Action::Unmatch: core::unmatch(*ledger_, txn); break;
+        case Action::Rules:
+            if (!downloads_->editRules(*ledger_))
+                return;
+            break;
+        }
+        if (action == Action::Ignore || action == Action::Restore || action == Action::Rules) {
+            refreshDownloads();
+            updateHistory();
+        } else {
+            model_->load(*ledger_, active_);
+            const int at = txn ? model_->findTransaction(txn) : model_->transactions();
+            table_->setCurrentIndex(model_->index(at, RegisterModel::Date));
+            refreshBalances();
+        }
+        if (downloads_->isVisible() && action != Action::Rules && action != Action::Accept)
+            downloads_->focusList();
+        else
+            table_->setFocus();
+    } catch (const std::exception& error) {
+        refreshDownloads();
+        QMessageBox::warning(this, tr("Downloaded"), QString::fromUtf8(error.what()));
+    }
 }
 
 void MainWindow::updateActions()
@@ -1030,6 +1109,7 @@ void MainWindow::updateActions()
     const int current = table_->currentIndex().row();
     split_->setEnabled(row >= 0 || (current >= 0 && model_->isBlank(current) && model_->splitEditable(current)));
     remove_->setEnabled(row >= 0);
+    unmatch_->setEnabled(row >= 0 && model_->line(row).matched && model_->line(row).cleared != 2);
 }
 // Whether downloading makes sense, and the notice of new accounts.
 void MainWindow::updateFeed()
@@ -1157,6 +1237,7 @@ void MainWindow::downloadNow(bool thenReview)
             try {
                 const auto stored = core::storeDownload(*db_, outcome->download->batch);
                 lastDownload_ = outcome->download->batch;
+                refreshDownloads();
                 statusBar()->showMessage(tr("Downloaded %n new transaction(s).", nullptr, static_cast<int>(stored.added)), 8000);
                 for (const auto& message : lastDownload_.messages)
                     statusBar()->showMessage(QString::fromStdString(message), 15000); // The provider's own notice

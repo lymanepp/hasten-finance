@@ -89,3 +89,7 @@ add_test(NAME feed_links COMMAND link_test)
 add_executable(matcher_test matcher_test.cpp)
 target_link_libraries(matcher_test PRIVATE core project_options)
 add_test(NAME matcher COMMAND matcher_test)
+
+add_executable(download_test download_test.cpp)
+target_link_libraries(download_test PRIVATE core project_options)
+add_test(NAME download COMMAND download_test)

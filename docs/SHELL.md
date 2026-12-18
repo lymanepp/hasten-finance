@@ -27,6 +27,17 @@ At launch the most recent ledger reopens, on the account last viewed in it. A fi
 
 Right-click an account in the account bar, or press the Menu key on it, and choose **Details…**. The window shows the account's name, type, description and status, its balance today, how many transactions it has and their date range, and its last reconciliation. It is read-only for now; the details you'd enter, such as institution and account number, are in the [database design](DATABASE.md#account-details) (decision 11, approved).
 
+## Reviewing downloads
+
+The **Downloaded** panel appears below the register when the account has pending or ignored items. In both keyboard schemes, use **View → Downloaded** to focus the list. Move with the arrow keys, Tab or Shift+Tab between controls, and press Space to activate a button or toggle **Show Ignored**. Escape returns to the register. Hover over a downloaded name for the bank's original wording.
+
+- **Accept** creates a cleared transaction. The suggestion shows the payee for a new entry or a possible match and its confidence.
+- **Match…** opens the candidate list. Use the arrow keys and Enter to link the selected transaction. Escape cancels. An empty amount on a single ordinary line takes the downloaded amount.
+- **Accept All** matches only high-confidence suggestions (at least 75%). Review the remaining items individually. The whole batch takes one Undo.
+- **Ignore** hides the item. Toggle **Show Ignored** to select hidden items and **Restore** one.
+- A down arrow in **Clr** marks a linked transaction. Use **Edit → Unmatch Download** to return the download to the list and keep the transaction. A reconciled match stays protected.
+- Changing an accepted payee teaches a rule when you record the row. **Edit → Renaming Rules…** lists them. Select a rule, then edit its match, payee or category and save, or choose **Remove**.
+
 ## Moving between accounts
 
 - Show a persistent account list beside the active register. Show the account name and balance using the shared balance calculation. Keep the active account highlighted even when focus moves into the register.
