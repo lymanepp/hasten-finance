@@ -132,9 +132,12 @@ void RegisterModel::load(core::Ledger& ledger, qint64 account)
 
     // Payees used in the last 12 months, spelled as most recently used.
     QStringList payees;
-    auto recent = db.prepare("SELECT payee, max(date) FROM txn WHERE payee <> '' AND date >= ?1 "
+    // Through today: a payee only on a future date hasn't been used yet.
+    auto recent = db.prepare("SELECT payee, max(date) FROM txn WHERE payee <> '' AND date BETWEEN ?1 AND ?2 "
                              "GROUP BY payee COLLATE NOCASE ORDER BY payee COLLATE NOCASE");
-    recent.bind(1, QDate::currentDate().addYears(-1).toString(Qt::ISODate).toStdString());
+    const QDate today = QDate::currentDate();
+    recent.bind(1, today.addYears(-1).toString(Qt::ISODate).toStdString())
+        .bind(2, today.toString(Qt::ISODate).toStdString());
     while (recent.step())
         payees << QString::fromStdString(recent.text(0));
 
@@ -469,18 +472,33 @@ qint64 RegisterModel::splitAmount(int row) const
 
 void RegisterModel::autofill(Draft& draft)
 {
-    // Only into what hasn't been filled in yet.
-    if (!ledger_ || draft.payee.isEmpty() || !draft.category.isEmpty() || !draft.memo.isEmpty() || draft.lines)
+    // Take back what the previous payee filled in, where it's untouched:
+    // its lines while still undivided, its category and memo while as filled.
+    if (draft.filledLines && draft.divide) {
+        draft.lines.reset();
+        draft.category.clear();
+        draft.divide = false;
+    } else if (draft.filledCategory && !draft.lines && draft.category == *draft.filledCategory) {
+        draft.category.clear();
+    }
+    if (draft.filledMemo && draft.memo == *draft.filledMemo)
+        draft.memo.clear();
+    draft.filledCategory.reset();
+    draft.filledMemo.reset();
+    draft.filledLines = false;
+
+    if (!ledger_ || draft.payee.isEmpty())
         return;
     const auto recall = core::recallPayee(ledger_->database(), account_, draft.payee.toStdString());
     if (!recall)
         return;
-    // Names by ID, as the lists spell them.
+    // Names by ID, as the lists spell them. Only accounts a transfer can be
+    // typed to are filled: not a closed one, nor this one.
     QHash<qint64, QString> categories, accounts;
     for (const QString& path : categoryNames_)
         categories.insert(categoryIds_.value(path.toCaseFolded()), path);
-    for (auto it = accountIds_.cbegin(); it != accountIds_.cend(); ++it)
-        accounts.insert(it.value(), accountNames_.value(it.key()));
+    for (const QString& name : transferNames_)
+        accounts.insert(accountIds_.value(name.toCaseFolded()), name);
     std::vector<SplitLine> lines;
     for (const core::RecalledLine& each : recall->lines) {
         SplitLine line;
@@ -492,18 +510,33 @@ void RegisterModel::autofill(Draft& draft)
         lines.push_back(line);
     }
     const QString memo = QString::fromStdString(recall->memo);
+    // Each field only while it's empty: what was typed stays.
     if (lines.size() > 1) {
         // A split: its lines, to divide the amount among.
+        if (!draft.category.isEmpty() || draft.lines)
+            return;
         for (SplitLine& line : lines)
             line.cents = 0;
-        draft.memo = memo;
         draft.category = tr("--Split--");
         draft.lines = lines;
         draft.divide = true;
-    } else {
-        // A simple transaction: its category, and its line's memo or its own.
-        draft.category = lines.empty() ? QString{} : lines.front().category;
-        draft.memo = !lines.empty() && !lines.front().memo.isEmpty() ? lines.front().memo : memo;
+        draft.filledLines = true;
+        if (draft.memo.isEmpty() && !memo.isEmpty()) {
+            draft.memo = memo;
+            draft.filledMemo = memo;
+        }
+        return;
+    }
+    // A simple transaction: its category, and its line's memo or its own.
+    const QString category = lines.empty() ? QString{} : lines.front().category;
+    const QString lineMemo = !lines.empty() && !lines.front().memo.isEmpty() ? lines.front().memo : memo;
+    if (draft.category.isEmpty() && !draft.lines && !category.isEmpty()) {
+        draft.category = category;
+        draft.filledCategory = category;
+    }
+    if (draft.memo.isEmpty() && !lineMemo.isEmpty()) {
+        draft.memo = lineMemo;
+        draft.filledMemo = lineMemo;
     }
 }
 
@@ -521,7 +554,8 @@ void RegisterModel::setSplitLines(int row, const std::vector<SplitLine>& lines)
     if (!draft.lines && !isBlank(row) && line(row).memoOnLine)
         draft.memo = line(row).txnMemo;
     draft.lines = lines;
-    draft.divide = false; // The window divided the amount.
+    draft.divide = false; // The window divided the amount: they're the lines typed now.
+    draft.filledLines = false;
     draft.category = lines.size() > 1 ? tr("--Split--") : lines.empty() ? QString{} : lines.front().category;
     emit dataChanged(index(row, 0), index(row, ColumnCount - 1));
 }

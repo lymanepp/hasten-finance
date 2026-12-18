@@ -334,7 +334,7 @@ std::optional<Recall> recallPayee(Database& db, std::int64_t account, const std:
         SELECT t.id, t.memo FROM txn t
         WHERE t.payee = ?2 COLLATE NOCASE AND NOT EXISTS (SELECT 1 FROM invest WHERE txn_id = t.id)
           AND EXISTS (SELECT 1 FROM split WHERE txn_id = t.id)
-        ORDER BY t.account_id = ?1 DESC, t.date DESC, t.id DESC LIMIT 1)");
+        ORDER BY t.account_id = ?1 DESC, t.date > date('now', 'localtime'), t.date DESC, t.id DESC LIMIT 1)");
     latest.bind(1, account).bind(2, payee);
     std::optional<Statement> lines;
     if (latest.step()) {

@@ -532,6 +532,12 @@ void testPayeeAutofill()
     core::saveEntry(ledger, core::Entry{0, 2, "2020-01-01", "", "Bakery", "old", core::EntryLine{2, std::nullopt, "", -5}});
     check(recalled(2, "Bakery") == "old | 2/-/" && recalled(1, "Bakery") == "new | 1/-/",
           "the account's own transaction comes first, however old");
+    // One dated after today comes after every one dated through today; a
+    // payee with only future ones recalls those.
+    core::saveEntry(ledger, core::Entry{0, 1, "2099-01-01", "", "Bakery", "future", core::EntryLine{2, std::nullopt, "", -5}});
+    check(recalled(1, "Bakery") == "new | 1/-/", "a future transaction doesn't outrank one through today");
+    core::saveEntry(ledger, core::Entry{0, 1, "2099-01-01", "", "Later", "planned", core::EntryLine{2, std::nullopt, "", -5}});
+    check(recalled(1, "Later") == "planned | 2/-/", "a payee with only future transactions recalls them");
 
     // A payee only memorized, as imported from Quicken, recalls that; one
     // never seen recalls nothing.

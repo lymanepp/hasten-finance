@@ -155,9 +155,14 @@ private:
         // The lines were filled in by a payee, without amounts: the amount
         // is typed in the register and divided in the Split window.
         bool divide = false;
+        // What the payee filled in, while it's untouched: a different payee
+        // replaces it, while what was typed stays.
+        std::optional<QString> filledCategory = std::nullopt, filledMemo = std::nullopt;
+        bool filledLines = false;
     };
-    // Fills a new transaction's category and memo, or its lines, from what
-    // the payee filled in last. Never the amount.
+    // Fills a new transaction's empty category and memo, or its lines, from
+    // what the payee filled in last, first taking back what the previous
+    // payee filled in that hasn't been changed since. Never the amount.
     void autofill(Draft& draft);
     // Sets a line's category or transfer from what's typed. Throws
     // UnknownCategory, or for an account that isn't there.

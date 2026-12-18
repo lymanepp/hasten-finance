@@ -64,7 +64,8 @@ struct Recall {
 };
 
 // What `payee` (any case) filled in last: its most recent transaction,
-// preferring one in `account`, or if it has none, its memorized payee, as
+// preferring one in `account`, and one dated through today to one dated
+// later (a future one only when there's nothing else), or if it has none, its memorized payee, as
 // imported from Quicken or memorized by saveEntry. A transfer to `account`
 // itself is left without a category. Investment actions aren't recalled.
 std::optional<Recall> recallPayee(Database& db, std::int64_t account, const std::string& payee);

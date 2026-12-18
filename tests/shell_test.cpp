@@ -1259,7 +1259,23 @@ private slots:
                   (6,4,0,NULL,1,5,10000,''),(7,5,0,1,NULL,NULL,-900,'');
                 INSERT INTO memorized_payee(id,payee,memo) VALUES (1,'Dentist','checkup');
                 INSERT INTO memorized_line(memorized_id,seq,category_id,memo) VALUES (1,0,4,'cleaning');
-            )").arg(ago(60), ago(30), ago(20), ago(500)).toStdString();
+                -- A transfer to Savings; transfers to Vault, now closed, one in a split.
+                INSERT INTO account(id,name,kind,closed) VALUES (3,'Savings','bank',0),(4,'Vault','bank',1);
+                INSERT INTO txn(id,account_id,date,payee) VALUES (6,1,'%5','Save'),(7,3,'%5','Save'),
+                  (8,1,'%6','Stash'),(9,4,'%6','Stash'),(10,1,'%7','Mixed'),(11,4,'%7','Mixed');
+                INSERT INTO split(id,txn_id,seq,category_id,transfer_account_id,partner_id,amount,memo) VALUES
+                  (8,6,0,NULL,3,9,-1000,'old memo'),(9,7,0,NULL,1,8,1000,''),(10,8,0,NULL,4,11,-500,''),
+                  (11,9,0,NULL,1,10,500,''),(12,10,0,1,NULL,NULL,-300,'food'),(13,10,1,NULL,4,14,-200,'stash'),
+                  (14,11,0,NULL,1,13,200,'');
+                -- Dated later than today, and either side of a year ago.
+                INSERT INTO txn(id,account_id,date,payee,memo) VALUES (12,1,'%8','Grocery Mart','future'),
+                  (13,1,'%9','Tomorrow Inc',''),(14,1,'%10','Year Edge',''),(15,1,'%11','Too Old','');
+                INSERT INTO split(id,txn_id,seq,category_id,amount) VALUES (15,12,0,4,-1),(16,13,0,1,-1),
+                  (17,14,0,1,-1),(18,15,0,1,-1);
+            )").arg(ago(60), ago(30), ago(20), ago(500), ago(10), ago(15), ago(12), ago(-30), ago(-1))
+                                        .arg(QDate::currentDate().addYears(-1).toString(Qt::ISODate),
+                                             QDate::currentDate().addYears(-1).addDays(-1).toString(Qt::ISODate))
+                                        .toStdString();
             ledger.write([&sql](core::Database& file) { file.exec(sql); });
         }
         const auto value = [&path](const std::string& sql) {
@@ -1315,12 +1331,14 @@ private slots:
                          + "' GROUP BY t.id ORDER BY t.id DESC LIMIT 1");
         };
 
-        // 1. Payees from the last 12 months are offered, in any account;
-        //    older ones, and memorized payees never used, aren't.
-        QCOMPARE(model->payees(), QStringList({QStringLiteral("Employer"), QStringLiteral("Grocery Mart")}));
+        // 1. Payees from the last 12 months through today are offered, in
+        //    any account; older ones, ones only dated later, and memorized
+        //    payees never used, aren't.
+        QCOMPARE(model->payees().join(u','), QStringLiteral("Employer,Grocery Mart,Mixed,Save,Stash,Year Edge"));
 
         // 2. "groc" completes to Grocery Mart; leaving it fills the most
-        //    recent transaction's category and memo, but no amount.
+        //    recent transaction's category and memo, but no amount. One
+        //    dated later than today doesn't count as the most recent.
         newTransaction();
         type(QStringLiteral("groc"));
         QCOMPARE(field()->text().toLower(), QStringLiteral("grocery mart")); // As typed, then spelled as listed.
@@ -1430,6 +1448,101 @@ private slots:
         QCOMPARE(blank(RegisterModel::Category), QStringLiteral("Health"));
         QCOMPARE(blank(RegisterModel::Memo), QStringLiteral("tube"));
         QTest::keyClick(keys(), Qt::Key_Escape);
+
+        // 7. A different payee replaces what the first one filled in, where
+        //    it's untouched; what was typed, and the amount, stay. A payee
+        //    with nothing to fill in, or none, leaves those fields empty, so
+        //    no transfer is recorded that wasn't asked for.
+        const auto inAccount = [&](int account) {
+            return value("SELECT count(*) FROM txn WHERE account_id = " + std::to_string(account));
+        };
+        const QString savings = inAccount(3), vault = inAccount(4);
+        newTransaction();
+        type(QStringLiteral("Save"));
+        tab();
+        QCOMPARE(blank(RegisterModel::Category), QStringLiteral("[Savings]"));
+        QCOMPARE(blank(RegisterModel::Memo), QStringLiteral("old memo"));
+        toColumn(RegisterModel::Payee);
+        type(QStringLiteral("New Vendor"));
+        tab();
+        QCOMPARE(blank(RegisterModel::Category), QString());
+        QCOMPARE(blank(RegisterModel::Memo), QString());
+        toColumn(RegisterModel::Payment);
+        type(QStringLiteral("25"));
+        QTest::keyClick(keys(), Qt::Key_Return);
+        QTRY_COMPARE(lines("New Vendor"), QStringLiteral(": - -2500 "));
+        QCOMPARE(inAccount(3), savings);
+
+        newTransaction();
+        type(QStringLiteral("Grocery Mart"));
+        tab();
+        toColumn(RegisterModel::Memo);
+        type(QStringLiteral("mine"));
+        tab();
+        toColumn(RegisterModel::Payment);
+        type(QStringLiteral("7"));
+        tab();
+        const auto shows = [&] {
+            return QStringList{blank(RegisterModel::Payee), blank(RegisterModel::Category), blank(RegisterModel::Memo),
+                               blank(RegisterModel::Payment)}.join(u'|');
+        };
+        QCOMPARE(shows(), QStringLiteral("Grocery Mart|Groceries|mine|7.00"));
+        toColumn(RegisterModel::Payee);
+        type(QStringLiteral("Dentist"));
+        tab();
+        QCOMPARE(shows(), QStringLiteral("Dentist|Health|mine|7.00")); // Health replaces Groceries; "mine" stays.
+        toColumn(RegisterModel::Payee);
+        type(QStringLiteral("Employer"));
+        tab();
+        QCOMPARE(shows(), QStringLiteral("Employer|--Split--|mine|7.00"));
+        toColumn(RegisterModel::Payee);
+        type(QStringLiteral("Dentist"));
+        tab();
+        QCOMPARE(shows(), QStringLiteral("Dentist|Health|mine|7.00")); // The undivided split's lines are taken back.
+        QVERIFY(model->flags(model->index(model->draftRow(), RegisterModel::Category)) & Qt::ItemIsEditable);
+        toColumn(RegisterModel::Payee);
+        field()->clear();
+        tab();
+        QCOMPARE(shows(), QStringLiteral("||mine|7.00"));
+        QTest::keyClick(keys(), Qt::Key_Escape);
+
+        // 8. A transfer to a closed account isn't filled in, alone or in a
+        //    split, as it isn't offered in the category field.
+        newTransaction();
+        type(QStringLiteral("Stash"));
+        tab();
+        QCOMPARE(blank(RegisterModel::Category), QString());
+        toColumn(RegisterModel::Payment);
+        type(QStringLiteral("42"));
+        QTest::keyClick(keys(), Qt::Key_Return);
+        QTRY_COMPARE(lines("Stash"), QStringLiteral(": - -4200 "));
+        newTransaction();
+        type(QStringLiteral("Mixed"));
+        tab();
+        QStringList filled;
+        for (const auto& line : model->splitLines(model->draftRow()))
+            filled << line.category + u' ' + line.memo;
+        QCOMPARE(filled.join(u'|'), QStringLiteral("Groceries food| stash"));
+        QTest::keyClick(keys(), Qt::Key_Escape);
+        QCOMPARE(inAccount(4), vault);
+
+        // 9. A payee only dated later than today isn't offered, but typed in
+        //    full it fills from that transaction.
+        newTransaction();
+        type(QStringLiteral("Tomorrow"));
+        QCOMPARE(field()->text(), QStringLiteral("Tomorrow"));
+        type(QStringLiteral("Tomorrow Inc"));
+        tab();
+        QCOMPARE(blank(RegisterModel::Category), QStringLiteral("Groceries"));
+        QTest::keyClick(keys(), Qt::Key_Escape);
+
+        // Nothing unwanted after reopening: no other side in Savings or Vault.
+        QVERIFY(window.openLedger({}));
+        QVERIFY(window.openLedger(path));
+        QCOMPARE(inAccount(3), savings);
+        QCOMPARE(inAccount(4), vault);
+        table = window.findChild<QTableView*>();
+        model = static_cast<RegisterModel*>(table->model());
 
         // 6. Only a new transaction is filled: changing an existing one's
         //    payee leaves its category and memo alone.
