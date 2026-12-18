@@ -191,29 +191,35 @@ constexpr auto records = R"(
     INSERT INTO memorized_payee(id,payee) VALUES(12,'Fund');
     INSERT INTO memorized_line(id,memorized_id,seq,category_id) VALUES(13,12,1,2);
     INSERT INTO memorized_line_tag VALUES(13,4);
-    INSERT INTO feed_item VALUES(14,1,'P','first','2024-01-01',-2000,'A','raw A'),
+    INSERT INTO feed_item(id,account_id,provider,provider_txn_id,posted,amount,description,raw) VALUES(14,1,'P','first','2024-01-01',-2000,'A','raw A'),
                                 (15,1,'P','second','2024-01-02',-2000,'B','raw B');
     INSERT INTO feed_match VALUES(14,8);
 )";
 
 // Construct an independent JSON image from every stored column. Sort
 // keys so JSON formatting and trigger column order don't affect equality.
-std::string rowExpression(Database& db, const std::string& table)
+std::string rowExpression(Database& db, const std::string& table, bool legacyFeed = false)
 {
-    auto columns = db.prepare("SELECT name FROM pragma_table_info(?) ORDER BY name");
+    // Include migration 10's unknown source in the same sorted key order.
+    auto columns = db.prepare(legacyFeed
+        ? "SELECT name FROM pragma_table_info(?) UNION ALL SELECT 'external_account_id' ORDER BY name"
+        : "SELECT name FROM pragma_table_info(?) ORDER BY name");
     columns.bind(1, table);
     std::string args;
     while (columns.step()) {
         if (!args.empty())
             args += ", ";
-        args += "'" + columns.text(0) + "',\"" + columns.text(0) + "\"";
+        if (legacyFeed && columns.text(0) == "external_account_id")
+            args += "'external_account_id', NULL";
+        else
+            args += "'" + columns.text(0) + "',\"" + columns.text(0) + "\"";
     }
     require(!args.empty(), "no columns for " + table);
     return "json_object(" + args + ")";
 }
 
 using Rows = std::map<std::string, std::vector<std::string>>;
-Rows snapshot(Database& db)
+Rows snapshot(Database& db, bool expectSourceColumn = false)
 {
     Rows rows;
     auto tables = db.prepare("SELECT name FROM pragma_table_list WHERE schema='main' AND type='table' "
@@ -222,7 +228,8 @@ Rows snapshot(Database& db)
         const auto table = tables.text(0);
         // Keep the primary tag first even when its name or description changes.
         const auto order = table == "tag" ? " ORDER BY id" : " ORDER BY 1";
-        auto query = db.prepare("SELECT " + rowExpression(db, table) + " FROM " + table + order);
+        const auto expression = rowExpression(db, table, expectSourceColumn && table == "feed_item");
+        auto query = db.prepare("SELECT " + expression + " FROM " + table + order);
         auto& values = rows[table];
         while (query.step())
             values.push_back(query.text(0));
@@ -313,13 +320,14 @@ void images()
 void migration()
 {
     TemporaryBook book;
-    Rows original;
+    Rows original, upgraded;
     {
         Database db(book.path);
         db.exec(core::sql::kMigrations[0].text);
         db.exec("PRAGMA user_version=1");
         db.exec(records);
         original = snapshot(db);
+        upgraded = snapshot(db, true);
         require(!original.at("change_log").empty(), "missing pre-upgrade history");
     }
     const auto check = [&](const std::string& file, Database::Mode mode, int version) {
@@ -327,7 +335,7 @@ void migration()
         Ledger ledger(db);
         require(db.queryInt("PRAGMA user_version") == version, "unexpected version in " + file);
         const auto actual = snapshot(db);
-        for (const auto& [table, rows] : original)
+        for (const auto& [table, rows] : (version == 1 ? original : upgraded))
             require(actual.at(table) == rows, "migration changed " + table + " in " + file);
         require(ledger.violations().empty(), "invalid migrated ledger");
         require(db.queryInt("SELECT count(*) FROM pragma_foreign_key_check") == 0, "broken reference");
@@ -513,7 +521,7 @@ bool undoRefused(Ledger& ledger, bool redo = false)
 constexpr auto linkBase = R"(
     INSERT INTO account(id,name,kind) VALUES(1,'Checking','bank'),(2,'Savings','bank');
     INSERT INTO category(id,name,kind) VALUES(3,'Food','expense');
-    INSERT INTO feed_item VALUES(14,1,'P','first','2024-01-01',-2000,'A','raw A'),
+    INSERT INTO feed_item(id,account_id,provider,provider_txn_id,posted,amount,description,raw) VALUES(14,1,'P','first','2024-01-01',-2000,'A','raw A'),
                                 (15,1,'P','second','2024-01-02',-2000,'B','raw B');
 )";
 
@@ -565,7 +573,7 @@ void links()
             db.exec("PRAGMA user_version=6");
             db.exec("PRAGMA application_id=" + std::to_string(0x4873746e));
             db.exec(records);
-            original = snapshot(db);
+            original = snapshot(db, true);
         }
         Database db(book.path);
         Ledger ledger(db);
@@ -600,7 +608,7 @@ void links()
             {"rename_rule", "INSERT INTO rename_rule VALUES(1,'AMZN','start','Amazon',3),(2,'AMZN','exact','Amazon',NULL)",
              "UPDATE rename_rule SET payee='Amazon.com', category_id=NULL, match_kind='exact', pattern='amazon mktp' WHERE id=1",
              "DELETE FROM rename_rule WHERE id=2"}};
-        write(ledger, "INSERT INTO feed_item VALUES(16,2,'P','third','2024-01-03',-1,'C','raw C')");
+        write(ledger, "INSERT INTO feed_item(id,account_id,provider,provider_txn_id,posted,amount,description,raw) VALUES(16,2,'P','third','2024-01-03',-1,'C','raw C')");
         for (const auto& c : cases) {
             const std::string name = c.table;
             const auto empty = state(c.table);
@@ -666,7 +674,7 @@ void links()
         require(db.queryInt("SELECT count(*) FROM outside_delete WHERE table_name='feed_ignore' AND row_key='[14]'") == 1,
                 "cascaded ignore not recorded as an outside deletion");
         // The same in the history is logged, and undo (of the cascade) restores the row.
-        write(ledger, "INSERT INTO feed_item VALUES(20,1,'P','t','2024-01-01',-1,'','r'); INSERT INTO feed_ignore VALUES(20)");
+        write(ledger, "INSERT INTO feed_item(id,account_id,provider,provider_txn_id,posted,amount,description,raw) VALUES(20,1,'P','t','2024-01-01',-1,'','r'); INSERT INTO feed_ignore VALUES(20)");
         write(ledger, "DELETE FROM feed_item WHERE id=20");
         require(db.queryInt("SELECT count(*) FROM change_log WHERE table_name='feed_ignore' AND action='delete'") == 1,
                 "cascaded ignore delete not logged");

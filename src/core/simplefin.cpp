@@ -9,6 +9,7 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <tuple>
 #include <stdexcept>
 
 namespace core {
@@ -525,7 +526,8 @@ FeedBatch mergeBatches(std::vector<FeedBatch> batches)
 {
     FeedBatch merged;
     std::map<std::string, std::size_t> index;
-    std::map<std::string, std::set<std::string>> known;
+    using Version = std::tuple<std::string, std::string, std::int64_t, std::string>;
+    std::map<std::string, std::set<Version>> known;
     for (auto& batch : batches) {
         if (merged.provider.empty())
             merged.provider = batch.provider;
@@ -546,7 +548,7 @@ FeedBatch mergeBatches(std::vector<FeedBatch> batches)
             }
             auto& ids = known[account.externalId];
             for (auto& item : account.items)
-                if (ids.insert(item.transactionId).second)
+                if (ids.emplace(item.transactionId, item.posted, item.amount.cents(), item.description).second)
                     merged.accounts[at->second].items.push_back(std::move(item));
         }
     }

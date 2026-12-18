@@ -187,6 +187,7 @@ std::vector<ItemSuggestion> suggestMatches(Database& db, std::int64_t accountId)
     {
         Statement q = db.prepare("SELECT f.id, f.posted, f.amount, f.description FROM feed_item f "
                                  "WHERE f.account_id = ?1 AND NOT EXISTS (SELECT 1 FROM feed_match m WHERE m.feed_item_id = f.id) "
+                                 "AND NOT EXISTS (SELECT 1 FROM feed_conflict c WHERE c.feed_item_id=f.id) "
                                  "AND NOT EXISTS (SELECT 1 FROM feed_ignore g WHERE g.feed_item_id = f.id) ORDER BY f.posted, f.id");
         q.bind(1, accountId);
         while (q.step()) {

@@ -267,7 +267,7 @@ void feed(Ledger& ledger)
         INSERT INTO feed_match VALUES(1,1);
     )");
     for (const auto* sql : {
-             "INSERT INTO feed_item VALUES(4,1,'P','123','2024-03-01',0,'changed','changed')",
+             "INSERT INTO feed_item(id,account_id,provider,provider_txn_id,posted,amount,description,raw) VALUES(4,1,'P','123','2024-03-01',0,'changed','changed')",
              "INSERT INTO feed_match VALUES(1,2)"}) {
         try {
             ledger.write([&](Database& db) { db.exec(sql); });

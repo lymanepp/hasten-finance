@@ -175,6 +175,44 @@ void overlap()
     }
 }
 
+void conflicts()
+{
+    Book b;
+    auto& account = b.batch.accounts[0];
+    CHECK(core::storeDownload(b.db, b.batch).added == 0);
+    CHECK(b.db.queryInt("SELECT count(*) FROM feed_conflict") == 0);
+    auto& item = account.items.front();
+    item.amount = core::Money::fromCents(-9999);
+    item.raw = "replacement";
+    core::storeDownload(b.db, b.batch);
+    core::storeDownload(b.db, b.batch);
+    CHECK(b.db.queryInt("SELECT count(*) FROM feed_conflict WHERE raw='replacement' AND received<>''") == 1);
+    CHECK(b.db.queryInt("SELECT amount FROM feed_item") == -1000);
+    item.description = "Other";
+    core::storeDownload(b.db, b.batch);
+    item.posted = "2026-02-02";
+    core::storeDownload(b.db, b.batch);
+    CHECK(b.db.queryInt("SELECT count(*) FROM feed_conflict") == 3);
+    b.db.exec("UPDATE feed_link SET external_account_id='B'");
+    account.externalId = "B";
+    item.posted = "2026-02-01";
+    item.description = "CAFE";
+    item.amount = core::Money::fromCents(-1000);
+    core::storeDownload(b.db, b.batch);
+    CHECK(b.db.queryInt("SELECT count(*) FROM feed_conflict WHERE external_account_id='B'") == 1);
+    CHECK(b.db.queryInt("SELECT count(*) FROM feed_item WHERE external_account_id='A'") == 1);
+    CHECK(core::suggestMatches(b.db, 1).empty());
+    refused([&] { core::accept(b.ledger, 1); });
+    auto raw = core::parseSimpleFin(R"({"accounts":[{"id":"B","transactions":[
+        {"id":"two","posted":1769904000,"amount":"1.00"},
+        {"id":"two","posted":1769904000,"amount":"2.00"}]}]})");
+    auto merged = core::mergeBatches({raw, raw});
+    merged.provider = "p";
+    core::storeDownload(b.db, merged);
+    CHECK(b.db.queryInt("SELECT count(*) FROM feed_conflict WHERE amount=200") == 1);
+    CHECK(b.db.queryInt("SELECT count(*) FROM feed_item WHERE amount=100") == 1);
+}
+
 } // namespace
 
 int main()
@@ -192,5 +230,6 @@ int main()
     run("voidAmounts", voidAmounts);
     run("changedTotals", changedTotals);
     run("overlap", overlap);
+    run("conflicts", conflicts);
     return failures;
 }

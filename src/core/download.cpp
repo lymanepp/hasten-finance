@@ -23,6 +23,7 @@ Item pending(Database& db, Id item)
 {
     auto q = db.prepare("SELECT account_id,posted,amount,description FROM feed_item WHERE id=?1 "
                         "AND NOT EXISTS (SELECT 1 FROM feed_match WHERE feed_item_id=?1) "
+                        "AND NOT EXISTS (SELECT 1 FROM feed_conflict WHERE feed_item_id=?1) "
                         "AND NOT EXISTS (SELECT 1 FROM feed_ignore WHERE feed_item_id=?1)");
     q.bind(1, item);
     if (!q.step())

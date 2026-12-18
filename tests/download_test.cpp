@@ -28,7 +28,7 @@ struct Fixture {
             INSERT INTO memorized_payee(id,payee) VALUES(1,'Shopmart.com');
             INSERT INTO memorized_line(memorized_id,seq,category_id) VALUES(1,0,1);
             INSERT INTO feed_link VALUES('p','A',1,'2025-01-01');
-            INSERT INTO feed_item VALUES
+            INSERT INTO feed_item(id,account_id,provider,provider_txn_id,posted,amount,description,raw) VALUES
               (1,1,'p','a','2026-01-02',-300,'SQ *SHOPMART.COM','raw'),
               (2,1,'p','b','2026-01-02',-400,'SHOPMART MKTPL','raw'),
               (3,1,'p','c','2026-01-02',-500,'BAKERY','raw'),
@@ -140,7 +140,7 @@ void batch()
         INSERT INTO txn(id,account_id,date,payee) VALUES(1,1,'2026-01-02','Shop'),(2,1,'2026-01-02','Shop'),
         (3,1,'2026-01-02','Bakery'),(4,1,'2026-01-02','Shop');
         INSERT INTO split(txn_id,seq,amount) VALUES(1,0,-300),(2,0,-400),(3,0,-500),(4,0,-200);
-        INSERT INTO feed_item VALUES(5,1,'p','e','2026-01-02',-200,'Shop','raw');
+        INSERT INTO feed_item(id,account_id,provider,provider_txn_id,posted,amount,description,raw) VALUES(5,1,'p','e','2026-01-02',-200,'Shop','raw');
         INSERT INTO feed_match VALUES(5,4);
     )");
     CHECK(core::acceptAll(f.ledger,1)==2);
