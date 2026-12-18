@@ -19,6 +19,8 @@ add_custom_command(
 add_library(core STATIC
     database.cpp database.h
     description.cpp description.h
+    matcher.cpp matcher.h
+    rename.cpp rename.h
     feed.cpp feed.h
     balances.cpp balances.h
     dates.cpp dates.h
