@@ -213,6 +213,39 @@ void conflicts()
     CHECK(b.db.queryInt("SELECT count(*) FROM feed_item WHERE amount=100") == 1);
 }
 
+void keptAccount()
+{
+    namespace fs = std::filesystem;
+    const auto path = fs::temp_directory_path() / ("hasten-kept-" + std::to_string(steady_clock::now().time_since_epoch().count()));
+    Book b;
+    {
+        core::Database db(path.string());
+        core::Ledger l(db);
+        db.exec("INSERT INTO feed_connection VALUES('p','simplefin','test','2026-01-01T00:00:00Z')");
+        core::linkFeedAccounts(l, "p", {{"A","Home",core::LinkChoice::Kind::New,0,{}}}, today, 2026y/January/1, &b.batch);
+        b.batch.accounts.front().items.front().transactionId = "later";
+        core::storeDownload(db, b.batch);
+        const auto step = core::undo(l);
+        CHECK(step.description.find("the account was kept because it has downloaded items") != std::string::npos);
+        CHECK(db.queryInt("SELECT count(*) FROM feed_link") == 0);
+        CHECK(db.queryInt("SELECT count(*) FROM account") == 1);
+        CHECK(db.queryInt("SELECT count(*) FROM feed_item") == 2);
+    }
+    {
+        core::Database db(path.string());
+        core::Ledger l(db);
+        core::redo(l);
+        CHECK(db.queryInt("SELECT count(*) FROM feed_link") == 1);
+        CHECK(db.queryInt("SELECT count(*) FROM feed_item") == 2);
+        l.write([](auto& d) { d.exec("UPDATE feed_link SET start_date='2026-01-10'"); }, core::Ledger::Mode::Bulk);
+        const auto group = core::nextUndo(db)->group;
+        refused([&] { core::undo(l); });
+        CHECK(core::nextUndo(db)->group == group);
+        CHECK(db.queryInt("SELECT count(*) FROM feed_link") == 1);
+    }
+    fs::remove(path);
+}
+
 } // namespace
 
 int main()
@@ -231,5 +264,6 @@ int main()
     run("changedTotals", changedTotals);
     run("overlap", overlap);
     run("conflicts", conflicts);
+    run("keptAccount", keptAccount);
     return failures;
 }

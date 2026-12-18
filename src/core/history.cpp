@@ -267,7 +267,7 @@ std::string described(const std::string& table)
 // refuses at its turn, such as a subcategory's kind before its parent's,
 // waits for the others and is tried again; one still refused when nothing
 // else can go in is the replay's error. Throws, with the write rolled back.
-void replay(Database& db, std::int64_t group,
+bool replay(Database& db, std::int64_t group,
             const std::vector<std::pair<std::string, std::pair<std::string, std::string>>>& changes,
             const std::string& verb)
 {
@@ -293,9 +293,36 @@ void replay(Database& db, std::int64_t group,
         if (!states.first.empty())
             replayed.insert(identity(db, table, key, states.first));
     }
-    std::vector<std::size_t> waiting(changes.size());
-    for (std::size_t i = 0; i < waiting.size(); ++i)
-        waiting[i] = i;
+    // Link as New can create an account and store machine-owned items in
+    // the same write. Those items survive undo, including across restarts.
+    const bool undoing = verb == "undone";
+    std::set<std::int64_t> retained;
+    for (const auto& [table, states] : changes) {
+        if (table != "feed_link" || !(undoing ? states.second : states.first).empty())
+            continue;
+        auto linked = db.prepare("SELECT account_id FROM feed_item WHERE account_id=json_extract(?1,'$.account_id') LIMIT 1");
+        linked.bind(1, undoing ? states.first : states.second);
+        if (linked.step())
+            retained.insert(linked.integer(0));
+    }
+    bool kept = false;
+    std::vector<std::size_t> waiting;
+    for (std::size_t i = 0; i < changes.size(); ++i) {
+        const auto& [table, states] = changes[i];
+        if (!retained.empty() && table == "account" && (undoing ? states.second : states.first).empty()) {
+            const auto& row = undoing ? states.first : states.second;
+            auto id = db.prepare("SELECT json_extract(?1,'$.id')");
+            id.bind(1, row);
+            if (id.step() && retained.contains(id.integer(0))) {
+                if (deletedSince(table, row, "SELECT 1") ||
+                    !matches(db, table, primaryKey(db, table), keys(db, row), row))
+                    throw std::runtime_error("This can't be " + verb + " because the linked account has changed.");
+                kept = true;
+                continue;
+            }
+        }
+        waiting.push_back(i);
+    }
     while (!waiting.empty()) {
         std::vector<std::size_t> refused;
         std::string reason;
@@ -325,6 +352,7 @@ void replay(Database& db, std::int64_t group,
             throw std::runtime_error("This can't be " + verb + ": " + reason);
         waiting = std::move(refused);
     }
+    return kept;
 }
 
 std::string text(Database& db, const std::string& json, const char* key)
@@ -428,7 +456,8 @@ HistoryStep undo(Ledger& ledger)
         std::vector<std::pair<std::string, std::pair<std::string, std::string>>> steps;
         for (const auto& change : changes)
             steps.push_back({change.table, {change.after, change.before}});
-        replay(db, next->group, steps, "undone");
+        if (replay(db, next->group, steps, "undone"))
+            next->description += " (the account was kept because it has downloaded items)";
         db.prepare("INSERT INTO undo_state (group_id, state) VALUES (?1, 'undone')").bind(1, next->group).run();
     }, Ledger::Mode::Replay);
     return *next;
