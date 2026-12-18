@@ -25,8 +25,8 @@ Replace Quicken for personal use on Linux and Windows while preserving decades o
 | [1. Ledger](#phase-1-database-design-and-review) | Complete | Approved schema, integrity, recovery and speed tests |
 | [2. Import](#phase-2-importer) | Complete | Repeatable conversion and comparison against source reports |
 | [3a. Navigation](#phase-3a-application-shell-and-navigation) | Complete | Keyboard acceptance checks on Linux and Windows |
-| [3b. Register](#phase-3b-register-editing) | In progress | Steps 4–7 and full-data entry checks |
-| [4. Feeds](#phase-4-feeds-and-reconciliation) | Core interface and inbox only | Reconcile a full statement cycle for every bank and card |
+| [3b. Register](#phase-3b-register-editing) | Complete | Full-data entry and speed accepted on Windows and Kubuntu |
+| [4. Feeds](#phase-4-feeds-and-reconciliation) | Steps 1–3 and 5 complete, step 4 partial | Reconcile a full statement cycle for every bank and card |
 | [5. Reports](#phase-5-reports) | Planned | Match two years of Quicken totals |
 | [6. Investments](#phase-6-investments) | Designed | Match broker positions and annual taxable gains |
 | [7. Cutover](#phase-7-parallel-run-and-cutover) | Planned | Three matching month-ends and a successful restore |
@@ -45,29 +45,6 @@ tools/dev/run-windows test
 ```
 
 Phase 1 passed on Linux and Windows 11 after migration 3, including the release speed budgets. The Linux Docker review of `a4ab159` passed 31/31 debug, 31/31 checked and 33/33 release tests, including the 1× and 10× [speed checks](DESIGN.md#speed). The independent checked Qt probe displayed the minimum signed split total safely. Each fix in that review also passed `tools/dev/run-windows test` on Windows 11 and the shell tests on the Kubuntu VM.
-
-## Current work
-
-### Phase 3b: Register editing
-
-Use the [register design](SHELL.md#register-editing-phase-3b) for behavior. Complete and test each step before starting the next.
-
-- [x] 1. Save each recorded transaction, lock the ledger and keep ten daily backups per ledger. [Backup tests](../tests/ledger_test.cpp#L315) cover replacement, collisions and unidentified files.
-- [x] 2. Enter, edit and delete transactions inline. [Register tests](../tests/shell_test.cpp#L928) cover invalid drafts, correction and the minimum signed split total.
-- [x] 3. Complete categories and transfer accounts. Protect matched and reconciled counterparts, preserve distinct dates and payees, and allow edits to imported opening balances. See [transfer tests](../tests/ledger_test.cpp#L430).
-- [x] 4. **Editable Split window.** The [Split window](SHELL.md#split-transactions) adds, changes and deletes lines, with amounts as Quicken shows them, and returns them to the register's row to be recorded. [Split tests](../tests/shell_test.cpp) cover keyboard entry, recalculated totals, a transfer line, a new transaction split before its payee, cancellation, a refused change and reopening; [ledger tests](../tests/ledger_test.cpp) cover saving every line, each transfer's other side, and refusals.
-- [x] 5. **Payee autofill.** [Payee autofill](SHELL.md#available-now) completes payees used in the last 12 months, fills a new transaction's category and memo, or a split's lines, from the payee's latest transaction or memorized payee, and memorizes new payees; amounts are never filled in. [Autofill tests](../tests/shell_test.cpp) cover completion, the 12-month limit, a simple and a split payee, an imported memorized payee, memorizing and recalling a new payee, and leaving existing transactions alone; [ledger](../tests/ledger_test.cpp) and [import tests](../tests/import_test.cpp) cover recall and memorizing in the core.
-- [x] 6. **Undo and redo.** [Edit → Undo and Redo](SHELL.md#available-now) (Ctrl+Z, Ctrl+Y) replay one user action at a time from the edit history (`core/history`), with both sides of transfers, tags, review items and bank matches, and survive a restart (migration 5). [Ledger tests](../tests/ledger_test.cpp) cover ordering, abandoned redo, a refused undo changing nothing and a restart; [shell tests](../tests/shell_test.cpp) cover the keys under both schemes, field typing and drafts first, a transfer from the other account, showing where a change happened, and a restart.
-- [ ] 7. **Finish register behavior and measure speed.** Complete the checklist below and run the full-data checks on Linux and Windows.
-
-#### Step 7 acceptance
-
-- [x] **Register column widths.** At 200% scaling (Kubuntu, 1920×1080) the Payee column is cut short while Memo stays empty. Share the spare width between Payee and Memo, remember widths the user sets, and check every scaling level on Linux and Windows.
-- [x] **Date format in preferences.** The register shows ISO dates (2026-01-02) while Go to Date uses the system's short format. Add a date-format preference (system short format or ISO) used everywhere dates are shown or typed. Until then the current formats stay.
-- [x] Apply [fixed register behavior](SHELL.md#preferences-and-fixed-behavior) for reconciled rows, capitalization and warnings about unusual dates, reused check numbers, account moves and reconciled changes. Preserve invalid draft protection. Built, except the account-move warning, which comes with moving a transaction to another account.
-- [x] Verify keyboard-only entry, search, editing and transfer navigation. Meet every [speed budget](DESIGN.md#speed) with the full data on both platforms and confirm entry is faster than in Quicken. Accepted on Windows and Kubuntu with the full data (2026-12-18).
-
-Also track [account editing](DATABASE.md#account-details), [category merges and payee renaming](DATABASE.md#renaming) and cross-account search. The seven steps do not assign these to a specific implementation step.
 
 ## Readiness checks
 
@@ -109,11 +86,11 @@ Also track [account editing](DATABASE.md#account-details), [category merges and 
 
 Automatic aggregation is a first-release requirement. Users can work offline without connecting an account. Bank-file import (OFX, QFX, CSV) is deferred until after cutover: it isn't needed to replace Quicken. Avoid maintaining separate integrations for individual banks.
 
-The [core feed interface](../src/core/feed.h) and [inbox tests](../tests/feed_test.cpp) exist. The live adapter, connection management, scheduling and matching remain to be built.
+Steps 1–3 and 5 are complete. The [feed interface](../src/core/feed.h), SimpleFIN downloads, account linking and the Downloaded panel are in place. Step 4 is partially complete. Matching still needs the bank balance check and validation against the private trial. Transfer detection, statement reconciliation, background sync and disconnect remain open.
 
 Use one aggregation provider for all institutions. Start with SimpleFIN behind the [FeedProvider interface](../src/core/feed.h). Keep authentication, request limits and response parsing in the adapter. Fetch on a worker and pass posted transactions to the shared inbox. Keep external account mappings and sync progress separate for each connection. On a provider switch, confirm links to existing local accounts and review overlapping downloads before creating ledger entries. Different providers may assign different IDs to the same purchase. Keep prior downloads and matches intact.
 
-Add the background sync, matching to your entries, and statement reconciliation. Keep credentials in the OS credential store and out of logs and raw inbox records. Disconnecting must stop sync and remove local credentials while preserving local history. Explain that provider-side deletion is separate. Under the [SimpleFIN privacy policy](https://beta-bridge.simplefin.org/info/privacy), MX retains banking data indefinitely while connected and removes associated data within two weeks of account or connection deletion.
+Finish matching and add background sync and statement reconciliation. Keep credentials in the OS credential store and out of logs and raw inbox records. Disconnecting must stop sync and remove local credentials while preserving local history. Explain that provider-side deletion is separate. Under the [SimpleFIN privacy policy](https://beta-bridge.simplefin.org/info/privacy), MX retains banking data indefinitely while connected and removes associated data within two weeks of account or connection deletion.
 
 Linking feed accounts to your accounts, and the Downloaded panel for accepting, matching and ignoring downloads, are designed in the [database design](DATABASE.md#phase-4-linking-feed-accounts-and-handling-downloads) (decisions 9 and 10, approved). Candidate matches are narrowed to the same amount, or none entered, within the payee's or account's usual delay; everything else is hidden.
 
@@ -122,7 +99,7 @@ Complete and test each step before the next; independent steps may run in parall
 - [x] 1. **Description cleanup and capitals** (`core/description`), the first two items below. Tested in [tests/description_test.cpp](../tests/description_test.cpp).
 - [x] 2. **Migration 7:** `feed_link`, `feed_ignore` and renaming rules (decisions 6, 9 and 10), logged for undo; downloads follow links and start dates. [Link tests](../tests/ledger_integrity_test.cpp) cover constraints, the upgrade, undo and outside changes; [feed tests](../tests/feed_test.cpp) cover links and start dates.
 - [x] 3. **SimpleFIN adapter:** credentials in the OS store, fetch on a worker, and the Connect Accounts window, with a notice of new accounts and a remembered ignore (migration 8). Tested in [simplefin tests](../tests/simplefin_test.cpp), [link tests](../tests/link_test.cpp) and the Connect Accounts [shell tests](../tests/shell_test.cpp). The connection lives in the ledger (`feed_connection`). Still to do: offering to move a link when a bank issues new account IDs, Disconnect (step 9), downloading every connection rather than the newest (step 9), and an automated test of the web requests.
-- [x] 4. **Renaming rules and the matcher** in the core (`core/rename`, `core/matcher`). Tested on generated fixtures in [tests/matcher_test.cpp](../tests/matcher_test.cpp); still to do: the private check against the trial data, and the check against the bank's balance (matching rule 4), now that step 3 stores them (`feed_balance`).
+- [ ] 4. **Renaming rules and the matcher** in the core (`core/rename`, `core/matcher`). Tested on generated fixtures in [tests/matcher_test.cpp](../tests/matcher_test.cpp); still to do: the private check against the trial data, and the check against the bank's balance (matching rule 4), now that step 3 stores them (`feed_balance`).
 - [x] 5. **[Downloaded panel](SHELL.md#reviewing-downloads)** with Accept, Match, Ignore, Restore, Accept All, Unmatch and Renaming Rules. Tested in [download tests](../tests/download_test.cpp), [shell tests](../tests/shell_test.cpp) and the [release speed check](../tests/download_speed.cpp).
 - [ ] 6. **Transfer detection.**
 - [ ] 7. **OFX, QFX and CSV import.** Deferred until after cutover (2026-12-18); not needed to replace Quicken.
@@ -192,6 +169,27 @@ Two private imports reproduced 647,351 rows after excluding import time and file
 ### Phase 3a: Application shell and navigation
 
 The [navigation acceptance checks](SHELL.md#acceptance-checks) passed on Linux Docker, Kubuntu Wayland and Windows 11. The shell tests also cover ambiguous recent filenames and failed opens.
+
+### Phase 3b: Register editing
+
+Use the [register design](SHELL.md#register-editing-phase-3b) for behavior. Complete and test each step before starting the next.
+
+- [x] 1. Save each recorded transaction, lock the ledger and keep ten daily backups per ledger. [Backup tests](../tests/ledger_test.cpp#L315) cover replacement, collisions and unidentified files.
+- [x] 2. Enter, edit and delete transactions inline. [Register tests](../tests/shell_test.cpp#L928) cover invalid drafts, correction and the minimum signed split total.
+- [x] 3. Complete categories and transfer accounts. Protect matched and reconciled counterparts, preserve distinct dates and payees, and allow edits to imported opening balances. See [transfer tests](../tests/ledger_test.cpp#L430).
+- [x] 4. **Editable Split window.** The [Split window](SHELL.md#split-transactions) adds, changes and deletes lines, with amounts as Quicken shows them, and returns them to the register's row to be recorded. [Split tests](../tests/shell_test.cpp) cover keyboard entry, recalculated totals, a transfer line, a new transaction split before its payee, cancellation, a refused change and reopening; [ledger tests](../tests/ledger_test.cpp) cover saving every line, each transfer's other side, and refusals.
+- [x] 5. **Payee autofill.** [Payee autofill](SHELL.md#available-now) completes payees used in the last 12 months, fills a new transaction's category and memo, or a split's lines, from the payee's latest transaction or memorized payee, and memorizes new payees; amounts are never filled in. [Autofill tests](../tests/shell_test.cpp) cover completion, the 12-month limit, a simple and a split payee, an imported memorized payee, memorizing and recalling a new payee, and leaving existing transactions alone; [ledger](../tests/ledger_test.cpp) and [import tests](../tests/import_test.cpp) cover recall and memorizing in the core.
+- [x] 6. **Undo and redo.** [Edit → Undo and Redo](SHELL.md#available-now) (Ctrl+Z, Ctrl+Y) replay one user action at a time from the edit history (`core/history`), with both sides of transfers, tags, review items and bank matches, and survive a restart (migration 5). [Ledger tests](../tests/ledger_test.cpp) cover ordering, abandoned redo, a refused undo changing nothing and a restart; [shell tests](../tests/shell_test.cpp) cover the keys under both schemes, field typing and drafts first, a transfer from the other account, showing where a change happened, and a restart.
+- [x] 7. **Finish register behavior and measure speed.** Complete the checklist below and run the full-data checks on Linux and Windows.
+
+#### Step 7 acceptance
+
+- [x] **Register column widths.** At 200% scaling (Kubuntu, 1920×1080) the Payee column is cut short while Memo stays empty. Share the spare width between Payee and Memo, remember widths the user sets, and check every scaling level on Linux and Windows.
+- [x] **Date format in preferences.** The register shows ISO dates (2026-01-02) while Go to Date uses the system's short format. Add a date-format preference (system short format or ISO) used everywhere dates are shown or typed. Until then the current formats stay.
+- [x] Apply [fixed register behavior](SHELL.md#preferences-and-fixed-behavior) for reconciled rows, capitalization and warnings about unusual dates, reused check numbers, account moves and reconciled changes. Preserve invalid draft protection. Built, except the account-move warning, which comes with moving a transaction to another account.
+- [x] Verify keyboard-only entry, search, editing and transfer navigation. Meet every [speed budget](DESIGN.md#speed) with the full data on both platforms and confirm entry is faster than in Quicken. Accepted on Windows and Kubuntu with the full data (2026-12-18).
+
+Also track [account editing](DATABASE.md#account-details), [category merges and payee renaming](DATABASE.md#renaming) and cross-account search. The seven steps do not assign these to a specific implementation step.
 
 ## Risks
 
