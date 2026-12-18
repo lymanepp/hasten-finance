@@ -124,8 +124,10 @@ SplitDialog::SplitDialog(const RegisterModel::Row& row, int selected, QWidget* p
     for (const auto& part : row.parts) {
         original_.push_back({part.split, part.category, part.memo, part.cents, part.partnerFixed,
                              part.transfer && part.unpaired});
-        destinations_.push_back(part.destination);
+        if (part.destination)
+            destinations_[part.split] = part.destination;
     }
+    rows_ = original_;
     build(tr("Split: %1, %2").arg(row.payee.isEmpty() ? tr("(no payee)") : row.payee, row.date), row.cents > 0);
 
     // Enter or Ctrl+X on a transfer line follows it, as in the register.
@@ -147,6 +149,7 @@ SplitDialog::SplitDialog(const RegisterModel& model, int row, int selected, QWid
     : QDialog(parent), model_(&model), editing_(true)
 {
     original_ = model.splitLines(row);
+    rows_ = original_;
     // Where each line's transfer goes, while it's as recorded.
     if (!model.isBlank(row)) {
         for (const auto& line : original_) {
@@ -154,10 +157,9 @@ SplitDialog::SplitDialog(const RegisterModel& model, int row, int selected, QWid
             const auto part = std::find_if(parts.begin(), parts.end(), [&](const auto& p) {
                 return line.split && p.split == line.split && p.category == line.category;
             });
-            destinations_.push_back(part == parts.end() ? 0 : part->destination);
+            if (part != parts.end() && part->destination)
+                destinations_[line.split] = part->destination;
         }
-    } else {
-        destinations_.assign(original_.size(), 0);
     }
     qint64 total = 0;
     for (const auto& line : original_)
@@ -322,17 +324,39 @@ std::optional<qint64> SplitDialog::typed(int index) const
     return deposit_ ? money->cents() : -money->cents();
 }
 
+const RegisterModel::SplitLine* SplitDialog::lineAt(int index) const
+{
+    return index >= 0 && index < static_cast<int>(rows_.size()) ? &rows_[static_cast<size_t>(index)] : nullptr;
+}
+
+qint64 SplitDialog::destination(int index) const
+{
+    const auto* line = lineAt(index);
+    const auto found = line ? destinations_.find(line->split) : destinations_.end();
+    return found == destinations_.end() ? 0 : found->second;
+}
+
 bool SplitDialog::changed() const
 {
     if (!editing_)
         return false;
+    // A line deleted or added, or any field changed, compared with the lines
+    // as opened.
+    // The field being typed in counts before it's committed: following a
+    // transfer then would lose it.
+    const QModelIndex current = table_->currentIndex();
+    if (auto* field = qobject_cast<QLineEdit*>(table_->indexWidget(current))) {
+        const auto* item = table_->item(current.row(), current.column());
+        if (field->text() != (item ? item->text() : QString{}))
+            return true;
+    }
     const int lines = table_->rowCount() - 1; // Not the blank line.
-    if (lines != static_cast<int>(original_.size()))
+    if (lines != static_cast<int>(original_.size()) || rows_.size() != original_.size())
         return true;
     for (int i = 0; i < lines; ++i) {
         const auto& line = original_[static_cast<size_t>(i)];
-        if (table_->item(i, CategoryColumn)->text() != line.category || table_->item(i, MemoColumn)->text() != line.memo
-            || table_->item(i, AmountColumn)->text() != shown(line.cents))
+        if (rows_[static_cast<size_t>(i)].split != line.split || table_->item(i, CategoryColumn)->text() != line.category
+            || table_->item(i, MemoColumn)->text() != line.memo || table_->item(i, AmountColumn)->text() != shown(line.cents))
             return true;
     }
     return false;
@@ -376,9 +400,8 @@ void SplitDialog::update()
         transaction_->setText(tr("Transaction total: %1").arg(shown(amount_)));
         adjust_->setEnabled(total && remainder && *remainder != 0);
     }
-    const int line = table_->currentRow();
-    go_->setEnabled(line >= 0 && line < static_cast<int>(destinations_.size()) && destinations_[static_cast<size_t>(line)] != 0
-                    && !changed());
+    // Following a transfer leaves the window, so only while nothing's changed.
+    go_->setEnabled(destination(table_->currentRow()) != 0 && !changed());
 }
 
 void SplitDialog::deleteLine()
@@ -386,7 +409,7 @@ void SplitDialog::deleteLine()
     const int line = table_->currentRow();
     if (line < 0 || line == table_->rowCount() - 1)
         return; // The blank line.
-    if (line < static_cast<int>(original_.size()) && original_[static_cast<size_t>(line)].fixed) {
+    if (const auto* kept = lineAt(line); kept && kept->fixed) {
         // Its other side is a split's line or an investment action.
         QApplication::beep();
         problem_->setText(tr("The other side of this transfer is part of a split or an investment action. "
@@ -394,10 +417,8 @@ void SplitDialog::deleteLine()
         problem_->show();
         return;
     }
-    if (line < static_cast<int>(original_.size())) {
-        original_.erase(original_.begin() + line);
-        destinations_.erase(destinations_.begin() + line);
-    }
+    if (lineAt(line))
+        rows_.erase(rows_.begin() + line);
     table_->removeRow(line);
     table_->setCurrentCell(std::min(line, table_->rowCount() - 1), CategoryColumn);
     update();
@@ -426,12 +447,12 @@ void SplitDialog::tryAccept()
             table_->editItem(table_->item(i, AmountColumn));
             return;
         }
-        const bool kept = i < static_cast<int>(original_.size());
+        const auto* kept = lineAt(i);
         if (!kept && category.isEmpty() && memo.isEmpty() && *cents == 0)
             continue; // An empty line.
         RegisterModel::SplitLine line;
         if (kept)
-            line = original_[static_cast<size_t>(i)];
+            line = *kept;
         line.category = category;
         line.memo = memo;
         line.cents = *cents;
@@ -450,7 +471,15 @@ void SplitDialog::tryAccept()
     if (!follows_) {
         try {
             const qint64 remainder = (core::Money::fromCents(amount_) - total).cents();
-            if (remainder != 0 && remainder != std::numeric_limits<qint64>::min())
+            if (remainder == std::numeric_limits<qint64>::min()) {
+                // It has no opposite, so it can't be a line; leaving it out
+                // would change the total unseen.
+                QApplication::beep();
+                problem_->setText(tr("The remainder is too large to keep as a line. Change the lines, or Adjust."));
+                problem_->show();
+                return;
+            }
+            if (remainder != 0)
                 lines.push_back({0, QString{}, QString{}, remainder});
         } catch (const std::overflow_error&) {
             QApplication::beep();
@@ -478,9 +507,14 @@ bool SplitDialog::eventFilter(QObject* object, QEvent* event)
 void SplitDialog::choose()
 {
     const int line = table_->currentRow();
-    if (line < 0 || line >= static_cast<int>(destinations_.size()) || destinations_[static_cast<size_t>(line)] == 0
-        || changed())
+    if (destination(line) == 0 || changed()) {
+        if (editing_ && changed() && destination(line) != 0) {
+            QApplication::beep();
+            problem_->setText(tr("Press OK or Cancel before going to the transfer."));
+            problem_->show();
+        }
         return;
-    chosen_ = line;
+    }
+    chosen_ = lineAt(line)->split;
     accept();
 }

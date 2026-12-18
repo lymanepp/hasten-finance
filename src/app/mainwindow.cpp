@@ -695,9 +695,12 @@ void MainWindow::showSplit(int row, int part, bool choosing)
     std::unique_ptr<SplitDialog> dialog = editing ? std::make_unique<SplitDialog>(*model_, row, part, this)
                                                   : std::make_unique<SplitDialog>(model_->line(row), part, this);
     const bool accepted = dialog->exec() == QDialog::Accepted;
-    if (accepted && dialog->chosen() >= 0) {
-        const auto& chosen = parts[static_cast<size_t>(dialog->chosen())];
-        navigate(chosen.destination, chosen.partner);
+    if (accepted && dialog->chosen()) {
+        // By its split ID: the window's rows needn't be the lines' order.
+        const auto chosen = std::find_if(parts.begin(), parts.end(),
+                                         [&](const auto& p) { return p.split == dialog->chosen(); });
+        if (chosen != parts.end())
+            navigate(chosen->destination, chosen->partner);
         return;
     }
     if (accepted && editing) {

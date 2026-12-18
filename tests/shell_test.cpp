@@ -1233,6 +1233,251 @@ private slots:
         QVERIFY(window->openLedger({}));
     }
 
+    // The step 4 review: Go to Transfer after deleting a line, a new
+    // category's type in a mixed split, and a remainder too large to keep.
+    void splitReviewFindings()
+    {
+        QTemporaryDir settings, dir;
+        QVERIFY(settings.isValid() && dir.isValid());
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+        const auto path = dir.filePath(QStringLiteral("Review.hasten"));
+        {
+            core::Database db(path.toStdString());
+            core::Ledger ledger(db);
+            ledger.write([](core::Database& file) {
+                file.exec(R"(
+                    INSERT INTO account(id,name,kind) VALUES (1,'Checking','bank'),(2,'Card','credit_card');
+                    INSERT INTO category(id,name,kind) VALUES (1,'Groceries','expense'),(2,'Salary','income'),(3,'Household','expense');
+                    INSERT INTO txn(id,account_id,date,payee) VALUES (1,1,'2025-01-02','Opening'),(2,1,'2025-02-01','Shop'),
+                      (3,2,'2025-02-01','Shop'),(4,1,'2025-02-02','Tiny'),(5,1,'2025-02-03','Paycheck'),(6,1,'2025-02-04','Store');
+                    INSERT INTO split(id,txn_id,seq,category_id,transfer_account_id,partner_id,amount) VALUES
+                      (1,1,0,NULL,NULL,NULL,100000),(2,2,0,1,NULL,NULL,-1000),(3,2,1,NULL,2,4,-2000),(4,3,0,NULL,1,3,2000),
+                      (5,2,2,3,NULL,NULL,-500),(6,4,0,1,NULL,NULL,-1),(7,5,0,2,NULL,NULL,400000),(8,6,0,1,NULL,NULL,-3000);
+                )");
+            });
+        }
+        const auto value = [&path](const std::string& sql) {
+            core::Database db(path.toStdString(), core::Database::Mode::Inspect);
+            auto query = db.prepare(sql);
+            return query.step() ? QString::fromStdString(query.text(0)) : QString{};
+        };
+        const auto lines = [&](const char* payee) {
+            return value("SELECT group_concat(ifnull(c.name, ifnull('[' || a.name || ']', '-')) || ' ' || s.amount, ', ') FROM "
+                         "(SELECT * FROM split WHERE txn_id = (SELECT id FROM txn WHERE account_id = 1 AND payee = '"
+                         + std::string(payee) + "') ORDER BY seq) s LEFT JOIN category c ON c.id = s.category_id "
+                         "LEFT JOIN account a ON a.id = s.transfer_account_id");
+        };
+        MainWindow window;
+        window.show();
+        QVERIFY(QTest::qWaitForWindowActive(&window));
+        QVERIFY(window.openLedger(path));
+        auto* table = window.findChild<QTableView*>();
+        auto* model = table->model();
+        auto* title = window.findChild<QLabel*>(QStringLiteral("registerTitle"));
+        const auto rowOf = [&model](const QString& payee) {
+            for (int row = 0; row < model->rowCount(); ++row)
+                if (model->index(row, RegisterModel::Payee).data().toString() == payee)
+                    return row;
+            return -1;
+        };
+        const auto inSplit = [&](const std::function<void(QDialog*, QTableWidget*)>& act) {
+            window.activateWindow();
+            QVERIFY(QTest::qWaitForWindowActive(&window));
+            bool ran = false;
+            QTimer::singleShot(0, [&] {
+                auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                QVERIFY(dialog);
+                act(dialog, dialog->findChild<QTableWidget*>());
+                ran = true;
+            });
+            QTest::keyClick(focused(table), Qt::Key_S, Qt::ControlModifier);
+            QVERIFY(ran);
+            window.activateWindow();
+            QVERIFY(QTest::qWaitForWindowActive(&window));
+        };
+        const auto fieldAt = [](QTableWidget* split, int row, int column) {
+            split->setCurrentCell(row, column);
+            const QModelIndex index = split->model()->index(row, column);
+            if (!split->indexWidget(index))
+                split->editItem(split->item(row, column));
+            return qobject_cast<QLineEdit*>(split->indexWidget(index));
+        };
+        const auto typeAt = [&](QTableWidget* split, int row, int column, const QString& text) {
+            auto* field = fieldAt(split, row, column);
+            QVERIFY(field);
+            field->selectAll();
+            QTest::keyClicks(field, text);
+            QTest::keyClick(field, Qt::Key_Tab);
+        };
+        // Records with Enter in the register, answering each box that
+        // appears with its first button (Create); returns their text.
+        const auto record = [&] {
+            // Each box counted once: on a desktop a box answered can stay
+            // the active window for a moment after.
+            QStringList texts;
+            QList<QPointer<QMessageBox>> answered;
+            QTimer poll;
+            poll.setInterval(10);
+            QObject::connect(&poll, &QTimer::timeout, [&] {
+                auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+                if (box && !answered.contains(box)) {
+                    answered << box;
+                    texts << box->text();
+                    (box->button(QMessageBox::Yes) ? box->button(QMessageBox::Yes) : box->buttons().front())->click();
+                }
+            });
+            poll.start();
+            QTest::keyClick(focused(table), Qt::Key_Return);
+            QTest::qWait(50);
+            window.activateWindow();
+            if (!QTest::qWaitForWindowActive(&window))
+                texts << QStringLiteral("(window not active)");
+            return texts;
+        };
+
+        // 2. Deleting a line before a transfer leaves Go to Transfer off,
+        //    by button or key, while the deletion is pending; the draft keeps
+        //    it. Recorded, the transfer goes to its own other side.
+        table->setCurrentIndex(model->index(rowOf(QStringLiteral("Shop")), RegisterModel::Payee));
+        inSplit([&](QDialog* dialog, QTableWidget* split) {
+            auto* go = dialog->findChild<QPushButton*>();
+            for (auto* button : dialog->findChildren<QPushButton*>())
+                if (button->text().contains(QStringLiteral("Transfer")))
+                    go = button;
+            QTest::keyClick(fieldAt(split, 0, 1), Qt::Key_D, Qt::ControlModifier);
+            QCOMPARE(split->item(0, 0)->text(), QStringLiteral("[Card]"));
+            fieldAt(split, 0, 1);
+            QVERIFY(!go->isEnabled());
+            go->click();
+            QTest::keyClick(fieldAt(split, 0, 1), Qt::Key_X, Qt::ControlModifier | Qt::ShiftModifier);
+            QVERIFY(dialog->isVisible());
+            dialog->findChild<QPushButton*>(QStringLiteral("adjust"))->click();
+            QTest::keyClick(fieldAt(split, 0, 1), Qt::Key_Return);
+            QCOMPARE(dialog->result(), int(QDialog::Accepted));
+        });
+        QCOMPARE(title->text(), QStringLiteral("Checking"));
+        QCOMPARE(model->index(rowOf(QStringLiteral("Shop")), RegisterModel::Payment).data().toString(), QStringLiteral("25.00"));
+        QVERIFY(record().isEmpty());
+        QTRY_COMPARE(lines("Shop"), QStringLiteral("[Card] -2000, Household -500"));
+        table->setCurrentIndex(model->index(rowOf(QStringLiteral("Shop")), RegisterModel::Payee));
+        inSplit([&](QDialog*, QTableWidget* split) {
+            QTest::keyClick(fieldAt(split, 0, 1), Qt::Key_X, Qt::ControlModifier | Qt::ShiftModifier);
+        });
+        QCOMPARE(title->text(), QStringLiteral("Card"));
+        QCOMPARE(model->index(table->currentIndex().row(), RegisterModel::Payee).data().toString(), QStringLiteral("Shop"));
+        QTest::keyClick(focused(table), Qt::Key_Left, Qt::AltModifier);
+        QCOMPARE(title->text(), QStringLiteral("Checking"));
+
+        // 3. A new category takes its own line's direction: withholding in a
+        //    paycheck is an expense, a refund in a purchase is income.
+        table->setCurrentIndex(model->index(rowOf(QStringLiteral("Paycheck")), RegisterModel::Payee));
+        inSplit([&](QDialog*, QTableWidget* split) {
+            typeAt(split, 0, 2, QStringLiteral("5000"));
+            typeAt(split, 1, 0, QStringLiteral("Withholding"));
+            typeAt(split, 1, 2, QStringLiteral("-800"));
+            typeAt(split, 2, 0, QStringLiteral("Health"));
+            typeAt(split, 2, 2, QStringLiteral("-200"));
+            QTest::keyClick(fieldAt(split, 2, 1), Qt::Key_Return);
+        });
+        auto asked = record();
+        QVERIFY2(asked.size() == 2, qPrintable(asked.join(u'|')));
+        QVERIFY2(asked.value(0).contains(QStringLiteral("expense")) && asked.value(1).contains(QStringLiteral("expense")),
+                 qPrintable(asked.join(u'|')));
+        QCOMPARE(value("SELECT group_concat(kind) FROM (SELECT kind FROM category WHERE name IN ('Withholding', 'Health'))"),
+                 QStringLiteral("expense,expense"));
+        QTRY_COMPARE(lines("Paycheck"), QStringLiteral("Salary 500000, Withholding -80000, Health -20000"));
+        table->setCurrentIndex(model->index(rowOf(QStringLiteral("Store")), RegisterModel::Payee));
+        inSplit([&](QDialog* dialog, QTableWidget* split) {
+            typeAt(split, 0, 2, QStringLiteral("35"));
+            typeAt(split, 1, 0, QStringLiteral("Returns"));
+            typeAt(split, 1, 2, QStringLiteral("-5"));
+            dialog->findChild<QPushButton*>(QStringLiteral("adjust"))->click();
+            QTest::keyClick(fieldAt(split, 1, 1), Qt::Key_Return);
+        });
+        asked = record();
+        QVERIFY2(asked.size() == 1 && asked.value(0).contains(QStringLiteral("income")), qPrintable(asked.join(u'|')));
+        QCOMPARE(value("SELECT kind FROM category WHERE name = 'Returns'"), QStringLiteral("income"));
+        QTRY_COMPARE(lines("Store"), QStringLiteral("Groceries -3500, Returns 500"));
+
+        // 5. Following a transfer with a field still being typed in is
+        //    refused, keeping the text and the window: the memo, category
+        //    and amount, by Ctrl+Shift+X and by Quicken's Ctrl+X.
+        struct Typed {
+            int column;
+            QString text;
+            bool quickenKeys;
+        };
+        for (const Typed& typed : {Typed{1, QStringLiteral("statement"), false}, Typed{0, QStringLiteral("Household"), true},
+                                   Typed{2, QStringLiteral("19"), false}, Typed{1, QStringLiteral("statement"), true}}) {
+            QSettings().setValue(QStringLiteral("windowsKeys"), !typed.quickenKeys);
+            table->setCurrentIndex(model->index(rowOf(QStringLiteral("Shop")), RegisterModel::Payee));
+            inSplit([&](QDialog* dialog, QTableWidget* split) {
+                auto* field = fieldAt(split, 0, typed.column);
+                QVERIFY(field);
+                field->selectAll();
+                QTest::keyClicks(field, typed.text);
+                const auto modifiers = typed.quickenKeys ? Qt::KeyboardModifiers(Qt::ControlModifier)
+                                                         : Qt::KeyboardModifiers(Qt::ControlModifier | Qt::ShiftModifier);
+                QTest::keyClick(field, Qt::Key_X, modifiers);
+                QVERIFY2(dialog->isVisible(), qPrintable(typed.text));
+                QCOMPARE(field->text(), typed.text);
+                QVERIFY(dialog->findChild<QLabel*>(QStringLiteral("problem"))->text().contains(QStringLiteral("OK or Cancel")));
+                QTest::keyClick(field, Qt::Key_Escape);
+            });
+            QCOMPARE(title->text(), QStringLiteral("Checking"));
+            QCOMPARE(static_cast<RegisterModel*>(model)->draftRow(), -1);
+        }
+        QSettings().setValue(QStringLiteral("windowsKeys"), true);
+        QCOMPARE(lines("Shop"), QStringLiteral("[Card] -2000, Household -500"));
+
+        // 6. A new subcategory typed with spaces, "Home: Repairs", is offered
+        //    once and created as Home:Repairs, an expense in a purchase that
+        //    also holds a refund; the line keeps it after reopening.
+        table->setCurrentIndex(model->index(rowOf(QStringLiteral("Store")), RegisterModel::Payee));
+        inSplit([&](QDialog* dialog, QTableWidget* split) {
+            // Set as a paste would: typing ":" completes, which drops the space.
+            auto* field = fieldAt(split, 2, 0);
+            QVERIFY(field);
+            field->setText(QStringLiteral("Home: Repairs"));
+            QTest::keyClick(field, Qt::Key_Tab);
+            typeAt(split, 2, 2, QStringLiteral("10"));
+            dialog->findChild<QPushButton*>(QStringLiteral("adjust"))->click();
+            QTest::keyClick(fieldAt(split, 2, 1), Qt::Key_Return);
+        });
+        asked = record();
+        QVERIFY2(asked.size() == 1 && asked.value(0).contains(QStringLiteral("Home:Repairs"))
+                     && asked.value(0).contains(QStringLiteral("expense")),
+                 qPrintable(asked.join(u'|')));
+        QCOMPARE(value("SELECT p.name || ':' || c.name || ' ' || c.kind FROM category c JOIN category p ON p.id = c.parent_id "
+                       "WHERE c.name = 'Repairs'"),
+                 QStringLiteral("Home:Repairs expense"));
+        QTRY_COMPARE(lines("Store"), QStringLiteral("Groceries -3500, Returns 500, Repairs -1000"));
+        QVERIFY(window.openLedger({}));
+        QVERIFY(window.openLedger(path));
+        table = window.findChild<QTableView*>();
+        model = table->model();
+        table->setCurrentIndex(model->index(rowOf(QStringLiteral("Store")), RegisterModel::Payee));
+        inSplit([&](QDialog*, QTableWidget* split) {
+            QCOMPARE(split->item(2, 0)->text(), QStringLiteral("Home:Repairs"));
+            QTest::keyClick(fieldAt(split, 0, 1), Qt::Key_Escape);
+        });
+
+        // 4. A remainder of the smallest amount there is has no opposite, so
+        //    it can't be kept as a line: OK is refused with the reason, the
+        //    window stays open, and nothing changes.
+        table->setCurrentIndex(model->index(rowOf(QStringLiteral("Tiny")), RegisterModel::Payee));
+        inSplit([&](QDialog* dialog, QTableWidget* split) {
+            typeAt(split, 0, 2, QStringLiteral("-92233720368547758.07"));
+            QTest::keyClick(fieldAt(split, 0, 1), Qt::Key_Return);
+            QVERIFY(dialog->isVisible());
+            QVERIFY(dialog->findChild<QLabel*>(QStringLiteral("problem"))->text().contains(QStringLiteral("remainder")));
+            QTest::keyClick(fieldAt(split, 0, 1), Qt::Key_Escape);
+        });
+        QCOMPARE(static_cast<RegisterModel*>(model)->draftRow(), -1);
+        QCOMPARE(lines("Tiny"), QStringLiteral("Groceries -1"));
+        QVERIFY(window.openLedger({}));
+    }
+
     // Steps 1-3 re-review: a transaction already in a ledger can total the
     // smallest amount there is, from two lines that each fit. Its payment
     // shows, with no overflow (which the sanitizers would catch).

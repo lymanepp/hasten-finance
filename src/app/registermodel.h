@@ -6,9 +6,10 @@
 #include <QHash>
 #include <optional>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
-namespace core { class Ledger; struct EntryLine; }
+namespace core { class Database; class Ledger; struct EntryLine; }
 
 // One account's register: a row per transaction, as in Quicken, and a blank
 // row at the bottom for a new one. A split transaction shows "--Split--" and
@@ -112,8 +113,9 @@ public:
     const QStringList& transferAccounts() const { return transferNames_; }
     // Adds a category and reloads, keeping the draft. Throws if it can't.
     void createCategory(const QString& path, bool income);
-    // Whether the draft is money coming in, for a new category's kind.
-    bool draftIsIncome() const { return draft_ && draft_->cents > 0; }
+    // Whether the draft's line with that category is money coming in, for a
+    // new category's kind: its own line in a split, else the transaction.
+    bool draftIsIncome(const QString& category) const;
     // A category as the lists spell it: "groceries" becomes "Groceries", and
     // an account, typed with or without its brackets, "[Card]". Anything
     // else stays as typed.
@@ -149,6 +151,8 @@ private:
     qint64 account_ = 0;
     std::vector<Row> rows_;
     std::optional<Draft> draft_;
+    static std::pair<QStringList, QHash<QString, qint64>> categoriesOf(core::Database& db);
+
     QStringList categoryNames_;
     QHash<QString, qint64> categoryIds_; // Case-folded path to ID.
     QHash<QString, qint64> accountIds_;  // Case-folded name to ID.

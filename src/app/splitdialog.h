@@ -6,6 +6,7 @@
 #include <QDialog>
 
 #include <functional>
+#include <map>
 #include <vector>
 
 class QLabel;
@@ -39,8 +40,8 @@ public:
     // To edit a row's lines, with any unrecorded changes.
     SplitDialog(const RegisterModel& model, int row, int selected, QWidget* parent);
 
-    // The transfer line chosen to follow, or -1.
-    int chosen() const { return chosen_; }
+    // The transfer line chosen to follow, by its split ID, or 0.
+    qint64 chosen() const { return chosen_; }
     // When editing, the lines as accepted.
     const std::vector<RegisterModel::SplitLine>& lines() const { return result_; }
 
@@ -65,9 +66,16 @@ private:
     // one or they add up to more than can be stored.
     std::optional<qint64> splitTotal() const;
 
+    // The line in a row, while it's one of the lines as opened, or null
+    // for a line added here.
+    const RegisterModel::SplitLine* lineAt(int index) const;
+    // The account a row's transfer goes to, while the line is as recorded, or 0.
+    qint64 destination(int index) const;
+
     const RegisterModel* model_ = nullptr;
-    std::vector<RegisterModel::SplitLine> original_; // The lines as opened, by row.
-    std::vector<qint64> destinations_;               // Each original line's transfer account, or 0.
+    std::vector<RegisterModel::SplitLine> original_; // The lines as opened, never changed.
+    std::vector<RegisterModel::SplitLine> rows_;     // The lines as opened still in the window, by row.
+    std::map<qint64, qint64> destinations_;          // A recorded transfer line's split ID to its account.
     std::vector<RegisterModel::SplitLine> result_;
     bool editing_ = false;
     bool deposit_ = false;
@@ -84,5 +92,5 @@ private:
     QPushButton* adjust_ = nullptr;
     QLabel* problem_ = nullptr;
     QPushButton* go_ = nullptr;
-    int chosen_ = -1;
+    qint64 chosen_ = 0;
 };

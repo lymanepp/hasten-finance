@@ -562,6 +562,23 @@ void testSplitEntries()
         check(refused([&] { core::saveEntry(ledger, entry); }) && shape(db, id) == before, "a line from elsewhere is refused");
         entry.lines = std::vector<core::EntryLine>{};
         check(refused([&] { core::saveEntry(ledger, entry); }) && shape(db, id) == before, "a split with no lines is refused");
+        // A line named twice would leave out, and so delete, the other line
+        // and its transfer's other side: refused, with nothing changed. New
+        // lines, all ID 0, are fine.
+        {
+            core::Entry small{0, 1, "2024-06-02", "", "Small", "", std::nullopt};
+            small.lines = std::vector<core::EntryLine>{{1, std::nullopt, "", -100}, {std::nullopt, 2, "", -200}};
+            small.id = core::saveEntry(ledger, small);
+            const auto smallIds = lineIds(db, small.id);
+            const auto smallBefore = shape(db, small.id);
+            const auto sides = db.queryInt("SELECT count(*) FROM txn");
+            small.lines = std::vector<core::EntryLine>{{1, std::nullopt, "", -100, smallIds[0]},
+                                                       {1, std::nullopt, "", -100, smallIds[0]}};
+            check(refused([&] { core::saveEntry(ledger, small); }) && shape(db, small.id) == smallBefore
+                      && db.queryInt("SELECT count(*) FROM txn") == sides,
+                  "a line named twice is refused, keeping every line and other side");
+            core::deleteEntry(ledger, small.id);
+        }
 
         // A date change reaches each transfer's other side, where they agreed.
         entry.date = "2024-06-03";

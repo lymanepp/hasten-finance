@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <set>
 #include <stdexcept>
 #include <vector>
 
@@ -214,6 +215,19 @@ std::int64_t saveEntry(Ledger& ledger, const Entry& entry)
             throw std::runtime_error("Investment transactions can't be changed yet.");
         const std::string oldDate = old.text(1), oldPayee = old.text(2);
         auto lines = linesOf(db, id);
+        if (entry.lines) {
+            // Each line named is this transaction's, and named once: a line
+            // named twice would leave out, and so delete, another.
+            std::set<std::int64_t> named;
+            for (const EntryLine& line : given) {
+                if (!line.id)
+                    continue;
+                if (std::none_of(lines.begin(), lines.end(), [&](const Line& l) { return l.id == line.id; }))
+                    throw std::runtime_error("A line of that transaction is no longer in the ledger.");
+                if (!named.insert(line.id).second)
+                    throw std::runtime_error("A line of that transaction is given twice.");
+            }
+        }
 
         db.prepare("UPDATE txn SET date = ?2, num = ?3, payee = ?4, memo = ?5 WHERE id = ?1")
             .bind(1, id).bind(2, entry.date).bind(3, entry.num).bind(4, entry.payee).bind(5, entry.memo)
@@ -229,10 +243,6 @@ std::int64_t saveEntry(Ledger& ledger, const Entry& entry)
         } else if (entry.lines) {
             // Every line, from the Split window: the ones left out go, with
             // their other sides; the others change or are added, in order.
-            for (const EntryLine& line : given) {
-                if (line.id && std::none_of(lines.begin(), lines.end(), [&](const Line& l) { return l.id == line.id; }))
-                    throw std::runtime_error("A line of that transaction is no longer in the ledger.");
-            }
             for (Line& was : lines) {
                 if (std::any_of(given.begin(), given.end(), [&](const EntryLine& l) { return l.id == was.id; }))
                     continue;

@@ -155,12 +155,21 @@ bool RegisterView::record()
     const int column = currentIndex().isValid() ? currentIndex().column() : int(RegisterModel::Date);
     qint64 id = 0;
     try {
-        try {
+        // Each category that isn't one yet is offered in turn: a split's
+        // lines can name several. Each is offered once; one still unknown
+        // after it's created is an error, not another offer.
+        QStringList offered;
+        for (;;) try {
             id = model_->record();
+            break;
         } catch (const RegisterModel::UnknownCategory& unknown) {
+            if (offered.contains(unknown.path, Qt::CaseInsensitive))
+                throw;
+            offered << unknown.path;
             // Offer to create it, as income or an expense by which way the
-            // money goes.
-            const bool income = model_->draftIsIncome();
+            // money on its line goes: in a paycheck's split, withholding is
+            // an expense though the paycheck is a deposit.
+            const bool income = model_->draftIsIncome(unknown.path);
             QMessageBox box(QMessageBox::Question, tr("New category"),
                             income ? tr("“%1” isn't a category yet. Create it as an income category?").arg(unknown.path)
                                    : tr("“%1” isn't a category yet. Create it as an expense category?").arg(unknown.path),
@@ -170,7 +179,6 @@ bool RegisterView::record()
             if (box.exec() != QMessageBox::Yes)
                 return false;
             model_->createCategory(unknown.path, income);
-            id = model_->record();
         }
     } catch (const std::exception& error) {
         QMessageBox::warning(this, tr("Can't record this transaction"), QString::fromUtf8(error.what()));
