@@ -75,7 +75,9 @@ Two questions for Marketstack, in writing, before choosing it: may a personal us
 
 Follow any index EODHD covers, such as the S&P 500, Dow Jones Industrial Average, NASDAQ Composite or Russell 2000, added and removed by the user. A price index leaves out dividends; where a total-return version exists, offer it, since that is the fair comparison with a fund that reinvests them. [FRED](https://fred.stlouisfed.org/) also publishes some indices (its S&P 500 and Dow Jones series keep only ten years) and is a fallback for history, subject to each series' rights.
 
-Comparing a benchmark with your own investments needs your rate of return, which is undecided: [#36](https://github.com/lymanepp/hasten-finance/issues/36).
+## Performance
+
+Hasten reports rate of return, as Quicken does: competent investment features are needed to replace it. Returns are money-weighted average annual total returns, like Quicken's, for a security, an account and the whole portfolio. Contributions and withdrawals are the cash flows; dividends and interest stay in the return. Each period is shown beside the chosen benchmarks. Work: [#36](https://github.com/lymanepp/hasten-finance/issues/36).
 
 ## The pilot
 

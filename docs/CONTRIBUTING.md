@@ -10,7 +10,7 @@ How work on Hasten is done, by people or agents. The [documentation list](README
 
 ## Code
 
-- `src/core` never depends on Qt. The app calls the core; it doesn't apply accounting rules itself.
+- `src/core` never depends on Qt. The app calls the core; it doesn't apply accounting rules itself, and never runs SQL. New queries go in a core function with a test. Existing app-layer SQL is being moved ([#33](https://github.com/lymanepp/hasten-finance/issues/33)).
 - Schema changes need a new numbered migration in `src/core/sql/migrations/`, plus the matching `schema.sql`. Never edit a migration that is on `main`.
 - Every table the user changes is logged to `change_log`, and records outside deletes, as `feed_link` does in migration 7. Add it to `kLogged` in `src/core/history.cpp`.
 - Each user action is one undoable step.
@@ -55,7 +55,7 @@ All remaining work is a [GitHub issue](https://github.com/lymanepp/hasten-financ
   - `type: bug`: something works wrong;
   - `type: feature`: new or changed behavior;
   - `type: task`: refactoring, tests, CI or cleanup, with no change in behavior;
-  - `type: decision`: an open question, settled by recording the answer in the document that owns the topic;
+  - `type: decision`: an open question. Once decided, record the answer in the document that owns the topic, then repurpose the issue as the work the decision leads to (new title, body and type), or close it if nothing is to be built;
   - `type: verification`: a manual or real-data check;
   - `type: docs`: documentation only.
 - **One or more area labels:** `area: ledger`, `import`, `register`, `feeds`, `reconcile`, `reports`, `investments`, `release` or `ci`.
