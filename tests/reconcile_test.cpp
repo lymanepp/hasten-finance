@@ -149,9 +149,69 @@ void laterAndDownload()
     refused([&]{core::undo(f.ledger);});
     CHECK(f.count("SELECT count(*) FROM reconciliation")==1);
 }
+
+void bankBalanceAmountsAndTiming()
+{
+    Fixture f;
+    f.ledger.write([](auto& db) {
+        db.exec("INSERT INTO feed_link VALUES('p','card',1,'2025-01-01');"
+                "INSERT INTO feed_balance VALUES('p','card','2026-01-31',740)");
+        const std::vector<std::string> dates{
+            "2025-03-01", "2025-04-01", "2025-05-01", "2025-06-01", "2025-07-01", "2025-08-01",
+            "2025-09-01", "2025-10-01", "2025-11-01", "2025-12-01", "2026-01-01"};
+        int id = 10;
+        for (const auto& date : dates) {
+            db.exec("INSERT INTO txn(id,account_id,date,payee,cleared) VALUES(" + std::to_string(id) +
+                    ",1,'" + date + "','Monthly payment',0); INSERT INTO split(txn_id,seq,amount) VALUES(" +
+                    std::to_string(id) + ",0,-10)");
+            ++id;
+        }
+    });
+    auto checks = core::bankBalanceChecks(f.db, 1);
+    CHECK(checks.size() == 1);
+    CHECK(checks[0].bank == 740 && checks[0].registerBalance == 740 && checks[0].cleared == 850);
+    CHECK(checks[0].unclearedBalance == -110 && checks[0].unclearedEntries.size() == 11);
+    CHECK(f.count("SELECT count(*) FROM txn WHERE account_id=1 AND cleared=0") == 12); // The later transfer stays uncleared too.
+    CHECK(f.count("SELECT count(*) FROM reconciliation") == 0);
+
+    Fixture early;
+    early.ledger.write([](auto& db) {
+        db.exec("INSERT INTO feed_link VALUES('p','card',1,'2025-01-01');"
+                "INSERT INTO feed_balance VALUES('p','card','2026-01-31',840);"
+                "INSERT INTO txn(id,account_id,date,payee,cleared) VALUES(6,1,'2026-02-01','Latest payment',0);"
+                "INSERT INTO split(txn_id,seq,amount) VALUES(6,0,-10);"
+                "INSERT INTO feed_item(id,account_id,provider,provider_txn_id,posted,amount,description,raw,external_account_id) "
+                "VALUES(10,1,'p','posted-early','2026-01-31',-10,'Latest payment','raw','card');"
+                "INSERT INTO feed_match(feed_item_id,txn_id) VALUES(10,6)");
+    }, core::Ledger::Mode::Bulk);
+    checks = core::bankBalanceChecks(early.db, 1);
+    CHECK(checks.size() == 1 && checks[0].bank == 840 && checks[0].registerBalance == 850);
+    CHECK(checks[0].timingDifferences.size() == 1 && checks[0].timingAdjustment == -10);
+    CHECK(checks[0].registerBalance + checks[0].timingAdjustment == checks[0].bank);
+    early.db.exec("UPDATE feed_balance SET balance=830");
+    checks = core::bankBalanceChecks(early.db, 1);
+    CHECK(checks[0].registerBalance == 850 && checks[0].bank == 830);
+    CHECK(checks[0].registerBalance - checks[0].bank == 20);
+    CHECK(checks[0].registerBalance + checks[0].timingAdjustment != checks[0].bank);
+
+    Fixture late;
+    late.ledger.write([](auto& db) {
+        db.exec("INSERT INTO feed_link VALUES('p','card',1,'2025-01-01');"
+                "INSERT INTO feed_balance VALUES('p','card','2026-01-31',850);"
+                "INSERT INTO txn(id,account_id,date,payee,cleared) VALUES(6,1,'2026-01-30','Late posting',0);"
+                "INSERT INTO split(txn_id,seq,amount) VALUES(6,0,-10);"
+                "INSERT INTO feed_item(id,account_id,provider,provider_txn_id,posted,amount,description,raw,external_account_id) "
+                "VALUES(10,1,'p','posted-late','2026-02-01',-10,'Late posting','raw','card');"
+                "INSERT INTO feed_match(feed_item_id,txn_id) VALUES(10,6)");
+    }, core::Ledger::Mode::Bulk);
+    checks = core::bankBalanceChecks(late.db, 1);
+    CHECK(checks.size() == 1 && checks[0].registerBalance == 840 && checks[0].bank == 850);
+    CHECK(checks[0].timingDifferences.size() == 1 && checks[0].timingAdjustment == 10);
+    CHECK(checks[0].registerBalance + checks[0].timingAdjustment == checks[0].bank);
+}
 }
 int main()
 {
-    try {imported(); statement(); outsideEdit(); laterAndDownload();}
+    try {imported(); statement(); outsideEdit(); laterAndDownload(); bankBalanceAmountsAndTiming();}
     catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

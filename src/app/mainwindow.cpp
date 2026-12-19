@@ -224,6 +224,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
     connect(bankDetails_,&QPushButton::clicked,this,[this] {
         QDialog dialog(this);
         dialog.setWindowTitle(tr("Bank balance check"));
+        dialog.setObjectName(QStringLiteral("bankBalanceDetailsDialog"));
         dialog.resize(620,420);
         auto* detailsLayout = new QVBoxLayout(&dialog);
         auto* text = new QPlainTextEdit(&dialog);
@@ -232,16 +233,19 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
         try {
             for (const auto& check : core::bankBalanceChecks(*db_, active_)) {
                 details += QDate::fromString(QString::fromStdString(check.date), Qt::ISODate).toString(DateEdit::format()) + QStringLiteral(" — ");
-                if (check.bank == check.cleared) {
-                    details += tr("Matches the bank\n");
-                } else {
-                    const auto difference = core::Money::fromCents(check.cleared) - core::Money::fromCents(check.bank);
-                    details += tr("Bank balance difference %1\n").arg(QString::fromStdString(difference.toString()));
-                    for (const auto& item : check.pending)
-                        details += tr("Pending download: %1\n").arg(QString::fromStdString(item));
-                    for (const auto& item : check.unmatched)
-                        details += tr("Cleared without download: %1\n").arg(QString::fromStdString(item));
-                }
+                const auto money = [](std::int64_t cents) { return QString::fromStdString(core::Money::fromCents(cents).toString()); };
+                details += tr("Bank balance: %1\nRegister balance: %2\nCleared balance: %3\nUncleared balance: %4\n")
+                    .arg(money(check.bank), money(check.registerBalance), money(check.cleared), money(check.unclearedBalance));
+                for (const auto& entry : check.unclearedEntries)
+                    details += tr("Not yet cleared: %1 %2 %3\n").arg(QString::fromStdString(entry.date), QString::fromStdString(entry.payee), money(entry.amount));
+                for (const auto& timing : check.timingDifferences)
+                    details += tr("Timing difference: %1 %2 %3; bank posted %4 (%5)\n")
+                        .arg(QString::fromStdString(timing.entry.date), QString::fromStdString(timing.entry.payee),
+                             money(timing.entry.amount), QString::fromStdString(timing.posted), QString::fromStdString(timing.description));
+                for (const auto& item : check.pending)
+                    details += tr("Pending download: %1\n").arg(QString::fromStdString(item));
+                for (const auto& item : check.unmatched)
+                    details += tr("Cleared without download: %1\n").arg(QString::fromStdString(item));
             }
         } catch (const std::exception& error) {
             QMessageBox::warning(this,tr("Bank balance check"),QString::fromUtf8(error.what()));
@@ -1191,13 +1195,23 @@ void MainWindow::refreshStatementWarnings()
     const auto checks = core::bankBalanceChecks(*db_, active_, true);
     if (!checks.empty()) {
         const auto& check = checks.front();
-        if (check.bank == check.cleared) {
-            bankText = tr("Matches the bank");
+        const auto date = QDate::fromString(QString::fromStdString(check.date), Qt::ISODate).toString(DateEdit::format());
+        if (check.bank == check.registerBalance) {
+            bankText = tr("Matches the bank on %1").arg(date);
+            if (!check.unclearedEntries.empty())
+                bankText += tr(" · %1 entries not yet cleared (%2)")
+                    .arg(check.unclearedEntries.size()).arg(QString::fromStdString(core::Money::fromCents(check.unclearedBalance).toString()));
+        } else if (check.registerBalance + check.timingAdjustment == check.bank) {
+            bankText = tr("Matches the bank on %1 after timing differences").arg(date);
+            for (const auto& timing : check.timingDifferences)
+                bankText += tr(" · %1 %2 %3 (bank posted %4)")
+                    .arg(QString::fromStdString(timing.entry.date), QString::fromStdString(timing.entry.payee),
+                         QString::fromStdString(core::Money::fromCents(timing.entry.amount).toString()),
+                         QString::fromStdString(timing.posted));
         } else {
-            const auto difference = core::Money::fromCents(check.cleared) - core::Money::fromCents(check.bank);
-            bankText = tr("Bank balance difference %1 on %2")
-                .arg(QString::fromStdString(difference.toString()),
-                     QDate::fromString(QString::fromStdString(check.date), Qt::ISODate).toString(DateEdit::format()));
+            const auto difference = core::Money::fromCents(check.registerBalance) - core::Money::fromCents(check.bank);
+            bankText = tr("Register differs from the bank by %1 on %2")
+                .arg(QString::fromStdString(difference.toString()), date);
         }
     }
     bankCheck_->setText(bankText);

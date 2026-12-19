@@ -3,6 +3,8 @@
 #include "core/balances.h"
 #include "core/money.h"
 
+#include <map>
+
 namespace core {
 namespace {
 
@@ -169,15 +171,74 @@ std::vector<BankBalanceCheck> bankBalanceChecks(Database& db, std::int64_t accou
     auto q = db.prepare(std::string(R"(
         SELECT b.balance_date,b.balance,l.start_date,b.provider,b.external_account_id,
            (SELECT coalesce(sum(s.amount),0) FROM txn t JOIN split s ON s.txn_id=t.id
-            WHERE t.account_id=l.account_id AND t.void=0 AND t.cleared<>0 AND t.date<=b.balance_date)
+            WHERE t.account_id=l.account_id AND t.void=0 AND t.date<=b.balance_date),
+           (SELECT coalesce(sum(s.amount),0) FROM txn t JOIN split s ON s.txn_id=t.id
+            WHERE t.account_id=l.account_id AND t.void=0 AND t.cleared<>0 AND t.date<=b.balance_date),
+           (SELECT coalesce(sum(s.amount),0) FROM txn t JOIN split s ON s.txn_id=t.id
+            WHERE t.account_id=l.account_id AND t.void=0 AND t.cleared=0 AND t.date<=b.balance_date)
         FROM feed_balance b JOIN feed_link l USING(provider,external_account_id)
         WHERE l.account_id=?1 ORDER BY b.balance_date DESC,b.provider
     )") + (latestOnly ? " LIMIT 1" : ""));
     q.bind(1,account);
     std::vector<BankBalanceCheck> result;
     while (q.step()) {
-        BankBalanceCheck check{q.text(0),q.integer(1),q.integer(5),{},{}};
-        if (check.bank!=check.cleared) {
+        BankBalanceCheck check;
+        check.date = q.text(0);
+        check.bank = q.integer(1);
+        check.registerBalance = q.integer(5);
+        check.cleared = q.integer(6);
+        check.unclearedBalance = q.integer(7);
+        auto uncleared = db.prepare("SELECT t.date,t.payee,coalesce(sum(s.amount),0) FROM txn t "
+            "LEFT JOIN split s ON s.txn_id=t.id WHERE t.account_id=?1 AND t.void=0 AND t.cleared=0 "
+            "AND t.date<=?2 GROUP BY t.id ORDER BY t.date,t.id");
+        uncleared.bind(1, account).bind(2, check.date);
+        while (uncleared.step())
+            check.unclearedEntries.push_back({uncleared.text(0), uncleared.text(1), uncleared.integer(2)});
+
+        struct Pair {
+            std::int64_t txnId, itemId;
+            BankBalanceCheck::TimingDifference difference;
+        };
+        std::vector<Pair> pairs;
+        auto timing = db.prepare(R"sql(
+            WITH reg AS (
+                SELECT t.id,t.account_id,t.date,t.payee,coalesce(sum(s.amount),0) AS amount
+                FROM txn t LEFT JOIN split s ON s.txn_id=t.id
+                WHERE t.account_id=?1 AND t.void=0
+                  AND t.date BETWEEN date(?2,'-5 days') AND date(?2,'+5 days')
+                GROUP BY t.id
+            )
+            SELECT r.id,r.date,r.payee,r.amount,f.id,f.posted,f.description
+            FROM reg r JOIN feed_match m ON m.txn_id=r.id
+            JOIN feed_item f ON f.id=m.feed_item_id
+            JOIN feed_link l ON l.account_id=r.account_id
+                 AND l.provider=f.provider
+                 AND (f.external_account_id=l.external_account_id OR f.external_account_id IS NULL)
+            WHERE f.amount=r.amount
+              AND ((r.date>?2 AND r.date<=date(?2,'+5 days') AND f.posted>=date(?2,'-5 days') AND f.posted<=?2)
+                OR (r.date<=?2 AND r.date>=date(?2,'-5 days') AND f.posted>?2 AND f.posted<=date(?2,'+5 days')))
+            ORDER BY r.date,f.posted,r.id,f.id
+        )sql");
+        timing.bind(1, account).bind(2, check.date);
+        while (timing.step()) {
+            const bool registerAfter = timing.text(1) > check.date;
+            pairs.push_back({timing.integer(0), timing.integer(4),
+                {{timing.text(1), timing.text(2), timing.integer(3)}, timing.text(5), timing.text(6), registerAfter}});
+        }
+        std::map<std::int64_t, std::size_t> txnCounts, itemCounts;
+        for (const auto& pair : pairs) {
+            ++txnCounts[pair.txnId];
+            ++itemCounts[pair.itemId];
+        }
+        for (const auto& pair : pairs) {
+            if (txnCounts[pair.txnId] != 1 || itemCounts[pair.itemId] != 1)
+                continue;
+            check.timingAdjustment += pair.difference.registerAfterBank
+                ? pair.difference.entry.amount : -pair.difference.entry.amount;
+            check.timingDifferences.push_back(pair.difference);
+        }
+
+        if (check.bank!=check.registerBalance) {
             auto pending = db.prepare("SELECT posted,description,amount FROM feed_item f WHERE account_id=?1 "
                 "AND provider=?2 AND (external_account_id=?3 OR external_account_id IS NULL) AND posted BETWEEN ?4 AND ?5 "
                 "AND NOT EXISTS(SELECT 1 FROM feed_match WHERE feed_item_id=f.id) "

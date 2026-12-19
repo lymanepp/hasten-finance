@@ -36,7 +36,19 @@ std::optional<UnbalancedStatement> unbalancedStatement(Database& db, std::int64_
 
 struct BankBalanceCheck {
     std::string date;
-    std::int64_t bank, cleared;
+    std::int64_t bank, registerBalance, cleared, unclearedBalance;
+    struct Entry {
+        std::string date, payee;
+        std::int64_t amount = 0;
+    };
+    struct TimingDifference {
+        Entry entry;
+        std::string posted, description;
+        bool registerAfterBank = false;
+    };
+    std::vector<Entry> unclearedEntries;
+    std::vector<TimingDifference> timingDifferences;
+    std::int64_t timingAdjustment = 0;
     std::vector<std::string> pending, unmatched;
 };
 std::vector<BankBalanceCheck> bankBalanceChecks(Database& db, std::int64_t account, bool latestOnly = false);
