@@ -21,4 +21,7 @@ public:
 
 signals:
     void connectionsRequested(QString provider, QString externalAccountId);
+
+private:
+    void setDownloadStatus(std::size_t index, const QString& status);
 };

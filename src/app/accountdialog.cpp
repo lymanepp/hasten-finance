@@ -12,7 +12,10 @@
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QLabel>
+#include <QMetaObject>
+#include <QPointer>
 #include <QPushButton>
+#include <QThreadPool>
 #include <QVBoxLayout>
 
 namespace {
@@ -62,7 +65,7 @@ QString privacySafeAccountName(QString name)
     for (int i = 0; i < name.size(); ++i)
         if (name.at(i) >= QLatin1Char('0') && name.at(i) <= QLatin1Char('9')) digits.push_back(i);
     for (int i = 0; i < digits.size() - 4; ++i) name[digits.at(i)] = QChar(0x2022);
-    return name.isEmpty() ? AccountDialog::tr("Provider account") : name;
+    return name.isEmpty() ? AccountDialog::tr("Provider account (not yet downloaded)") : name;
 }
 
 QString downloadTime(const std::string& iso)
@@ -136,22 +139,12 @@ AccountDialog::AccountDialog(core::Database& db, std::int64_t account, std::int6
             const auto suffix = i == 0 ? QString{} : QString::number(static_cast<qulonglong>(i));
             downloadForm->addRow(tr("Connection:"), value(QString::fromStdString(info.connection.name),
                                       QStringLiteral("detailConnectionName") + suffix));
-            QString status;
-            if (downloadStatus)
-                status = downloadStatus(info);
-            else if (!info.connection.active)
-                status = tr("Disconnected");
-            else if (info.lastFailure == core::FeedFailure::NeedsSignIn)
-                status = tr("Needs sign-in");
-            else if (info.lastFailure == core::FeedFailure::DownloadFailed)
-                status = tr("Download failed");
-            else
-                status = tr("Working");
+            const QString status = downloadStatus ? tr("Checking credential…") : tr("Status unavailable");
             downloadForm->addRow(tr("Status:"), value(status, QStringLiteral("detailDownloadStatus") + suffix));
             downloadForm->addRow(tr("Bank account:"), value(privacySafeAccountName(QString::fromStdString(info.externalAccountName)),
                                       QStringLiteral("detailFeedAccount") + suffix));
             downloadForm->addRow(tr("Link starts:"), value(date(info.startDate), QStringLiteral("detailLinkStart") + suffix));
-            downloadForm->addRow(tr("Last successful download:"), value(downloadTime(info.lastDownload),
+            downloadForm->addRow(tr("Connection's last successful download:"), value(downloadTime(info.lastDownload),
                                       QStringLiteral("detailLastDownload") + suffix));
             auto* openConnection = new QPushButton(tr("Open in Connections…"), downloadGroup);
             openConnection->setObjectName(QStringLiteral("openFeedConnection") + suffix);
@@ -171,4 +164,30 @@ AccountDialog::AccountDialog(core::Database& db, std::int64_t account, std::int6
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     layout->addWidget(buttons);
+
+    if (downloadStatus) {
+        const QPointer<AccountDialog> guard(this);
+        for (std::size_t i = 0; i < downloads.size(); ++i) {
+            const auto info = downloads[i];
+            QThreadPool::globalInstance()->start([guard, info, downloadStatus, i] {
+                QString status;
+                try {
+                    status = downloadStatus(info);
+                } catch (...) {
+                    status = AccountDialog::tr("Credential unavailable");
+                }
+                if (!guard) return;
+                QMetaObject::invokeMethod(guard.data(), [guard, i, status] {
+                    if (guard) guard->setDownloadStatus(i, status);
+                }, Qt::QueuedConnection);
+            });
+        }
+    }
+}
+
+void AccountDialog::setDownloadStatus(std::size_t index, const QString& status)
+{
+    const auto suffix = index == 0 ? QString{} : QString::number(static_cast<qulonglong>(index));
+    if (auto* label = findChild<QLabel*>(QStringLiteral("detailDownloadStatus") + suffix))
+        label->setText(status);
 }

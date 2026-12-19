@@ -242,6 +242,14 @@ int main()
         CHECK(info(db, second.id).connection.name == "Travel" && info(db, second.id).connection.active);
         core::disconnectFeed(ledger, second, [](const auto&) {});
         CHECK(!info(db, second.id).connection.active);
+        ledger.write([](core::Database& file) {
+            file.exec("INSERT INTO account(id,name,kind) VALUES(9,'Legacy linked account','bank')");
+            file.exec("INSERT INTO feed_link(provider,external_account_id,account_id,start_date) "
+                      "VALUES('simplefin:closed','legacy-account',9,'2026-01-01')");
+        });
+        const auto legacyDetails = core::feedAccountDownloadInfos(db, 9);
+        CHECK(legacyDetails.size() == 1 && legacyDetails.front().externalAccountName.empty() &&
+              !legacyDetails.front().connection.active);
         CHECK(core::feedConnections(db).size() == 5);
         CHECK(ledger.violations().empty());
     } catch (const std::exception& error) {

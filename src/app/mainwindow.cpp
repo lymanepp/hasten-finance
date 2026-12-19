@@ -621,16 +621,9 @@ void MainWindow::showAccountDetails(qint64 account)
     if (row == accountRows_.end() || !db_)
         return;
     try {
-        const auto downloadStatus = [this](const core::FeedAccountDownloadInfo& info) {
-            if (!info.connection.active) return tr("Disconnected");
-            if (feed_.credentialState) {
-                const auto credential = feed_.credentialState(info.connection);
-                if (credential == FeedCredentialState::Missing) return tr("Credential missing");
-                if (credential == FeedCredentialState::Unavailable) return tr("Credential unavailable");
-            }
-            if (info.lastFailure == core::FeedFailure::NeedsSignIn) return tr("Needs sign-in");
-            if (info.lastFailure == core::FeedFailure::DownloadFailed) return tr("Download failed");
-            return tr("Working");
+        const auto credentialState = feed_.credentialState;
+        const auto downloadStatus = [credentialState](const core::FeedAccountDownloadInfo& info) {
+            return ConnectionsDialog::formatStatus(info.connection, info.lastFailure, credentialState);
         };
         auto* dialog = new AccountDialog(*db_, account, row->balance,
                                          core::feedAccountDownloadInfos(*db_, account), downloadStatus, this);

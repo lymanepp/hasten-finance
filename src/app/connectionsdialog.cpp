@@ -152,13 +152,24 @@ ConnectionsDialog::ConnectionsDialog(core::Database& db, core::Ledger& ledger, D
 
 QString ConnectionsDialog::statusText(const core::FeedConnectionInfo& info) const
 {
-    if (!info.connection.active) return tr("Disconnected");
-    if (credentialCheck_) {
-        const auto credential = credentialCheck_(info.connection);
-        if (credential == FeedCredentialState::Missing) return tr("Credential missing");
-        if (credential == FeedCredentialState::Unavailable) return tr("Credential unavailable");
+    return formatStatus(info.connection, info.lastFailure, credentialCheck_);
+}
+
+QString ConnectionsDialog::formatStatus(const core::FeedConnection& connection, core::FeedFailure failure,
+                                        const CredentialCheck& credentialCheck)
+{
+    if (!connection.active) return tr("Disconnected");
+    if (credentialCheck) {
+        try {
+            const auto credential = credentialCheck(connection);
+            if (credential == FeedCredentialState::Missing) return tr("Credential missing");
+            if (credential == FeedCredentialState::Unavailable) return tr("Credential unavailable");
+        } catch (...) {
+            return tr("Credential unavailable");
+        }
     }
-    if (info.lastFailure == core::FeedFailure::NeedsSignIn) return tr("Needs sign-in");
+    if (failure == core::FeedFailure::NeedsSignIn) return tr("Needs sign-in");
+    if (failure == core::FeedFailure::DownloadFailed) return tr("Download failed");
     return tr("Working");
 }
 

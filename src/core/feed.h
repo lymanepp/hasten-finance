@@ -100,7 +100,6 @@ struct FeedAccountDownloadInfo {
     std::string startDate;
     std::string lastDownload;
     FeedFailure lastFailure = FeedFailure::None;
-    bool connected = true;
 };
 
 struct FeedRequest {
