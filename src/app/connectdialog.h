@@ -5,6 +5,7 @@
 
 #include <QDialog>
 #include <map>
+#include <optional>
 #include <string>
 
 class QCheckBox;
@@ -25,6 +26,7 @@ public:
     ConnectAccountsDialog(core::Ledger& ledger, core::FeedBatch batch, QWidget* parent);
 
     bool linkedAccounts() const { return linked_; }
+    std::optional<core::Date> recoveryStartDate() const { return recoveryStart_; }
 
     // Whether the provider has accounts the person hasn't decided about.
     static std::size_t newCount(core::Ledger& ledger, const core::FeedBatch& batch);
@@ -41,6 +43,7 @@ private:
     void remember();
 
     bool linked_ = false;
+    std::optional<core::Date> recoveryStart_;
     core::Ledger& ledger_;
     core::FeedBatch batch_;
     QCheckBox* showIgnored_;

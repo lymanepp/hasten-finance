@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "core/download.h"
 #include "core/entry.h"
+#include "core/feed.h"
 #include "core/history.h"
 #include "core/matcher.h"
 
@@ -295,6 +296,44 @@ void manualTransfers()
     CHECK(!core::acceptAll(f.ledger, 1));
     CHECK(f.count("SELECT count(*) FROM txn")==2);
 }
+
+void downloadedItemsMatchExistingEntries()
+{
+    core::Database db(":memory:");
+    core::Ledger ledger(db);
+    db.exec(R"(
+        INSERT INTO account(id,name,kind) VALUES(1,'Checking','bank');
+        INSERT INTO feed_connection(id,kind,credential_name,created) VALUES('p','simplefin','credential','2026-01-01T00:00:00Z');
+        INSERT INTO feed_link(provider,external_account_id,account_id,start_date) VALUES('p','A',1,'2026-01-01');
+        INSERT INTO txn(id,account_id,date,payee,cleared) VALUES
+          (1,1,'2026-02-10','Shopmart.com',0),(2,1,'2026-03-30','Electric',0);
+        INSERT INTO split(txn_id,seq,amount) VALUES(1,0,-500),(2,0,-700);
+    )");
+    const core::FeedBatch batch{"p", {{"A", "Checking", {
+        {"early", "2026-02-09", core::Money::fromCents(-500), "SHOPMART.COM", ""},
+        {"recent", "2026-03-30", core::Money::fromCents(-700), "ELECTRIC", ""}}}}};
+    CHECK(core::storeDownload(db, batch).added == 2);
+    CHECK(db.queryInt("SELECT count(*) FROM txn WHERE cleared=0") == 2);
+    const auto suggestions = core::suggestMatches(db, 1);
+    CHECK(suggestions.size() == 2);
+    std::int64_t earlyItem = 0, recentItem = 0;
+    for (const auto& suggestion : suggestions) {
+        auto item = db.prepare("SELECT provider_txn_id FROM feed_item WHERE id=?1");
+        item.bind(1, suggestion.feedItemId);
+        CHECK(item.step());
+        const auto id = item.text(0);
+        if (id == "early") earlyItem = suggestion.feedItemId;
+        if (id == "recent") recentItem = suggestion.feedItemId;
+        CHECK(suggestion.suggestedTxnId.has_value());
+    }
+    CHECK(earlyItem && recentItem);
+    core::match(ledger, earlyItem, 1);
+    core::match(ledger, recentItem, 2);
+    CHECK(db.queryInt("SELECT count(*) FROM feed_match") == 2);
+    CHECK(core::storeDownload(db, batch).added == 0);
+    CHECK(db.queryInt("SELECT count(*) FROM feed_item") == 2);
+    CHECK(db.queryInt("SELECT count(*) FROM txn") == 2);
+}
 } // namespace
 
 int main()
@@ -307,6 +346,7 @@ int main()
         transferReview();
         transferBatch();
         manualTransfers();
+        downloadedItemsMatchExistingEntries();
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
         return 1;

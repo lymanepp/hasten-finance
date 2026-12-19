@@ -219,6 +219,14 @@ QString Summary::message(core::Database& db) const
     for (const auto& delivery : deliveries) {
         for (const auto& [id, n] : delivery.stored.byAccount)
             counts[id] += n;
+        for (const auto& [id, skipped] : delivery.stored.skippedByAccount) {
+            auto name = db.prepare("SELECT name FROM account WHERE id=?1");
+            name.bind(1, id);
+            if (name.step())
+                parts << QString("%1 earlier items for %2 weren't added (before %3)")
+                             .arg(skipped.count).arg(QString::fromStdString(name.text(0)))
+                             .arg(QString::fromStdString(skipped.earliestDate));
+        }
         for (const auto& notice : delivery.batch.messages)
             parts << QString::fromStdString(notice);
     }

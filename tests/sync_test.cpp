@@ -140,6 +140,10 @@ void syncLedger(const QString& path, const QString& tool)
     CHECK(first.errors.empty() && first.deliveries.size() == 1 && !QFile::exists(name));
     CHECK(first.deliveries.front().stored.newAccounts.size() == 1);
     CHECK(first.message(db).contains("1 new in House"));
+    auto house = db.prepare("SELECT id FROM account WHERE name='House'");
+    CHECK(house.step());
+    first.deliveries.front().stored.skippedByAccount[house.integer(0)] = {2, "2026-01-01"};
+    CHECK(first.message(db).contains("2 earlier items for House weren't added (before 2026-01-01)"));
     CHECK(core::feedRequests(db,today).front().first == 2026y/January/25);
     CHECK(!db.queryInt("SELECT count(*) FROM txn"));
     writeFile(name, bytes); // Crash after commit, before delete.
