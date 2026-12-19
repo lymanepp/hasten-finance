@@ -486,6 +486,11 @@ std::size_t storeLinked(Database& db, const FeedBatch& batch,
                         StoreResult* stats = nullptr, std::optional<std::int64_t> generation = std::nullopt)
 {
     const auto added = storeItems(db, batch, when, stats);
+    if (!generation) {
+        auto current = db.prepare("SELECT account_generation FROM feed_sync WHERE provider=?1");
+        current.bind(1, batch.provider);
+        if (current.step()) generation = current.integer(0);
+    }
     auto snapshot = db.prepare(
         "INSERT INTO feed_account_snapshot(provider,external_account_id,institution,name,balance,balance_date,last_seen,account_generation) "
         "VALUES(?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(provider,external_account_id) DO UPDATE SET "

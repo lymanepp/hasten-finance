@@ -163,6 +163,33 @@ int main()
         }
 
         {
+            core::Database cacheDb(":memory:");
+            core::Ledger cacheLedger(cacheDb);
+            core::FeedConnection connection{"simplefin:cached-link", "simplefin", "cred:cached-link", "Cached link"};
+            core::addFeedConnection(cacheLedger, connection);
+            cacheDb.exec("INSERT INTO account(id,name,kind) VALUES(1,'Cached checking','bank')");
+            core::FeedBatch firstList{connection.id, {
+                {"seed", "Seed savings", {}, "Sample Bank", std::nullopt, {}}
+            }, {}, true};
+            core::storeDownload(cacheDb, firstList);
+            core::FeedBatch currentList{connection.id, {
+                {"seed", "Seed savings", {}, "Sample Bank", std::nullopt, {}},
+                {"other", "Other savings", {}, "Sample Bank", std::nullopt, {}}
+            }, {}, true};
+            core::storeDownload(cacheDb, currentList);
+            core::storeDownload(cacheDb, currentList);
+            core::FeedBatch cached{connection.id, {
+                {"cached-new", "Cached checking x1234", {}, "Sample Bank", std::nullopt, {}}
+            }};
+            core::linkFeedAccounts(cacheLedger, connection.id,
+                {{"cached-new", "Cached checking x1234", core::LinkChoice::Kind::Existing, 1, {}}},
+                2026y/December/4, 2026y/September/6, &cached);
+            const auto links = core::feedAccountLinks(cacheDb, connection.id);
+            CHECK(links.size() == 1 && links.front().externalId == "cached-new" && !links.front().stale);
+            CHECK(cacheDb.queryInt("SELECT account_generation FROM feed_account_snapshot WHERE provider='simplefin:cached-link' AND external_account_id='cached-new'") == 3);
+        }
+
+        {
             core::Database snapshotDb(":memory:");
             core::Ledger snapshotLedger(snapshotDb);
             core::FeedConnection connection{"simplefin:snapshots", "simplefin", "cred:snapshots", "Snapshots"};
