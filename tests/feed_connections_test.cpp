@@ -191,11 +191,15 @@ int main()
             core::Ledger lifecycleLedger(lifecycleDb);
             core::FeedConnection connection{"simplefin:lifecycle", "simplefin", "cred:lifecycle", "Lifecycle"};
             core::addFeedConnection(lifecycleLedger, connection, sys_days{2026y/December/1});
-            lifecycleDb.exec("INSERT INTO account(id,name,kind) VALUES(1,'Fictional checking','bank')");
-            core::FeedBatch initial{connection.id, {{"old-id", "Fictional Checking x1111", {}, "Sample Bank", std::nullopt, {}}}, {}, true};
+            lifecycleDb.exec("INSERT INTO account(id,name,kind) VALUES(1,'Fictional checking','bank'),(2,'Fictional savings','bank')");
+            core::FeedBatch initial{connection.id, {
+                {"old-id", "Fictional Checking x1111", {}, "Sample Bank", std::nullopt, {}},
+                {"still-id", "Fictional Savings x2222", {}, "Sample Bank", std::nullopt, {}}
+            }, {}, true};
             core::storeDownload(lifecycleDb, initial, sys_days{2026y/December/2});
             core::linkFeedAccounts(lifecycleLedger, connection.id,
-                {{"old-id", "Fictional Checking x1111", core::LinkChoice::Kind::Existing, 1, {}}},
+                {{"old-id", "Fictional Checking x1111", core::LinkChoice::Kind::Existing, 1, {}},
+                 {"still-id", "Fictional Savings x2222", core::LinkChoice::Kind::Existing, 2, {}}},
                 2026y/December/2, 2026y/September/4);
 
             core::FeedBatch partial{connection.id, {
@@ -204,18 +208,28 @@ int main()
             const auto partialResult = core::storeDownload(lifecycleDb, partial, sys_days{2026y/December/3});
             CHECK(partialResult.staleLinks.empty());
 
-            core::FeedBatch complete{connection.id, partial.accounts, {}, true};
+            auto completeAccounts = partial.accounts;
+            completeAccounts.push_back({"still-id", "Fictional Savings x2222", {}, "Sample Bank", std::nullopt, {}});
+            core::FeedBatch complete{connection.id, completeAccounts, {}, true};
             const auto appeared = core::storeDownload(lifecycleDb, complete, sys_days{2026y/December/4});
             CHECK(appeared.staleLinks.size() == 1 && appeared.staleLinks.front().externalId == "old-id");
             CHECK(lifecycleDb.queryInt("SELECT count(*) FROM feed_link WHERE external_account_id='old-id'") == 1);
             const auto staleLinks = core::feedAccountLinks(lifecycleDb, connection.id);
-            CHECK(staleLinks.size() == 1 && staleLinks.front().stale);
+            CHECK(staleLinks.size() == 2 && staleLinks.front().stale && !staleLinks.back().stale);
+            const auto downloadInfo = core::feedAccountDownloadInfos(lifecycleDb, 1);
+            CHECK(downloadInfo.size() == 1 && downloadInfo.front().stale);
+            CHECK(downloadInfo.front().lastSeen == "2026-12-02T00:00:00Z");
+            CHECK(downloadInfo.front().lastDownload == "2026-12-04T00:00:00Z");
+            const auto stillReported = core::feedAccountDownloadInfos(lifecycleDb, 2);
+            CHECK(stillReported.size() == 1 && !stillReported.front().stale);
+            CHECK(stillReported.front().lastSeen == "2026-12-04T00:00:00Z");
             const auto repeated = core::storeDownload(lifecycleDb, complete, sys_days{2026y/December/5});
             CHECK(repeated.staleLinks.empty());
 
             core::FeedBatch reappeared{connection.id, {
                 {"old-id", "Fictional Checking x1111", {}, "Sample Bank", std::nullopt, {}},
-                {"replacement-id", "Fictional Checking x1234", {}, "Sample Bank", std::nullopt, {}}
+                {"replacement-id", "Fictional Checking x1234", {}, "Sample Bank", std::nullopt, {}},
+                {"still-id", "Fictional Savings x2222", {}, "Sample Bank", std::nullopt, {}}
             }, {}, true};
             const auto returned = core::storeDownload(lifecycleDb, reappeared, sys_days{2026y/December/6});
             CHECK(returned.staleLinks.empty());
@@ -389,6 +403,7 @@ int main()
         CHECK(details.front().externalAccountName == "Everyday Checking" &&
               details.front().externalAccountId == "linked");
         CHECK(details.front().startDate == "2026-09-04" &&
+              details.front().lastSeen == "2026-12-02T04:05:06Z" &&
               details.front().lastDownload == "2026-12-02T04:05:06Z");
         CHECK(details.front().connection.active && details.front().lastFailure == core::FeedFailure::None);
         CHECK(core::feedAccountDownloadInfos(db, 2).empty());

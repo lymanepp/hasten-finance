@@ -101,8 +101,10 @@ struct FeedAccountDownloadInfo {
     std::string externalAccountName;
     std::string externalAccountId;
     std::string startDate;
+    std::string lastSeen;
     std::string lastDownload;
     FeedFailure lastFailure = FeedFailure::None;
+    bool stale = false;
 };
 
 struct FeedRequest {
