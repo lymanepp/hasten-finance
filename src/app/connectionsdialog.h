@@ -26,6 +26,7 @@ public:
     void refresh();
     void setBusy(bool busy);
     void showNewAccounts(const std::string& provider);
+    void showFeedAccount(const std::string& provider, const std::string& externalAccountId);
 
 signals:
     void addRequested();

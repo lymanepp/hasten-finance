@@ -266,6 +266,19 @@ void ConnectionsDialog::showNewAccounts(const std::string& provider)
     refreshSelected();
 }
 
+void ConnectionsDialog::showFeedAccount(const std::string& provider, const std::string& externalAccountId)
+{
+    for (int row = 0; row < connections_->count(); ++row) {
+        if (connections_->item(row)->data(Qt::UserRole).toString().toStdString() == provider) {
+            connections_->setCurrentRow(row);
+            break;
+        }
+    }
+    filteredProvider_ = provider;
+    filter_ = {externalAccountId};
+    refreshSelected();
+}
+
 void ConnectionsDialog::clearFilter()
 {
     filteredProvider_.clear();

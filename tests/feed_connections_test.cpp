@@ -68,6 +68,16 @@ int main()
              {"undecided", "Travel Savings", core::LinkChoice::Kind::Skip, 0, {}}},
             today, reach) == 1);
 
+        const auto details = core::feedAccountDownloadInfos(db, 1);
+        CHECK(details.size() == 1 && details.front().connection.id == first.id &&
+              details.front().connection.name == "Main checking");
+        CHECK(details.front().externalAccountName == "Everyday Checking" &&
+              details.front().externalAccountId == "linked");
+        CHECK(details.front().startDate == "2026-09-04" &&
+              details.front().lastDownload == "2026-12-02T04:05:06Z");
+        CHECK(details.front().connection.active && details.front().lastFailure == core::FeedFailure::None);
+        CHECK(core::feedAccountDownloadInfos(db, 2).empty());
+
         auto summary = info(db, first.id);
         CHECK(summary.linked == 1 && summary.ignored == 1 && summary.undecided == 1);
         const auto accounts = core::savedFeedAccounts(db, first.id);

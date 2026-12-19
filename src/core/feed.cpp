@@ -251,6 +251,33 @@ std::vector<FeedConnectionInfo> feedConnections(Database& db)
     return result;
 }
 
+std::vector<FeedAccountDownloadInfo> feedAccountDownloadInfos(Database& db, std::int64_t accountId)
+{
+    std::vector<FeedAccountDownloadInfo> result;
+    auto query = db.prepare(
+        "SELECT c.id,c.kind,c.credential_name,c.name,c.disconnected IS NULL,coalesce(s.name,''),"
+        "l.external_account_id,l.start_date,coalesce(d.last_download,''),coalesce(f.failure,'') "
+        "FROM feed_link l JOIN feed_connection c ON c.id=l.provider "
+        "LEFT JOIN feed_account_snapshot s ON s.provider=l.provider AND s.external_account_id=l.external_account_id "
+        "LEFT JOIN feed_sync d ON d.provider=c.id "
+        "LEFT JOIN feed_sync_failure f ON f.provider=c.id "
+        "WHERE l.account_id=?1 ORDER BY c.created DESC,c.rowid DESC");
+    query.bind(1, accountId);
+    while (query.step()) {
+        FeedAccountDownloadInfo info;
+        info.connection = {query.text(0), query.text(1), query.text(2), query.text(3), query.integer(4) != 0};
+        info.externalAccountName = query.text(5);
+        info.externalAccountId = query.text(6);
+        info.startDate = query.text(7);
+        info.lastDownload = query.text(8);
+        const auto failure = query.text(9);
+        if (failure == "needs_sign_in") info.lastFailure = FeedFailure::NeedsSignIn;
+        else if (failure == "download_failed") info.lastFailure = FeedFailure::DownloadFailed;
+        result.push_back(std::move(info));
+    }
+    return result;
+}
+
 std::vector<FeedAccount> savedFeedAccounts(Database& db, const std::string& provider)
 {
     std::vector<FeedAccount> result;

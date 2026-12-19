@@ -7,10 +7,12 @@
 #include "core/money.h"
 
 #include <QDate>
+#include <QDateTime>
 #include <QDialogButtonBox>
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QLabel>
+#include <QPushButton>
 #include <QVBoxLayout>
 
 namespace {
@@ -53,9 +55,28 @@ QLabel* value(const QString& text, const QString& name)
     label->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
     return label;
 }
+
+QString privacySafeAccountName(QString name)
+{
+    QList<int> digits;
+    for (int i = 0; i < name.size(); ++i)
+        if (name.at(i) >= QLatin1Char('0') && name.at(i) <= QLatin1Char('9')) digits.push_back(i);
+    for (int i = 0; i < digits.size() - 4; ++i) name[digits.at(i)] = QChar(0x2022);
+    return name.isEmpty() ? AccountDialog::tr("Provider account") : name;
+}
+
+QString downloadTime(const std::string& iso)
+{
+    if (iso.empty()) return AccountDialog::tr("Never");
+    const auto parsed = QDateTime::fromString(QString::fromStdString(iso), Qt::ISODate);
+    return parsed.isValid() ? parsed.toUTC().toString(QStringLiteral("yyyy-MM-dd HH:mm 'UTC'"))
+                            : QString::fromStdString(iso);
+}
 } // namespace
 
-AccountDialog::AccountDialog(core::Database& db, std::int64_t account, std::int64_t balance, QWidget* parent)
+AccountDialog::AccountDialog(core::Database& db, std::int64_t account, std::int64_t balance,
+                             std::vector<core::FeedAccountDownloadInfo> downloads,
+                             DownloadStatus downloadStatus, QWidget* parent)
     : QDialog(parent)
 {
     auto about = db.prepare("SELECT name, kind, tax_treatment, description, closed FROM account WHERE id = ?1");
@@ -104,6 +125,44 @@ AccountDialog::AccountDialog(core::Database& db, std::int64_t account, std::int6
         facts->addRow(value(changes,QStringLiteral("detailStatementWarning")));
     }
     layout->addWidget(activity);
+
+    auto* downloadGroup = new QGroupBox(tr("Downloads"));
+    auto* downloadForm = new QFormLayout(downloadGroup);
+    if (downloads.empty()) {
+        downloadForm->addRow(tr("Status:"), value(tr("Not linked"), QStringLiteral("detailDownloadStatus")));
+    } else {
+        for (std::size_t i = 0; i < downloads.size(); ++i) {
+            const auto& info = downloads[i];
+            const auto suffix = i == 0 ? QString{} : QString::number(static_cast<qulonglong>(i));
+            downloadForm->addRow(tr("Connection:"), value(QString::fromStdString(info.connection.name),
+                                      QStringLiteral("detailConnectionName") + suffix));
+            QString status;
+            if (downloadStatus)
+                status = downloadStatus(info);
+            else if (!info.connection.active)
+                status = tr("Disconnected");
+            else if (info.lastFailure == core::FeedFailure::NeedsSignIn)
+                status = tr("Needs sign-in");
+            else if (info.lastFailure == core::FeedFailure::DownloadFailed)
+                status = tr("Download failed");
+            else
+                status = tr("Working");
+            downloadForm->addRow(tr("Status:"), value(status, QStringLiteral("detailDownloadStatus") + suffix));
+            downloadForm->addRow(tr("Bank account:"), value(privacySafeAccountName(QString::fromStdString(info.externalAccountName)),
+                                      QStringLiteral("detailFeedAccount") + suffix));
+            downloadForm->addRow(tr("Link starts:"), value(date(info.startDate), QStringLiteral("detailLinkStart") + suffix));
+            downloadForm->addRow(tr("Last successful download:"), value(downloadTime(info.lastDownload),
+                                      QStringLiteral("detailLastDownload") + suffix));
+            auto* openConnection = new QPushButton(tr("Open in Connections…"), downloadGroup);
+            openConnection->setObjectName(QStringLiteral("openFeedConnection") + suffix);
+            connect(openConnection, &QPushButton::clicked, this, [this, provider = QString::fromStdString(info.connection.id),
+                                                                  externalId = QString::fromStdString(info.externalAccountId)] {
+                emit connectionsRequested(provider, externalId);
+            });
+            downloadForm->addRow(openConnection);
+        }
+    }
+    layout->addWidget(downloadGroup);
 
     auto* note = new QLabel(tr("Read-only for now. Editing details arrives with account editing."));
     note->setWordWrap(true);

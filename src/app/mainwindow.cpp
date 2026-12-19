@@ -621,8 +621,24 @@ void MainWindow::showAccountDetails(qint64 account)
     if (row == accountRows_.end() || !db_)
         return;
     try {
-        auto* dialog = new AccountDialog(*db_, account, row->balance, this);
+        const auto downloadStatus = [this](const core::FeedAccountDownloadInfo& info) {
+            if (!info.connection.active) return tr("Disconnected");
+            if (feed_.credentialState) {
+                const auto credential = feed_.credentialState(info.connection);
+                if (credential == FeedCredentialState::Missing) return tr("Credential missing");
+                if (credential == FeedCredentialState::Unavailable) return tr("Credential unavailable");
+            }
+            if (info.lastFailure == core::FeedFailure::NeedsSignIn) return tr("Needs sign-in");
+            if (info.lastFailure == core::FeedFailure::DownloadFailed) return tr("Download failed");
+            return tr("Working");
+        };
+        auto* dialog = new AccountDialog(*db_, account, row->balance,
+                                         core::feedAccountDownloadInfos(*db_, account), downloadStatus, this);
         dialog->setAttribute(Qt::WA_DeleteOnClose);
+        connect(dialog, &AccountDialog::connectionsRequested, this,
+                [this](const QString& provider, const QString& externalAccountId) {
+            openConnections(provider.toStdString(), false, externalAccountId.toStdString());
+        });
         dialog->open();
     } catch (const std::exception& error) {
         QMessageBox::warning(this, tr("Cannot show details"), QString::fromUtf8(error.what()));
@@ -1442,7 +1458,8 @@ void MainWindow::connectSimpleFin()
     thread->start();
 }
 
-void MainWindow::openConnections(const std::string& provider, bool newAccountsOnly)
+void MainWindow::openConnections(const std::string& provider, bool newAccountsOnly,
+                                const std::string& externalAccountId)
 {
     if (!ledger_ || path_.isEmpty())
         return;
@@ -1487,7 +1504,9 @@ void MainWindow::openConnections(const std::string& provider, bool newAccountsOn
         });
     }
     connectionsWindow_->refresh();
-    if (newAccountsOnly && !provider.empty())
+    if (!externalAccountId.empty() && !provider.empty())
+        connectionsWindow_->showFeedAccount(provider, externalAccountId);
+    else if (newAccountsOnly && !provider.empty())
         connectionsWindow_->showNewAccounts(provider);
     connectionsWindow_->show();
     connectionsWindow_->raise();
