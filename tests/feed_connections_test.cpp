@@ -2,10 +2,13 @@
 #include "core/database.h"
 #include "core/feed.h"
 #include "core/history.h"
+#include "core/import_file.h"
 #include "core/ledger.h"
+#include "core/schema.h"
 
 #include <algorithm>
 #include <chrono>
+#include <filesystem>
 #include <iostream>
 #include <stdexcept>
 
@@ -25,6 +28,236 @@ core::FeedConnectionInfo info(core::Database& db, const std::string& id)
 int main()
 {
     try {
+        // Version 14 allowed duplicates. Upgrading keeps unique names and
+        // numbers duplicate SimpleFIN names oldest-first.
+        const auto historyMigrationPath = std::filesystem::temp_directory_path() / "hasten-connection-history.hasten";
+        std::filesystem::remove(historyMigrationPath);
+        {
+            core::Database oldDb(core::utf8Path(historyMigrationPath));
+            core::Ledger oldLedger(oldDb);
+            oldDb.exec("DROP INDEX feed_connection_name_unique; "
+                       "ALTER TABLE feed_account_snapshot DROP COLUMN account_generation; "
+                       "ALTER TABLE feed_sync DROP COLUMN account_list_complete; "
+                       "ALTER TABLE feed_sync DROP COLUMN account_generation");
+            core::addFeedConnection(oldLedger,
+                {"legacy:history", "simplefin", "cred:history", "Daily"},
+                sys_days{2026y/December/1});
+            core::renameFeedConnection(oldLedger, "legacy:history", "Earlier name");
+            core::renameFeedConnection(oldLedger, "legacy:history", "Daily");
+            oldDb.exec("PRAGMA user_version = 14");
+        }
+        {
+            core::Database upgradedDb(core::utf8Path(historyMigrationPath));
+            core::Ledger upgradedLedger(upgradedDb);
+            core::undo(upgradedLedger);
+            auto name = upgradedDb.prepare("SELECT name FROM feed_connection WHERE id='legacy:history'");
+            CHECK(name.step() && name.text(0) == "Earlier name");
+        }
+        for (const auto& entry : std::filesystem::directory_iterator(historyMigrationPath.parent_path()))
+            if (entry.path().filename().string().rfind(historyMigrationPath.filename().string(), 0) == 0)
+                std::filesystem::remove(entry.path());
+
+        const auto migrationPath = std::filesystem::temp_directory_path() / "hasten-connection-names.hasten";
+        std::filesystem::remove(migrationPath);
+        {
+            core::Database oldDb(core::utf8Path(migrationPath));
+            core::Ledger oldLedger(oldDb);
+            oldDb.exec("DROP INDEX feed_connection_name_unique; "
+                       "ALTER TABLE feed_account_snapshot DROP COLUMN account_generation; "
+                       "ALTER TABLE feed_sync DROP COLUMN account_list_complete; "
+                       "ALTER TABLE feed_sync DROP COLUMN account_generation");
+            oldDb.exec("INSERT INTO feed_connection(id,kind,credential_name,created,name) VALUES"
+                       "('legacy:old','simplefin','cred:old','2026-12-01T00:00:00Z','SimpleFIN'),"
+                       "('legacy:unique','simplefin','cred:unique','2026-12-01T01:00:00Z','Daily'),"
+                       "('legacy:reserved','simplefin','cred:reserved','2026-12-01T01:30:00Z','SimpleFIN 2'),"
+                       "('legacy:middle','simplefin','cred:middle','2026-12-01T02:00:00Z','SimpleFIN'),"
+                       "('legacy:new','simplefin','cred:new','2026-12-01T03:00:00Z','simplefin')");
+            oldDb.exec("PRAGMA user_version = 14");
+        }
+        {
+            core::Database upgradedDb(core::utf8Path(migrationPath));
+            core::Ledger upgradedLedger(upgradedDb);
+            CHECK(upgradedDb.queryInt("PRAGMA user_version") == core::kSchemaVersion);
+            auto migratedNames = upgradedDb.prepare("SELECT id,name FROM feed_connection ORDER BY created");
+            const std::vector<std::pair<std::string, std::string>> expectedNames{
+                {"legacy:old", "SimpleFIN"}, {"legacy:unique", "Daily"}, {"legacy:reserved", "SimpleFIN 2"},
+                {"legacy:middle", "SimpleFIN 3"}, {"legacy:new", "SimpleFIN 4"}
+            };
+            for (const auto& [id, name] : expectedNames) {
+                CHECK(migratedNames.step() && migratedNames.text(0) == id && migratedNames.text(1) == name);
+            }
+            CHECK(!migratedNames.step());
+            CHECK(upgradedDb.queryInt("SELECT count(*) FROM feed_connection WHERE name='Daily'") == 1);
+            const auto firstFree = core::newFeedConnection(upgradedDb, "simplefin", "new");
+            CHECK(firstFree.name == "SimpleFIN 5");
+            core::addFeedConnection(upgradedLedger, firstFree, sys_days{2026y/December/5});
+            CHECK(upgradedDb.queryInt("SELECT count(*) FROM feed_connection WHERE name='SimpleFIN 5'") == 1);
+            core::undo(upgradedLedger);
+            CHECK(upgradedDb.queryInt("SELECT count(*) FROM feed_connection WHERE id='simplefin:new'") == 0);
+            core::undo(upgradedLedger);
+            CHECK(upgradedDb.queryInt("SELECT count(*) FROM feed_connection WHERE id='legacy:new'") == 0);
+        }
+        for (const auto& entry : std::filesystem::directory_iterator(migrationPath.parent_path()))
+            if (entry.path().filename().string().rfind(migrationPath.filename().string(), 0) == 0)
+                std::filesystem::remove(entry.path());
+
+        {
+            core::Database undoDb(":memory:");
+            core::Ledger undoLedger(undoDb);
+            core::FeedConnection owner{"undo:owner", "simplefin", "cred:owner", "Reserved name"};
+            core::FeedConnection other{"undo:other", "simplefin", "cred:other", "Other name"};
+            core::addFeedConnection(undoLedger, owner, sys_days{2026y/December/1});
+            core::addFeedConnection(undoLedger, other, sys_days{2026y/December/2});
+            core::renameFeedConnection(undoLedger, owner.id, "Temporary name");
+            undoDb.exec("UPDATE session_state SET logging=0; UPDATE feed_connection SET name='Reserved name' WHERE id='undo:other'; UPDATE session_state SET logging=1");
+            bool undoRefused = false;
+            try { core::undo(undoLedger); }
+            catch (const std::runtime_error& error) {
+                undoRefused = std::string(error.what()).find("can't be undone") != std::string::npos;
+            }
+            CHECK(undoRefused);
+            CHECK(undoDb.queryInt("SELECT count(*) FROM feed_connection WHERE name='Temporary name'") == 1);
+            CHECK(undoDb.queryInt("SELECT count(*) FROM feed_connection WHERE name='Reserved name'") == 1);
+        }
+
+        {
+            core::Database lifecycleDb(":memory:");
+            core::Ledger lifecycleLedger(lifecycleDb);
+            core::FeedConnection connection{"simplefin:lifecycle", "simplefin", "cred:lifecycle", "Lifecycle"};
+            core::addFeedConnection(lifecycleLedger, connection, sys_days{2026y/December/1});
+            lifecycleDb.exec("INSERT INTO account(id,name,kind) VALUES(1,'Fictional checking','bank')");
+            core::FeedBatch initial{connection.id, {{"old-id", "Fictional Checking x1111", {}, "Sample Bank", std::nullopt, {}}}, {}, true};
+            core::storeDownload(lifecycleDb, initial, sys_days{2026y/December/2});
+            core::linkFeedAccounts(lifecycleLedger, connection.id,
+                {{"old-id", "Fictional Checking x1111", core::LinkChoice::Kind::Existing, 1, {}}},
+                2026y/December/2, 2026y/September/4);
+
+            core::FeedBatch partial{connection.id, {
+                {"replacement-id", "Fictional Checking x1234", {}, "Sample Bank", std::nullopt, {}}
+            }, {}, false};
+            const auto partialResult = core::storeDownload(lifecycleDb, partial, sys_days{2026y/December/3});
+            CHECK(partialResult.staleLinks.empty());
+
+            core::FeedBatch complete{connection.id, partial.accounts, {}, true};
+            const auto appeared = core::storeDownload(lifecycleDb, complete, sys_days{2026y/December/4});
+            CHECK(appeared.staleLinks.size() == 1 && appeared.staleLinks.front().externalId == "old-id");
+            CHECK(lifecycleDb.queryInt("SELECT count(*) FROM feed_link WHERE external_account_id='old-id'") == 1);
+            const auto staleLinks = core::feedAccountLinks(lifecycleDb, connection.id);
+            CHECK(staleLinks.size() == 1 && staleLinks.front().stale);
+            const auto repeated = core::storeDownload(lifecycleDb, complete, sys_days{2026y/December/5});
+            CHECK(repeated.staleLinks.empty());
+
+            core::FeedBatch reappeared{connection.id, {
+                {"old-id", "Fictional Checking x1111", {}, "Sample Bank", std::nullopt, {}},
+                {"replacement-id", "Fictional Checking x1234", {}, "Sample Bank", std::nullopt, {}}
+            }, {}, true};
+            const auto returned = core::storeDownload(lifecycleDb, reappeared, sys_days{2026y/December/6});
+            CHECK(returned.staleLinks.empty());
+            CHECK(returned.newAccounts == (std::vector<std::string>{"replacement-id"}));
+            CHECK(!core::feedAccountLinks(lifecycleDb, connection.id).front().stale);
+
+            core::FeedBatch empty{connection.id, {}, {}, true};
+            const auto emptyResult = core::storeDownload(lifecycleDb, empty, sys_days{2026y/December/7});
+            CHECK(emptyResult.staleLinks.empty());
+            CHECK(!core::feedAccountLinks(lifecycleDb, connection.id).front().stale);
+        }
+
+        {
+            core::Database cacheDb(":memory:");
+            core::Ledger cacheLedger(cacheDb);
+            core::FeedConnection connection{"simplefin:cached-link", "simplefin", "cred:cached-link", "Cached link"};
+            core::addFeedConnection(cacheLedger, connection);
+            cacheDb.exec("INSERT INTO account(id,name,kind) VALUES(1,'Cached checking','bank')");
+            core::FeedBatch firstList{connection.id, {
+                {"seed", "Seed savings", {}, "Sample Bank", std::nullopt, {}}
+            }, {}, true};
+            core::storeDownload(cacheDb, firstList);
+            core::FeedBatch currentList{connection.id, {
+                {"seed", "Seed savings", {}, "Sample Bank", std::nullopt, {}},
+                {"other", "Other savings", {}, "Sample Bank", std::nullopt, {}}
+            }, {}, true};
+            core::storeDownload(cacheDb, currentList);
+            core::storeDownload(cacheDb, currentList);
+            core::FeedBatch cached{connection.id, {
+                {"cached-new", "Cached checking x1234", {}, "Sample Bank", std::nullopt, {}}
+            }};
+            core::linkFeedAccounts(cacheLedger, connection.id,
+                {{"cached-new", "Cached checking x1234", core::LinkChoice::Kind::Existing, 1, {}}},
+                2026y/December/4, 2026y/September/6, &cached);
+            const auto links = core::feedAccountLinks(cacheDb, connection.id);
+            CHECK(links.size() == 1 && links.front().externalId == "cached-new" && !links.front().stale);
+            CHECK(cacheDb.queryInt("SELECT account_generation FROM feed_account_snapshot WHERE provider='simplefin:cached-link' AND external_account_id='cached-new'") == 3);
+        }
+
+        {
+            core::Database snapshotDb(":memory:");
+            core::Ledger snapshotLedger(snapshotDb);
+            core::FeedConnection connection{"simplefin:snapshots", "simplefin", "cred:snapshots", "Snapshots"};
+            core::addFeedConnection(snapshotLedger, connection);
+            snapshotDb.exec("INSERT INTO account(id,name,kind) VALUES(1,'Linked checking','bank')");
+            core::FeedBatch initial{connection.id, {
+                {"linked", "Linked checking x1111", {}, "Sample Bank", std::nullopt, {}},
+                {"ignored", "Ignored savings x2222", {}, "Sample Bank", std::nullopt, {}},
+                {"pending", "Pending savings x3333", {}, "Sample Bank", std::nullopt, {}},
+                {"also-pending", "Other savings x4444", {}, "Sample Bank", std::nullopt, {}}
+            }, {}, true};
+            core::storeDownload(snapshotDb, initial);
+            core::linkFeedAccounts(snapshotLedger, connection.id,
+                {{"linked", "Linked checking x1111", core::LinkChoice::Kind::Existing, 1, {}},
+                 {"ignored", "Ignored savings x2222", core::LinkChoice::Kind::Ignore, 0, {}}},
+                2026y/December/2, 2026y/September/4);
+
+            core::FeedBatch partial{connection.id, {
+                {"replacement", "Replacement savings x5555", {}, "Sample Bank", std::nullopt, {}}
+            }, {}, false};
+            core::storeDownload(snapshotDb, partial);
+            CHECK(snapshotDb.queryInt("SELECT count(*) FROM feed_account_snapshot WHERE provider='simplefin:snapshots'") == 5);
+
+            core::FeedBatch complete{connection.id, partial.accounts, {}, true};
+            core::storeDownload(snapshotDb, complete);
+            CHECK(snapshotDb.queryInt("SELECT count(*) FROM feed_account_snapshot WHERE provider='simplefin:snapshots'") == 3);
+            CHECK(snapshotDb.queryInt("SELECT count(*) FROM feed_account_snapshot WHERE provider='simplefin:snapshots' AND external_account_id IN ('linked','ignored','replacement')") == 3);
+            CHECK(core::savedFeedAccounts(snapshotDb, connection.id).size() == 3);
+
+            core::recordFeedFailure(snapshotDb, connection.id, core::FeedFailure::DownloadFailed);
+            CHECK(snapshotDb.queryInt("SELECT count(*) FROM feed_account_snapshot WHERE provider='simplefin:snapshots'") == 3);
+
+            core::FeedBatch returned{connection.id, {
+                {"linked", "Linked checking x1111", {}, "Sample Bank", std::nullopt, {}},
+                {"ignored", "Ignored savings x2222", {}, "Sample Bank", std::nullopt, {}},
+                {"replacement", "Replacement savings x5555", {}, "Sample Bank", std::nullopt, {}}
+            }, {}, true};
+            const auto reappeared = core::storeDownload(snapshotDb, returned);
+            CHECK(reappeared.newAccounts == (std::vector<std::string>{"replacement"}));
+            CHECK(snapshotDb.queryInt("SELECT count(*) FROM feed_account_snapshot WHERE provider='simplefin:snapshots'") == 3);
+
+            core::FeedBatch empty{connection.id, {}, {}, true};
+            core::storeDownload(snapshotDb, empty);
+            CHECK(snapshotDb.queryInt("SELECT count(*) FROM feed_account_snapshot WHERE provider='simplefin:snapshots'") == 2);
+            CHECK(snapshotDb.queryInt("SELECT count(*) FROM feed_account_snapshot WHERE provider='simplefin:snapshots' AND external_account_id IN ('linked','ignored')") == 2);
+        }
+
+        {
+            core::Database countDb(":memory:");
+            core::Ledger countLedger(countDb);
+            core::FeedConnection connection{"simplefin:count", "simplefin", "cred:count", "Count"};
+            core::addFeedConnection(countLedger, connection);
+            auto countInfo = info(countDb, connection.id);
+            CHECK(!countInfo.accountsKnown && countInfo.undecided == 0);
+
+            core::FeedBatch empty{connection.id, {}, {}, true};
+            core::storeDownload(countDb, empty);
+            countInfo = info(countDb, connection.id);
+            CHECK(countInfo.accountsKnown && countInfo.undecided == 0);
+
+            core::FeedBatch populated{connection.id, {
+                {"new-account", "New savings x1234", {}, "Sample Bank", std::nullopt, {}}
+            }, {}, true};
+            core::storeDownload(countDb, populated);
+            countInfo = info(countDb, connection.id);
+            CHECK(countInfo.accountsKnown && countInfo.undecided == 1);
+        }
+
         core::Database db(":memory:");
         core::Ledger ledger(db);
         core::FeedConnection first{"simplefin:main", "simplefin", "credential:main", "Everyday"};
@@ -34,6 +267,22 @@ int main()
         core::addFeedConnection(ledger, second, when + hours{1});
 
         CHECK(info(db, first.id).connection.name == "Everyday");
+        bool addDuplicateRejected = false;
+        try { core::addFeedConnection(ledger, {"simplefin:duplicate", "simplefin", "credential:duplicate", " eVERYday "}, when + hours{2}); }
+        catch (const std::invalid_argument& error) {
+            addDuplicateRejected = std::string(error.what()).find("already") != std::string::npos;
+        }
+        CHECK(addDuplicateRejected && core::feedConnections(db).size() == 2);
+        bool duplicateRejected = false;
+        try { core::renameFeedConnection(ledger, first.id, "  tRAVEL  "); }
+        catch (const std::invalid_argument& error) {
+            duplicateRejected = std::string(error.what()).find("already") != std::string::npos;
+        }
+        CHECK(duplicateRejected && info(db, first.id).connection.name == "Everyday");
+        core::renameFeedConnection(ledger, second.id, " travel ");
+        CHECK(info(db, second.id).connection.name == "travel");
+        core::undo(ledger);
+        CHECK(info(db, second.id).connection.name == "Travel");
         core::renameFeedConnection(ledger, first.id, "Main checking");
         CHECK(info(db, first.id).connection.name == "Main checking");
         core::undo(ledger);

@@ -55,6 +55,7 @@ struct FeedBatch {
     std::string provider; // Stable identifier, independent of display name
     std::vector<FeedAccount> accounts;
     std::vector<std::string> messages = {}; // The provider's own notices, for the person to read
+    bool accountListComplete = false; // A valid, complete provider account list; empty lists are valid
 };
 
 // One authenticated connection. Adapters own credentials, protocol limits,
@@ -85,12 +86,14 @@ struct FeedConnectionInfo {
     std::size_t linked = 0;
     std::size_t ignored = 0;
     std::size_t undecided = 0;
+    bool accountsKnown = false;
 };
 
 struct FeedAccountLink {
     std::string externalId;
     std::int64_t accountId = 0;
     std::string accountName;
+    bool stale = false;
 };
 
 struct FeedAccountDownloadInfo {
@@ -183,6 +186,7 @@ struct StoreResult {
     };
     std::map<std::int64_t, Skipped> skippedByAccount;
     std::vector<std::string> newAccounts; // IDs of feed accounts neither linked nor ignored
+    std::vector<FeedAccountLink> staleLinks; // Newly absent from a complete, non-empty account list
 };
 
 // storeFeed, then the new-account check, for a batch from a live fetch or

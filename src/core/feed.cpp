@@ -10,6 +10,7 @@
 #include <cctype>
 #include <chrono>
 #include <ctime>
+#include <limits>
 #include <map>
 #include <tuple>
 #include <set>
@@ -219,7 +220,8 @@ std::vector<FeedConnectionInfo> feedConnections(Database& db)
         "(SELECT count(*) FROM feed_account_ignore i WHERE i.provider=c.id),"
         "(SELECT count(*) FROM feed_account_snapshot a WHERE a.provider=c.id "
         "AND NOT EXISTS(SELECT 1 FROM feed_link l WHERE l.provider=c.id AND l.external_account_id=a.external_account_id) "
-        "AND NOT EXISTS(SELECT 1 FROM feed_account_ignore i WHERE i.provider=c.id AND i.external_account_id=a.external_account_id)) "
+        "AND NOT EXISTS(SELECT 1 FROM feed_account_ignore i WHERE i.provider=c.id AND i.external_account_id=a.external_account_id)),"
+        "coalesce(s.account_generation,0)>0 "
         "FROM feed_connection c LEFT JOIN feed_sync s ON s.provider=c.id "
         "LEFT JOIN feed_sync_failure e ON e.provider=c.id ORDER BY c.created DESC,c.rowid DESC");
     while (query.step()) {
@@ -232,6 +234,7 @@ std::vector<FeedConnectionInfo> feedConnections(Database& db)
         info.linked = static_cast<std::size_t>(query.integer(7));
         info.ignored = static_cast<std::size_t>(query.integer(8));
         info.undecided = static_cast<std::size_t>(query.integer(9));
+        info.accountsKnown = query.integer(10) != 0;
         result.push_back(std::move(info));
     }
     return result;
@@ -285,12 +288,17 @@ std::vector<FeedAccount> savedFeedAccounts(Database& db, const std::string& prov
 std::vector<FeedAccountLink> feedAccountLinks(Database& db, const std::string& provider)
 {
     std::vector<FeedAccountLink> result;
-    auto query = db.prepare("SELECT l.external_account_id,l.account_id,a.name FROM feed_link l "
-                            "JOIN account a ON a.id=l.account_id WHERE l.provider=?1 "
+    auto query = db.prepare("SELECT l.external_account_id,l.account_id,a.name,"
+                            "coalesce(f.account_list_complete=1 AND EXISTS(SELECT 1 FROM feed_account_snapshot current "
+                            "WHERE current.provider=l.provider AND current.account_generation=f.account_generation) "
+                            "AND (s.external_account_id IS NULL OR s.account_generation<f.account_generation),0) "
+                            "FROM feed_link l JOIN account a ON a.id=l.account_id "
+                            "LEFT JOIN feed_account_snapshot s ON s.provider=l.provider AND s.external_account_id=l.external_account_id "
+                            "LEFT JOIN feed_sync f ON f.provider=l.provider WHERE l.provider=?1 "
                             "ORDER BY l.external_account_id");
     query.bind(1, provider);
     while (query.step())
-        result.push_back({query.text(0), query.integer(1), query.text(2)});
+        result.push_back({query.text(0), query.integer(1), query.text(2), query.integer(3) != 0});
     return result;
 }
 
@@ -374,16 +382,38 @@ void changeFeedLink(Ledger& ledger, const std::string& provider, const std::stri
     });
 }
 
-void renameFeedConnection(Ledger& ledger, const std::string& provider, const std::string& name)
+namespace {
+
+std::string trimConnectionName(const std::string& name)
 {
     const auto first = name.find_first_not_of(" \t\r\n");
-    const auto last = name.find_last_not_of(" \t\r\n");
     if (first == std::string::npos)
+        return {};
+    const auto last = name.find_last_not_of(" \t\r\n");
+    return name.substr(first, last - first + 1);
+}
+
+bool connectionNameExists(Database& db, const std::string& name, const std::string& except = {})
+{
+    auto query = db.prepare(
+        "SELECT 1 FROM feed_connection WHERE trim(name,char(9)||char(10)||char(13)||' ') COLLATE NOCASE = "
+        "trim(?1,char(9)||char(10)||char(13)||' ') COLLATE NOCASE AND (?2='' OR id<>?2) LIMIT 1");
+    query.bind(1, name).bind(2, except);
+    return query.step();
+}
+
+} // namespace
+
+void renameFeedConnection(Ledger& ledger, const std::string& provider, const std::string& name)
+{
+    const std::string trimmed = trimConnectionName(name);
+    if (trimmed.empty())
         throw std::invalid_argument("A connection name can't be empty.");
-    const std::string trimmed = name.substr(first, last - first + 1);
     if (trimmed.size() > 80)
         throw std::invalid_argument("A connection name must be 80 characters or fewer.");
     ledger.write([&](Database& db) {
+        if (connectionNameExists(db, trimmed, provider))
+            throw std::invalid_argument("A connection with that name already exists.");
         db.prepare("UPDATE feed_connection SET name=?1 WHERE id=?2").bind(1, trimmed).bind(2, provider).run();
         if (db.changes() != 1)
             throw FeedError("This connection no longer exists.");
@@ -420,21 +450,31 @@ void disconnectFeed(Ledger& ledger, const FeedConnection& connection,
     });
 }
 
-FeedConnection newFeedConnection(Database&, const std::string& kind, const std::string& random)
+FeedConnection newFeedConnection(Database& db, const std::string& kind, const std::string& random)
 {
     if (kind != kSimpleFinProvider)
         throw std::invalid_argument("Unknown kind of feed connection: " + kind);
     FeedConnection connection{simpleFinConnectionId(random), kind, kSimpleFinCredential};
     connection.credentialName += "/" + connection.id;
+    connection.name = "SimpleFIN";
+    for (std::size_t suffix = 2; connectionNameExists(db, connection.name); ++suffix)
+        connection.name = "SimpleFIN " + std::to_string(suffix);
     return connection;
 }
 
 void addFeedConnection(Ledger& ledger, const FeedConnection& connection, std::chrono::system_clock::time_point when)
 {
     ledger.write([&](Database& db) {
+        const std::string name = trimConnectionName(connection.name);
+        if (name.empty())
+            throw std::invalid_argument("A connection name can't be empty.");
+        if (name.size() > 80)
+            throw std::invalid_argument("A connection name must be 80 characters or fewer.");
+        if (connectionNameExists(db, name))
+            throw std::invalid_argument("A connection with that name already exists.");
         db.prepare("INSERT INTO feed_connection (id, kind, credential_name, created, name) VALUES (?1, ?2, ?3, ?4, ?5)")
             .bind(1, connection.id).bind(2, connection.kind).bind(3, connection.credentialName)
-            .bind(4, isoUtc(when)).bind(5, connection.name).run();
+            .bind(4, isoUtc(when)).bind(5, name).run();
     });
 }
 
@@ -442,13 +482,20 @@ namespace {
 // Inside the caller's transaction. Saving cached rows during linking must
 // not advance the connection's last-download time.
 std::size_t storeLinked(Database& db, const FeedBatch& batch,
-                        std::chrono::system_clock::time_point when = std::chrono::system_clock::now(), StoreResult* stats = nullptr)
+                        std::chrono::system_clock::time_point when = std::chrono::system_clock::now(),
+                        StoreResult* stats = nullptr, std::optional<std::int64_t> generation = std::nullopt)
 {
     const auto added = storeItems(db, batch, when, stats);
+    if (!generation) {
+        auto current = db.prepare("SELECT account_generation FROM feed_sync WHERE provider=?1");
+        current.bind(1, batch.provider);
+        if (current.step()) generation = current.integer(0);
+    }
     auto snapshot = db.prepare(
-        "INSERT INTO feed_account_snapshot(provider,external_account_id,institution,name,balance,balance_date,last_seen) "
-        "VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(provider,external_account_id) DO UPDATE SET "
-        "institution=excluded.institution,name=excluded.name,balance=excluded.balance,balance_date=excluded.balance_date,last_seen=excluded.last_seen");
+        "INSERT INTO feed_account_snapshot(provider,external_account_id,institution,name,balance,balance_date,last_seen,account_generation) "
+        "VALUES(?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(provider,external_account_id) DO UPDATE SET "
+        "institution=excluded.institution,name=excluded.name,balance=excluded.balance,balance_date=excluded.balance_date,last_seen=excluded.last_seen,"
+        "account_generation=CASE WHEN ?9 THEN excluded.account_generation ELSE feed_account_snapshot.account_generation END");
     auto balance = db.prepare("INSERT INTO feed_balance(provider, external_account_id, balance_date, balance) VALUES (?1, ?2, ?3, ?4) "
                               "ON CONFLICT(provider, external_account_id, balance_date) DO UPDATE SET balance = excluded.balance");
     const auto linked = linkedExternalIds(db, batch.provider);
@@ -457,7 +504,8 @@ std::size_t storeLinked(Database& db, const FeedBatch& batch,
             ? std::optional<std::int64_t>(account.balance->cents()) : std::nullopt;
         const std::string balanceDate = account.balance && validIso(account.balanceDate) ? account.balanceDate : "";
         snapshot.bind(1, batch.provider).bind(2, account.externalId).bind(3, account.institution)
-            .bind(4, account.name).bind(5, cents).bind(6, balanceDate).bind(7, isoUtc(when)).run();
+            .bind(4, account.name).bind(5, cents).bind(6, balanceDate).bind(7, isoUtc(when))
+            .bind(8, generation.value_or(0)).bind(9, generation.has_value()).run();
         if (account.balance && validIso(account.balanceDate) && linked.count(account.externalId))
             balance.bind(1, batch.provider).bind(2, account.externalId).bind(3, account.balanceDate).bind(4, account.balance->cents()).run();
     }
@@ -470,13 +518,45 @@ StoreResult storeDownload(Database& db, const FeedBatch& batch, std::chrono::sys
     StoreResult result;
     Transaction transaction(db);
     requireConnection(db, batch.provider);
-    result.added = storeLinked(db, batch, when, &result);
+    std::int64_t previousGeneration = 0;
+    auto generationQuery = db.prepare("SELECT account_generation FROM feed_sync WHERE provider=?1");
+    generationQuery.bind(1, batch.provider);
+    if (generationQuery.step()) previousGeneration = generationQuery.integer(0);
+    if (batch.accountListComplete && previousGeneration == std::numeric_limits<std::int64_t>::max())
+        throw std::overflow_error("The feed account-list history is full.");
+    const std::int64_t generation = previousGeneration + (batch.accountListComplete ? 1 : 0);
+    result.added = storeLinked(db, batch, when, &result,
+                               batch.accountListComplete ? std::optional(generation) : std::nullopt);
+    if (batch.accountListComplete && !batch.accounts.empty()) {
+        const std::set<std::string> present = [&] {
+            std::set<std::string> ids;
+            for (const auto& account : batch.accounts) ids.insert(account.externalId);
+            return ids;
+        }();
+        for (const auto& link : feedAccountLinks(db, batch.provider)) {
+            if (present.count(link.externalId)) continue;
+            auto snapshot = db.prepare("SELECT account_generation FROM feed_account_snapshot "
+                                       "WHERE provider=?1 AND external_account_id=?2");
+            snapshot.bind(1, batch.provider).bind(2, link.externalId);
+            if (!snapshot.step() || snapshot.integer(0) == previousGeneration)
+                result.staleLinks.push_back(link);
+        }
+    }
     std::vector<std::string> ids;
     for (const auto& account : batch.accounts)
         ids.push_back(account.externalId);
-    db.prepare("INSERT INTO feed_sync(provider, last_download) VALUES (?1, ?2) "
-               "ON CONFLICT(provider) DO UPDATE SET last_download = excluded.last_download")
-        .bind(1, batch.provider).bind(2, isoUtc(when)).run();
+    db.prepare("INSERT INTO feed_sync(provider,last_download,account_generation,account_list_complete) VALUES (?1,?2,?3,?4) "
+               "ON CONFLICT(provider) DO UPDATE SET last_download=excluded.last_download,"
+               "account_generation=excluded.account_generation,account_list_complete=excluded.account_list_complete")
+        .bind(1, batch.provider).bind(2, isoUtc(when)).bind(3, generation).bind(4, batch.accountListComplete).run();
+    if (batch.accountListComplete) {
+        db.prepare("DELETE FROM feed_account_snapshot WHERE provider=?1 AND account_generation<?2 "
+                   "AND NOT EXISTS(SELECT 1 FROM feed_link l WHERE l.provider=feed_account_snapshot.provider "
+                   "AND l.external_account_id=feed_account_snapshot.external_account_id) "
+                   "AND NOT EXISTS(SELECT 1 FROM feed_account_ignore i WHERE i.provider=feed_account_snapshot.provider "
+                   "AND i.external_account_id=feed_account_snapshot.external_account_id)")
+            .bind(1, batch.provider).bind(2, generation).run();
+    }
     db.prepare("DELETE FROM feed_sync_failure WHERE provider=?1").bind(1, batch.provider).run();
     result.newAccounts = newFeedAccounts(db, batch.provider, ids);
     transaction.commit();
@@ -863,6 +943,8 @@ std::string suggestedFeedAccountName(const std::string& providerName)
     else if (normalizedPrefix.ends_with("\xE2\x80\x93") || normalizedPrefix.ends_with("\xE2\x80\x94"))
         markerLength = 3; // en dash or em dash
     const bool explicitMarker = markerLength != 0;
+    const bool dashMarker = normalizedPrefix.ends_with('-') || normalizedPrefix.ends_with("\xE2\x80\x93") ||
+                            normalizedPrefix.ends_with("\xE2\x80\x94");
     bool accountTypeInName = false;
     for (const auto& word : wordsIn(prefix))
         if (word == "checking" || word == "savings" || word == "share" || word == "draft" || word == "hsa" ||
@@ -874,7 +956,14 @@ std::string suggestedFeedAccountName(const std::string& providerName)
             accountTypeInName = true;
     const bool terminalYear = name.size() - digits == 4 && std::stoi(name.substr(digits)) >= 1900 &&
                               std::stoi(name.substr(digits)) <= 2199;
-    if (!explicitMarker && terminalYear)
+    // The provider's fund/plan labels use a dash before target-date years.
+    // Keep the exception deliberately limited to these exact whole words.
+    const auto prefixWords = wordsIn(prefix);
+    const bool targetDateName = std::find(prefixWords.begin(), prefixWords.end(), "fund") != prefixWords.end() ||
+                                std::find(prefixWords.begin(), prefixWords.end(), "plan") != prefixWords.end();
+    if (terminalYear && dashMarker && targetDateName)
+        return name;
+    if (!explicitMarker && terminalYear && accountTypeInName)
         return name;
     if (!explicitMarker && !accountTypeInName)
         return name; // A terminal year or other meaningful number stays put.

@@ -53,6 +53,7 @@ int main()
     // Reading an answer.
     {
         const auto batch = core::parseSimpleFin(kSample);
+        CHECK(!batch.accountListComplete); // Provider notices make absence unconfirmed.
         CHECK(batch.provider == "simplefin");
         CHECK(batch.messages.size() == 2 && batch.messages[1] == "Sign in again");
         CHECK(batch.accounts.size() == 2);
@@ -70,7 +71,11 @@ int main()
     }
     // An answer with nothing in it is fine.
     CHECK(refuses([] { core::parseSimpleFin("{}"); }));
-    CHECK(core::parseSimpleFin("  {\"accounts\": [], \"errors\": []} ").accounts.empty());
+    const auto emptyList = core::parseSimpleFin("  {\"accounts\": [], \"errors\": []} ");
+    CHECK(emptyList.accounts.empty() && emptyList.accountListComplete);
+    CHECK(core::parseSimpleFin(R"({"accounts": [{"id":"ordinary"}]})").accountListComplete);
+    CHECK(!core::parseSimpleFin(R"({"accounts": [{"id":"foreign","currency":"CAD"}]})").accountListComplete);
+    CHECK(!core::parseSimpleFin(R"({"accounts": [], "errors": ["partial response"]})").accountListComplete);
 
     // Malformed input is refused with a message that quotes nothing.
     for (const char* bad : {"", "[]", "{", "{\"accounts\": 5}", "{\"accounts\": [1]}", "{\"accounts\": [{}]}",
@@ -145,6 +150,10 @@ int main()
         const auto m = core::mergeBatches({a, b});
         CHECK(m.accounts.size() == 2 && m.accounts[0].items.size() == 2 && m.accounts[0].name == "New name" &&
               m.accounts[0].balance->cents() == 9 && m.messages.size() == 2);
+        a.accountListComplete = b.accountListComplete = true;
+        CHECK(core::mergeBatches({a, b}).accountListComplete);
+        b.accountListComplete = false;
+        CHECK(!core::mergeBatches({a, b}).accountListComplete);
     }
 
     // Access URLs: HTTPS on SimpleFIN only, credentials split off.

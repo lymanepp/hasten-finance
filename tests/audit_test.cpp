@@ -152,7 +152,7 @@ void overlap()
         Book b;
         b.learn();
         if (!scenario) {
-            b.db.exec("INSERT INTO feed_connection(id,kind,credential_name,created) VALUES('q','simplefin','second','2026-01-02T00:00:00Z');"
+            b.db.exec("INSERT INTO feed_connection(id,kind,credential_name,created,name) VALUES('q','simplefin','second','2026-01-02T00:00:00Z','Second');"
                       "INSERT INTO feed_link VALUES('q','A',1,'2026-01-01')");
             b.batch.provider = "q";
         } else {

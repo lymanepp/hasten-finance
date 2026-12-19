@@ -226,9 +226,14 @@ void ConnectionAccountsPane::fill()
         auto* line = new QHBoxLayout;
         line->setContentsMargins(2, 2, 2, 2);
         rowLayout->addLayout(line);
-        auto* name = new ElidingLabel(text(feed.name), row);
+        const auto staleLink = linksByExternalId.find(feed.externalId);
+        const bool stale = staleLink != linksByExternalId.end() && staleLink->second.stale;
+        const QString displayName = stale ? tr("%1 (no longer reported)").arg(text(feed.name)) : text(feed.name);
+        auto* name = new ElidingLabel(displayName, row);
         name->setObjectName(QStringLiteral("feedAccountName-%1").arg(text(feed.externalId)));
-        name->setAccessibleName(tr("Bank account: %1").arg(text(feed.name)));
+        name->setAccessibleName(tr("Bank account: %1").arg(displayName));
+        if (stale)
+            name->setToolTip(tr("The latest complete SimpleFIN account list no longer includes this linked account."));
         line->addWidget(name, 2);
         auto* balance = new QLabel(feed.balance ? text(feed.balance->toString()) : QString(), row);
         balance->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
@@ -243,7 +248,8 @@ void ConnectionAccountsPane::fill()
             combo->setAccessibleName(tr("Change link for %1").arg(text(feed.name)));
             const auto currentId = linkedRow == linksByExternalId.end() ? std::int64_t{0} : linkedRow->second.accountId;
             const auto currentName = linkedRow == linksByExternalId.end() ? tr("Unknown account") : text(linkedRow->second.accountName);
-            combo->addItem(tr("Currently linked to %1").arg(currentName), QVariantList{0, static_cast<qint64>(currentId)});
+            combo->addItem(tr("Currently linked to %1%2").arg(currentName, stale ? tr(" (no longer reported)") : QString()),
+                           QVariantList{0, static_cast<qint64>(currentId)});
             combo->addItem(tr("Remove this link"), QVariantList{4, -1});
             for (const auto& option : allAccounts) {
                 if (option.id == currentId) continue;

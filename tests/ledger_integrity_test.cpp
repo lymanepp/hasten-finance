@@ -601,7 +601,7 @@ void links()
              "UPDATE feed_link SET start_date='2024-03-01', account_id=1 WHERE provider='Q'",
              "DELETE FROM feed_link WHERE provider='P' AND external_account_id='y'"},
             {"feed_connection",
-             "INSERT INTO feed_connection(id,kind,credential_name,created) VALUES('c1','simplefin','Hasten/SimpleFIN','2024-01-01T00:00:00Z'),('c2','simplefin','Hasten/SimpleFIN/c2','2024-02-01T00:00:00Z')",
+             "INSERT INTO feed_connection(id,kind,credential_name,created,name) VALUES('c1','simplefin','Hasten/SimpleFIN','2024-01-01T00:00:00Z','First'),('c2','simplefin','Hasten/SimpleFIN/c2','2024-02-01T00:00:00Z','Second')",
              "UPDATE feed_connection SET credential_name='Other' WHERE id='c2'", "DELETE FROM feed_connection WHERE id='c1'"},
             {"feed_ignore", "INSERT INTO feed_ignore VALUES(14),(15)", "UPDATE feed_ignore SET feed_item_id=16 WHERE feed_item_id=15",
              "DELETE FROM feed_ignore WHERE feed_item_id=14"},
