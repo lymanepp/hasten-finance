@@ -83,6 +83,12 @@ endif()
 add_executable(simplefin_test simplefin_test.cpp)
 target_link_libraries(simplefin_test PRIVATE core project_options)
 add_test(NAME simplefin COMMAND simplefin_test)
+
+add_executable(simplefin_http_test simplefin_http_test.cpp)
+target_link_libraries(simplefin_http_test PRIVATE feedclient project_options)
+add_test(NAME simplefin_http COMMAND simplefin_http_test)
+set_tests_properties(simplefin_http PROPERTIES TIMEOUT 30)
+
 add_executable(link_test link_test.cpp)
 target_link_libraries(link_test PRIVATE core project_options)
 add_test(NAME feed_links COMMAND link_test)
