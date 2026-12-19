@@ -3,7 +3,7 @@ find_package(Qt6 6.12 REQUIRED COMPONENTS Widgets Network)
 
 configure_file(product.h.in ${CMAKE_CURRENT_BINARY_DIR}/product.h @ONLY)
 
-set(shell_sources reconciledialog.cpp reconciledialog.h downloadpanel.cpp downloadpanel.h accountdialog.cpp accountdialog.h connectdialog.cpp connectdialog.h categoryfield.cpp categoryfield.h newledgerdialog.cpp newledgerdialog.h dateedit.cpp dateedit.h mainwindow.cpp mainwindow.h
+set(shell_sources reconciledialog.cpp reconciledialog.h downloadpanel.cpp downloadpanel.h accountdialog.cpp accountdialog.h connectdialog.cpp connectdialog.h connectionsdialog.cpp connectionsdialog.h categoryfield.cpp categoryfield.h newledgerdialog.cpp newledgerdialog.h dateedit.cpp dateedit.h mainwindow.cpp mainwindow.h
     registermodel.cpp registermodel.h registerview.cpp registerview.h splitdialog.cpp splitdialog.h)
 qt_add_executable(app WIN32 main.cpp ${shell_sources})
 set_target_properties(app PROPERTIES AUTOMOC ON)

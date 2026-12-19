@@ -9,30 +9,33 @@
 #include <string>
 
 class QCheckBox;
-class QGridLayout;
 class QLabel;
 class QWidget;
 namespace core { class Ledger; }
 
-// Connect Accounts (decision 9): the provider's accounts that are new, each
-// to be linked to an existing account, linked to a new account, or ignored;
-// or left for later. Nothing is linked or ignored without the person's
-// choice, however strong the evidence. "Show ignored" lists the accounts
-// ignored before, to link one after all. Saving is one undoable change.
-class ConnectAccountsDialog final : public QDialog {
+// The account-association pane shared by the Connections window and its
+// narrow standalone test wrapper. Saving choices is one undoable change.
+class ConnectionAccountsPane final : public QWidget {
     Q_OBJECT
 public:
-    // `batch` is what the provider reported; its items serve the suggestions.
-    ConnectAccountsDialog(core::Ledger& ledger, core::FeedBatch batch, QWidget* parent);
+    ConnectionAccountsPane(core::Ledger& ledger, core::FeedBatch batch, QWidget* parent = nullptr,
+                           bool showIgnoredByDefault = true);
 
     bool linkedAccounts() const { return linked_; }
     std::optional<core::Date> recoveryStartDate() const { return recoveryStart_; }
+    bool saveChoices();
+    void setBatch(core::FeedBatch batch);
+    void setAccountFilter(std::set<std::string> ids);
 
     // Whether the provider has accounts the person hasn't decided about.
     static std::size_t newCount(core::Ledger& ledger, const core::FeedBatch& batch);
 
 public slots:
-    void accept() override;
+    void refresh() { fill(); }
+
+signals:
+    void changed();
+    void recoveryIncluded();
 
 private:
     struct Choice {
@@ -48,7 +51,25 @@ private:
     core::FeedBatch batch_;
     QCheckBox* showIgnored_;
     QWidget* rows_;
-    QGridLayout* grid_ = nullptr;
     QLabel* empty_;
     std::map<std::string, Choice> choices_; // By feed account ID, kept across a refill
+    std::set<std::string> accountFilter_;
+};
+
+// Kept as a small wrapper for existing standalone callers; the product flow
+// embeds ConnectionAccountsPane in ConnectionsDialog.
+class ConnectAccountsDialog final : public QDialog {
+    Q_OBJECT
+public:
+    ConnectAccountsDialog(core::Ledger& ledger, core::FeedBatch batch, QWidget* parent);
+    bool linkedAccounts() const { return pane_->linkedAccounts(); }
+    std::optional<core::Date> recoveryStartDate() const { return pane_->recoveryStartDate(); }
+    static std::size_t newCount(core::Ledger& ledger, const core::FeedBatch& batch)
+    { return ConnectionAccountsPane::newCount(ledger, batch); }
+
+public slots:
+    void accept() override;
+
+private:
+    ConnectionAccountsPane* pane_;
 };

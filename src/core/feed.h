@@ -23,7 +23,13 @@ class Ledger;
 // and to log: it never holds a credential, an access URL or a response.
 class FeedError : public std::runtime_error {
 public:
-    using std::runtime_error::runtime_error;
+    enum class Category { General, NeedsSignIn };
+    explicit FeedError(const std::string& message, Category category = Category::General)
+        : std::runtime_error(message), category_(category) {}
+    Category category() const { return category_; }
+
+private:
+    Category category_;
 };
 
 struct PostedItem {
@@ -65,6 +71,25 @@ struct FeedConnection {
     std::string id; // The `provider` of everything it downloads
     std::string kind; // "simplefin"
     std::string credentialName;
+    std::string name = "SimpleFIN";
+    bool active = true;
+};
+
+enum class FeedFailure { None, NeedsSignIn, DownloadFailed };
+
+struct FeedConnectionInfo {
+    FeedConnection connection;
+    std::string lastDownload;
+    FeedFailure lastFailure = FeedFailure::None;
+    std::size_t linked = 0;
+    std::size_t ignored = 0;
+    std::size_t undecided = 0;
+};
+
+struct FeedAccountLink {
+    std::string externalId;
+    std::int64_t accountId = 0;
+    std::string accountName;
 };
 
 struct FeedRequest {
@@ -83,6 +108,13 @@ struct FeedLinkRecovery {
 
 // Active connections only, newest first. Snapshot these before network I/O.
 std::vector<FeedRequest> feedRequests(Database& db, Date today);
+// Connections for the manager, newest first, with provider account counts.
+std::vector<FeedConnectionInfo> feedConnections(Database& db);
+std::vector<FeedAccount> savedFeedAccounts(Database& db, const std::string& provider);
+std::vector<FeedAccountLink> feedAccountLinks(Database& db, const std::string& provider);
+void renameFeedConnection(Ledger& ledger, const std::string& provider, const std::string& name);
+// A safe operational status, deliberately kept outside the edit history.
+void recordFeedFailure(Database& db, const std::string& provider, FeedFailure failure);
 std::optional<std::string> linkStartDate(Database& db, const std::string& provider,
                                          const std::string& externalId);
 std::vector<FeedLinkRecovery> feedLinksNeedingRecovery(Database& db, const std::string& provider,

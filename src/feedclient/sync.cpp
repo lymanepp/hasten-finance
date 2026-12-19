@@ -80,7 +80,8 @@ FeedDownload fetchSimpleFin(const core::FeedConnection& connection, core::Date f
     return SimpleFinClient(platformCredentialStore(connection.credentialName), connection.id).download(first, last);
 }
 
-QStringList fetchEach(const std::vector<core::FeedRequest>& requests, const Fetch& fetch, const Receive& receive)
+QStringList fetchEach(const std::vector<core::FeedRequest>& requests, const Fetch& fetch, const Receive& receive,
+                      const Failure& failure)
 {
     QStringList errors;
     for (const auto& request : requests) {
@@ -89,9 +90,18 @@ QStringList fetchEach(const std::vector<core::FeedRequest>& requests, const Fetc
             if (download.batch.provider != request.connection.id)
                 throw core::FeedError("Wrong connection.");
             receive(request, std::move(download));
+        } catch (const core::FeedError& error) {
+            if (failure)
+                failure(request, error.category() == core::FeedError::Category::NeedsSignIn
+                    ? core::FeedFailure::NeedsSignIn : core::FeedFailure::DownloadFailed);
+            errors << QString("Connection %1 couldn't be reached or its response couldn't be saved.").arg(label(request.connection.id));
         } catch (const core::CredentialError&) {
+            if (failure)
+                failure(request, core::FeedFailure::DownloadFailed);
             errors << QStringLiteral("credential store locked");
         } catch (const std::exception&) {
+            if (failure)
+                failure(request, core::FeedFailure::DownloadFailed);
             errors << QString("Connection %1 couldn't be reached or its response couldn't be saved.").arg(label(request.connection.id));
         }
     }

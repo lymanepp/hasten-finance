@@ -17,6 +17,7 @@
 
 class QDockWidget;
 class ReconcileDialog;
+class ConnectionsDialog;
 class QLabel;
 class QPushButton;
 class QLineEdit;
@@ -27,6 +28,7 @@ class QTreeWidget;
 class QTreeWidgetItem;
 class RegisterModel;
 class RegisterView;
+enum class FeedCredentialState;
 namespace core { class Database; class Ledger; }
 
 // What reaches the bank: tests replace it. Both calls block, so the window
@@ -38,6 +40,8 @@ struct FeedServices {
     std::function<void(const core::FeedConnection& connection, const std::string& setupToken)> claim;
     // Roll back a successful claim when saving its ledger row fails.
     std::function<void(const core::FeedConnection&)> forget = {};
+    std::function<FeedCredentialState(const core::FeedConnection&)> credentialState = {};
+    std::function<void(const core::FeedConnection& connection, const core::FeedConnection& temporary)> replaceCredential = {};
     feedclient::Run schedule = {};
 };
 
@@ -111,18 +115,20 @@ private:
     // Feeds (phase 4, step 3). Downloading is fetch, then store, then the
     // notice about new accounts; the notice is a label in the status bar, never a box.
     void connectSimpleFin();
+    void openConnections(const std::string& provider = {}, bool newAccountsOnly = false);
     bool blockedByFeed();
     void downloadNow(bool thenReview, bool older = false, const std::vector<std::string>& only = {},
                      std::optional<core::Date> from = {});
     void reviewNewAccounts(const std::string& only = {});
     void showDownloads(feedclient::Summary& summary, bool startup);
     void backgroundPreference();
-    void disconnectFeed();
-    QAction *disconnect_ = nullptr, *schedule_ = nullptr;
+    void disconnectFeed(const std::string& provider = {});
+    void replaceFeedToken(const std::string& provider);
     std::map<std::string, feedclient::Delivery> cached_;
     void updateFeed();
     FeedServices feed_;
-    QAction *connectFeed_ = nullptr, *downloadFeed_ = nullptr, *reviewFeed_ = nullptr;
+    QAction *downloadFeed_ = nullptr, *connectionsAction_ = nullptr;
+    QPointer<ConnectionsDialog> connectionsWindow_;
     QWidget* feedNotice_ = nullptr;
     QLabel* feedNoticeText_ = nullptr;
     QPushButton* feedReview_ = nullptr;
