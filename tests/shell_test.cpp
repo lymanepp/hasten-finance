@@ -141,7 +141,7 @@ private slots:
         const auto fresh = QDir(folder).filePath(QStringLiteral("Fresh start.hasten"));
         QVERIFY(QFile::exists(fresh));
         QVERIFY(window.windowTitle().contains(QStringLiteral("Fresh start.hasten")));
-        QCOMPARE(window.findChild<QTableView*>()->model()->rowCount(), 0);
+        QCOMPARE(window.findChild<RegisterView*>()->model()->rowCount(), 0);
         QCOMPARE(window.findChild<QTreeWidget*>()->topLevelItemCount(), 0);
         QCOMPARE(window.findChild<QLabel*>(QStringLiteral("registerTitle"))->text(), QStringLiteral("No accounts yet"));
         {
@@ -466,7 +466,7 @@ private slots:
         window.show();
         QVERIFY(QTest::qWaitForWindowActive(&window));
         QVERIFY(window.openLedger(path));
-        auto* table = window.findChild<QTableView*>();
+        auto* table = window.findChild<RegisterView*>();
         auto* accounts = window.findChild<QTreeWidget*>();
         auto* title = window.findChild<QLabel*>(QStringLiteral("registerTitle"));
         auto* goTo = window.findChild<QAction*>(QStringLiteral("goToTransfer"));
@@ -758,7 +758,7 @@ private slots:
         main = &window;
         QVERIFY(window.openLedger(path));
         QVERIFY(!window.windowTitle().contains(QStringLiteral("read-only")));
-        auto* table = window.findChild<QTableView*>();
+        auto* table = window.findChild<RegisterView*>();
         auto* model = table->model();
         auto* accounts = window.findChild<QTreeWidget*>();
         const auto rowOf = [model](const QString& payee) {
@@ -1072,7 +1072,7 @@ private slots:
                      QStringLiteral("750"));
         {
             MainWindow restarted;
-            auto* view = restarted.findChild<QTableView*>();
+            auto* view = restarted.findChild<RegisterView*>();
             QVERIFY(view->isColumnHidden(RegisterModel::Num) && view->isColumnHidden(RegisterModel::Payment));
             QVERIFY(!view->isColumnHidden(RegisterModel::Amount));
         }
@@ -1188,7 +1188,7 @@ private slots:
         window->show();
         QVERIFY(QTest::qWaitForWindowActive(window.get()));
         QVERIFY(window->openLedger(path));
-        auto* table = window->findChild<QTableView*>();
+        auto* table = window->findChild<RegisterView*>();
         auto* model = table->model();
         const auto rowOf = [&model](const QString& payee) {
             for (int row = 0; row < model->rowCount(); ++row)
@@ -1359,7 +1359,7 @@ private slots:
         window->show();
         QVERIFY(QTest::qWaitForWindowActive(window.get()));
         QVERIFY(window->openLedger(path));
-        table = window->findChild<QTableView*>();
+        table = window->findChild<RegisterView*>();
         model = table->model();
         table->setCurrentIndex(model->index(rowOf(QStringLiteral("Market")), RegisterModel::Payee));
         inSplit([&](QDialog* dialog, QTableWidget* lines) {
@@ -1416,7 +1416,7 @@ private slots:
             window->show();
             QVERIFY(QTest::qWaitForWindowActive(window.get()));
             QVERIFY(window->openLedger(path));
-            auto* table = window->findChild<QTableView*>();
+            auto* table = window->findChild<RegisterView*>();
             auto* model = static_cast<RegisterModel*>(table->model());
             auto* undo = window->findChild<QAction*>(QStringLiteral("undo"));
             auto* redo = window->findChild<QAction*>(QStringLiteral("redo"));
@@ -1603,7 +1603,7 @@ private slots:
             window.show();
             QVERIFY(QTest::qWaitForWindowActive(&window));
             QVERIFY(window.openLedger(path));
-            auto* table = window.findChild<QTableView*>();
+            auto* table = window.findChild<RegisterView*>();
             auto* model = static_cast<RegisterModel*>(table->model());
             auto* redo = window.findChild<QAction*>(QStringLiteral("redo"));
             QVERIFY(redo->isEnabled());
@@ -1702,7 +1702,7 @@ private slots:
         window.show();
         QVERIFY(QTest::qWaitForWindowActive(&window));
         QVERIFY(window.openLedger(path));
-        auto* table = window.findChild<QTableView*>();
+        auto* table = window.findChild<RegisterView*>();
         auto* model = static_cast<RegisterModel*>(table->model());
         const QBrush grey = QGuiApplication::palette().brush(QPalette::Disabled, QPalette::Text);
         for (int column = 0; column < model->columnCount(); ++column) {
@@ -1747,7 +1747,7 @@ private slots:
         QCOMPARE(system, QStringLiteral("3/4/2026"));
         const QString iso = QStringLiteral("2026-03-04");
         const auto check = [&](MainWindow& window, const QString& shown) {
-            auto* table = window.findChild<QTableView*>();
+            auto* table = window.findChild<RegisterView*>();
             auto* model = static_cast<RegisterModel*>(table->model());
             QCOMPARE(model->index(0, RegisterModel::Date).data().toString(), shown);
             QVERIFY2(window.statusBar()->currentMessage().contains(QDate::currentDate().toString(DateEdit::format())),
@@ -1768,13 +1768,13 @@ private slots:
             QVERIFY(window.findChild<QAction*>(QStringLiteral("systemDates"))->isChecked());
             check(window, system);
             // Search finds a date as shown, and as ISO, in either format.
-            auto* model = static_cast<RegisterModel*>(window.findChild<QTableView*>()->model());
+            auto* model = static_cast<RegisterModel*>(window.findChild<RegisterView*>()->model());
             QVERIFY(model->matches(0, system));
             QVERIFY(model->matches(0, iso));
             window.findChild<QAction*>(QStringLiteral("isoDates"))->trigger();
             QCOMPARE(DateEdit::format(), QStringLiteral("yyyy-MM-dd"));
             QVERIFY(model->matches(0, iso));
-            window.findChild<QTableView*>()->setCurrentIndex({});
+            window.findChild<RegisterView*>()->setCurrentIndex({});
             check(window, iso);
         }
         {
@@ -1785,7 +1785,7 @@ private slots:
             QVERIFY(window.findChild<QAction*>(QStringLiteral("isoDates"))->isChecked());
             check(window, iso);
             window.findChild<QAction*>(QStringLiteral("systemDates"))->trigger();
-            window.findChild<QTableView*>()->setCurrentIndex({});
+            window.findChild<RegisterView*>()->setCurrentIndex({});
             check(window, system);
         }
     }
@@ -1829,7 +1829,7 @@ private slots:
         for (const int width : {1920, 1280, 960}) {
             MainWindow window;
             open(window, width);
-            auto* table = window.findChild<QTableView*>();
+            auto* table = window.findChild<RegisterView*>();
             QTRY_VERIFY(table->viewport()->width() > 0);
             const int payee = widthOf(table, RegisterModel::Payee), memo = widthOf(table, RegisterModel::Memo);
             const int least = table->fontMetrics().horizontalAdvance(QStringLiteral("Corner cafe & bak"));
@@ -1851,7 +1851,7 @@ private slots:
         {
             MainWindow window;
             open(window, 1920); // Wide enough for the least widths in any font.
-            auto* table = window.findChild<QTableView*>();
+            auto* table = window.findChild<RegisterView*>();
             category = widthOf(table, RegisterModel::Category) + 40;
             table->horizontalHeader()->resizeSection(RegisterModel::Category, category);
             QCOMPARE(widthOf(table, RegisterModel::Category), category);
@@ -1864,7 +1864,7 @@ private slots:
         {
             MainWindow window;
             open(window, 1920); // Wide enough for the least widths in any font.
-            auto* table = window.findChild<QTableView*>();
+            auto* table = window.findChild<RegisterView*>();
             QCOMPARE(widthOf(table, RegisterModel::Category), category);
             QVERIFY(std::abs(widthOf(table, RegisterModel::Payee) - payeeShare) <= 2);
             // Memo hidden: Payee takes it all.
@@ -1926,7 +1926,7 @@ private slots:
         window.show();
         QVERIFY(QTest::qWaitForWindowActive(&window));
         QVERIFY(window.openLedger(path));
-        auto* table = window.findChild<QTableView*>();
+        auto* table = window.findChild<RegisterView*>();
         auto* model = static_cast<RegisterModel*>(table->model());
         QCOMPARE(window.findChild<QLabel*>(QStringLiteral("registerTitle"))->text(), QStringLiteral("Home"));
         const int row = model->findTransaction(simple);
@@ -2100,7 +2100,7 @@ private slots:
         window.show();
         QVERIFY(QTest::qWaitForWindowActive(&window));
         QVERIFY(window.openLedger(path));
-        auto* table = window.findChild<QTableView*>();
+        auto* table = window.findChild<RegisterView*>();
         auto* model = static_cast<RegisterModel*>(table->model());
         const auto typeInto = [&](int column, const QString& text) {
             table->setCurrentIndex(model->index(model->transactions(), column));
@@ -2188,7 +2188,7 @@ private slots:
         window.show();
         QVERIFY(QTest::qWaitForWindowActive(&window));
         QVERIFY(window.openLedger(path));
-        auto* table = window.findChild<QTableView*>();
+        auto* table = window.findChild<RegisterView*>();
         auto* model = static_cast<RegisterModel*>(table->model());
         const int blank = model->transactions();
         const auto draft = [&](int row, int column, const QVariant& value) {
@@ -2318,7 +2318,7 @@ private slots:
             window.show();
             QVERIFY(QTest::qWaitForWindowActive(&window));
             QVERIFY(window.openLedger(path));
-            auto* table = window.findChild<QTableView*>();
+            auto* table = window.findChild<RegisterView*>();
             auto* model = static_cast<RegisterModel*>(table->model());
             auto* redo = window.findChild<QAction*>(QStringLiteral("redo"));
             const auto field = [] { return qobject_cast<QLineEdit*>(QApplication::focusWidget()); };
@@ -2501,7 +2501,7 @@ private slots:
         window.show();
         QVERIFY(QTest::qWaitForWindowActive(&window));
         QVERIFY(window.openLedger(path));
-        auto* table = window.findChild<QTableView*>();
+        auto* table = window.findChild<RegisterView*>();
         auto* model = static_cast<RegisterModel*>(table->model());
         const auto field = [] { return qobject_cast<QLineEdit*>(QApplication::focusWidget()); };
         const auto keys = [&field]() -> QWidget* {
@@ -2755,7 +2755,7 @@ private slots:
         QVERIFY(window.openLedger(path));
         QCOMPARE(inAccount(3), savings);
         QCOMPARE(inAccount(4), vault);
-        table = window.findChild<QTableView*>();
+        table = window.findChild<RegisterView*>();
         model = static_cast<RegisterModel*>(table->model());
 
         // 6. Only a new transaction is filled: changing an existing one's
@@ -2810,7 +2810,7 @@ private slots:
         window.show();
         QVERIFY(QTest::qWaitForWindowActive(&window));
         QVERIFY(window.openLedger(path));
-        auto* table = window.findChild<QTableView*>();
+        auto* table = window.findChild<RegisterView*>();
         auto* model = table->model();
         auto* title = window.findChild<QLabel*>(QStringLiteral("registerTitle"));
         const auto rowOf = [&model](const QString& payee) {
@@ -2996,7 +2996,7 @@ private slots:
         QTRY_COMPARE(lines("Store"), QStringLiteral("Groceries -3500, Returns 500, Repairs -1000"));
         QVERIFY(window.openLedger({}));
         QVERIFY(window.openLedger(path));
-        table = window.findChild<QTableView*>();
+        table = window.findChild<RegisterView*>();
         model = table->model();
         table->setCurrentIndex(model->index(rowOf(QStringLiteral("Store")), RegisterModel::Payee));
         inSplit([&](QDialog*, QTableWidget* split) {
@@ -3086,7 +3086,7 @@ private slots:
         save->click();
         QTRY_VERIFY(dialog.isNull());
         QVERIFY(window.windowTitle().contains(QStringLiteral("Résumé.hasten")));
-        auto* table = window.findChild<QTableView*>();
+        auto* table = window.findChild<RegisterView*>();
         QCOMPARE(table->model()->rowCount(), 2); // And the blank row.
         QCOMPARE(table->model()->index(0, 8).data().toString(), QStringLiteral("12.34"));
         // The ledger reopens on the account last viewed in it.
@@ -3229,7 +3229,7 @@ private slots:
         QVERIFY(QTest::qWaitForWindowActive(&window));
         auto* dock = window.findChild<QDockWidget*>();
         auto* accounts = window.findChild<QTreeWidget*>();
-        auto* table = window.findChild<QTableView*>();
+        auto* table = window.findChild<RegisterView*>();
         QVERIFY(dock && accounts && table);
         QCOMPARE(window.dockWidgetArea(dock), Qt::LeftDockWidgetArea);
         QCOMPARE(accounts->currentItem()->text(0), QStringLiteral("Checking"));
@@ -4383,6 +4383,24 @@ private slots:
         QVERIFY(list->item(0, 3)->text().contains(QStringLiteral("Cafe")));
         QVERIFY(!window.findChild<QPushButton*>(QStringLiteral("acceptDownload"))->isEnabled());
         QVERIFY(!window.findChild<QPushButton*>(QStringLiteral("ignoreDownload"))->isEnabled());
+        QTimer resolve;
+        resolve.callOnTimeout([&] {
+            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            auto* latest = dialog->findChild<QPushButton*>(QStringLiteral("useLatestConflict"));
+            if (!latest) {
+                dialog->reject();
+                return;
+            }
+            QVERIFY(dialog->findChild<QTableWidget*>(QStringLiteral("conflictVersions"))->rowCount() == 2);
+            latest->click();
+        });
+        resolve.start(10);
+        list->setCurrentCell(0, 0);
+        window.findChild<QPushButton*>(QStringLiteral("reviewDownloadConflict"))->click();
+        QTRY_COMPARE(db.queryInt("SELECT amount FROM effective_feed_item WHERE id=1"), -500);
+        QCOMPARE(db.queryInt("SELECT resolved FROM feed_conflict"), 1);
+        QVERIFY(!list->item(0, 3)->text().contains(QStringLiteral("Needs review")));
     }
 
     void duplicateDownload()
@@ -4407,6 +4425,8 @@ private slots:
                 if (auto* box = qobject_cast<QMessageBox*>(dialog);
                     box && box->windowTitle() == QStringLiteral("Possible duplicate") && questions < 2)
                     box->button(++questions == 1 ? QMessageBox::No : QMessageBox::Yes)->click();
+                else if (auto* payee = dialog->findChild<QLineEdit*>(QStringLiteral("acceptDownloadPayee")))
+                    QTest::keyClick(payee, Qt::Key_Return);
                 else
                     dialog->reject();
             }
@@ -4460,6 +4480,13 @@ private slots:
                 QVERIFY(!reject->isVisible() && !all->isEnabled());
                 QCOMPARE(db.queryInt("SELECT count(*) FROM txn"), 0);
             } else {
+                QTimer confirm;
+                confirm.callOnTimeout([&] {
+                    auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+                    if (box && box->windowTitle() == QStringLiteral("Accept all downloads"))
+                        box->button(QMessageBox::Yes)->click();
+                });
+                confirm.start(10);
                 QTest::keyClick(all, Qt::Key_Space);
                 QCOMPARE(db.queryInt("SELECT count(*) FROM feed_match"), 2);
             }
@@ -4656,7 +4683,8 @@ private slots:
         }, core::Ledger::Mode::Bulk);
         MainWindow window;
         QString unexpected;
-        bool picked = false, edited = false;
+        bool picked = false, edited = false, acceptedDetails = false, amountWarningShown = false;
+        bool acceptDateUsesPreference = false;
         QTimer poll;
         poll.callOnTimeout([&] {
             auto* box = qobject_cast<QDialog*>(QApplication::activeModalWidget());
@@ -4670,11 +4698,25 @@ private slots:
             if (auto* candidates = box->findChild<QListWidget*>(QStringLiteral("matchCandidates"))) {
                 picked = candidates->count() == 1 && candidates->currentItem()->text().contains(QStringLiteral("My entry"));
                 QTest::keyClick(candidates, Qt::Key_Return);
-            } else if (auto* field = box->findChild<QLineEdit*>(QStringLiteral("rulePayee"))) {
-                edited = field->text() == QStringLiteral("My shop");
-                field->selectAll();
-                QTest::keyClicks(field, QStringLiteral("Another shop"));
+            } else if (auto* field = box->findChild<QLineEdit*>(QStringLiteral("acceptDownloadPayee"))) {
+                acceptedDetails = field->text() == QStringLiteral("My shop");
+                auto* amount = box->findChild<QLineEdit*>(QStringLiteral("acceptDownloadAmount"));
+                auto* warning = box->findChild<QLabel*>(QStringLiteral("acceptDownloadAmountWarning"));
+                auto* destination = box->findChild<QComboBox*>(QStringLiteral("acceptDownloadDestinationType"));
+                auto* category = box->findChild<QComboBox*>(QStringLiteral("acceptDownloadCategory"));
+                auto* transfer = box->findChild<QComboBox*>(QStringLiteral("acceptDownloadTransferAccount"));
+                auto* day = box->findChild<DateEdit*>(QStringLiteral("acceptDownloadDate"));
+                acceptDateUsesPreference = day && day->text() == QDate(2026, 1, 1).toString(DateEdit::format());
+                if (amount && warning && destination && category && transfer) {
+                    amount->setText(QStringLiteral("-4.50"));
+                    amountWarningShown = warning->isVisible();
+                }
                 QTest::keyClick(field, Qt::Key_Return);
+            } else if (auto* ruleField = box->findChild<QLineEdit*>(QStringLiteral("rulePayee"))) {
+                edited = ruleField->text() == QStringLiteral("My shop");
+                ruleField->selectAll();
+                QTest::keyClicks(ruleField, QStringLiteral("Another shop"));
+                QTest::keyClick(ruleField, Qt::Key_Return);
             } else {
                 unexpected = box->windowTitle();
                 box->reject();
@@ -4691,6 +4733,23 @@ private slots:
         QCOMPARE(list->rowCount(), 2);
         QCOMPARE(list->item(0, 1)->text(), QStringLiteral("Shop"));
         QVERIFY(list->item(0, 1)->toolTip().contains(QStringLiteral("SQ *SHOP")));
+        auto* search = window.findChild<QLineEdit*>(QStringLiteral("downloadFilter"));
+        QVERIFY(search);
+        search->setText(QStringLiteral("Cafe"));
+        QCOMPARE(list->isRowHidden(0), true);
+        QCOMPARE(list->isRowHidden(1), false);
+        search->clear();
+        list->setCurrentCell(1, 0);
+        const auto selectedId = list->item(1, 0)->data(Qt::UserRole);
+        window.findChild<DownloadPanel*>()->filterChanged();
+        QCOMPARE(list->item(list->currentRow(), 0)->data(Qt::UserRole), selectedId);
+        list->sortItems(0, Qt::DescendingOrder);
+        const auto descendingId = list->item(0, 0)->data(Qt::UserRole);
+        window.findChild<DownloadPanel*>()->filterChanged();
+        QCOMPARE(list->horizontalHeader()->sortIndicatorOrder(), Qt::DescendingOrder);
+        QCOMPARE(list->item(list->currentRow(), 0)->data(Qt::UserRole), descendingId);
+        list->sortItems(0, Qt::AscendingOrder);
+        list->setCurrentCell(0, 0);
         window.findChild<QAction*>(QStringLiteral("focusDownloads"))->trigger();
         QTRY_VERIFY(list->hasFocus());
         QTest::keyClick(list, Qt::Key_Tab);
@@ -4708,11 +4767,14 @@ private slots:
         press("ignoreDownload"); // Restore
         QCOMPARE(list->rowCount(), 2);
         press("acceptDownload");
+        QVERIFY(acceptedDetails);
+        QVERIFY(amountWarningShown);
+        QVERIFY(acceptDateUsesPreference);
         QCOMPARE(db.queryInt("SELECT count(*) FROM txn WHERE payee='My shop' AND cleared=1"), 1);
         QCOMPARE(list->rowCount(), 1);
         auto* model = static_cast<RegisterModel*>(table->model());
         QVERIFY(model->line(0).matched);
-        QTest::keyClick(table, Qt::Key_Z, Qt::ControlModifier);
+        window.findChild<QAction*>(QStringLiteral("undo"))->trigger();
         QTRY_COMPARE(list->rowCount(), 2);
         QCOMPARE(db.queryInt("SELECT count(*) FROM txn"), 1);
         list->setCurrentCell(1, 0);
@@ -4730,6 +4792,10 @@ private slots:
         window.findChild<QAction*>(QStringLiteral("editRenameRules"))->trigger();
         QVERIFY(edited);
         QCOMPARE(db.queryInt("SELECT count(*) FROM rename_rule WHERE payee='Another shop'"), 1);
+        window.findChild<QPushButton*>(QStringLiteral("finishDownloadReview"))->click();
+        QVERIFY(!window.findChild<DownloadPanel*>()->isVisible());
+        window.findChild<QAction*>(QStringLiteral("focusDownloads"))->trigger();
+        QVERIFY(window.findChild<DownloadPanel*>()->isVisible());
         QVERIFY2(unexpected.isEmpty(), qPrintable(unexpected));
     }
 

@@ -36,21 +36,12 @@ std::chrono::sys_days dayOf(const std::string& iso)
 // YYYY-MM-DD naming a day that exists, leap days included.
 bool realDate(const std::string& iso)
 {
-    if (iso.size() != 10 || iso[4] != '-' || iso[7] != '-')
-        return false;
-    for (std::size_t i = 0; i < iso.size(); ++i)
-        if (i != 4 && i != 7 && !std::isdigit(static_cast<unsigned char>(iso[i])))
-            return false;
-    const std::chrono::year_month_day day{std::chrono::year{std::stoi(iso.substr(0, 4))},
-                                          std::chrono::month{static_cast<unsigned>(std::stoi(iso.substr(5, 2)))},
-                                          std::chrono::day{static_cast<unsigned>(std::stoi(iso.substr(8, 2)))}};
-    return day.ok();
+    return parseIsoDate(iso).has_value();
 }
 
 bool validIso(const std::string& iso)
 {
-    return iso.size() == 10 && iso[4] == '-' && iso[7] == '-' &&
-           std::all_of(iso.begin(), iso.end(), [](char c) { return c == '-' || std::isdigit(static_cast<unsigned char>(c)); });
+    return parseIsoDate(iso).has_value();
 }
 
 std::optional<std::string> reconciledThrough(Database& db, std::int64_t accountId, const std::string& today)
@@ -97,7 +88,7 @@ std::size_t storeItems(Database& db, const FeedBatch& batch, std::chrono::system
         "ON CONFLICT(account_id, provider, provider_txn_id) DO NOTHING");
     auto conflict = db.prepare(
         "INSERT INTO feed_conflict(feed_item_id,external_account_id,posted,amount,description,raw,received) "
-        "SELECT id,?8,?4,?5,?6,?7,?9 FROM feed_item WHERE account_id=?1 AND provider=?2 AND provider_txn_id=?3 "
+        "SELECT id,?8,?4,?5,?6,?7,?9 FROM effective_feed_item WHERE account_id=?1 AND provider=?2 AND provider_txn_id=?3 "
         "AND (posted<>?4 OR amount<>?5 OR description<>?6 OR external_account_id<>?8) ON CONFLICT DO NOTHING");
     const auto received = isoUtc(when);
     const std::string today = received.substr(0, 10);
@@ -121,26 +112,21 @@ std::size_t storeItems(Database& db, const FeedBatch& batch, std::chrono::system
         for (const auto& item : account.items) {
             if (item.transactionId.empty())
                 throw std::invalid_argument("Missing feed transaction ID");
-            // A ten-character date must be a real calendar day before the cutoff looks at it,
-            // or an impossible one before the cutoff would be skipped without a word. Other
-            // malformed text reaches the table's CHECK, which refuses it.
-            if (item.posted.size() == start.size()) {
-                if (!realDate(item.posted))
-                    throw std::invalid_argument("A downloaded transaction has a date that isn't a real day.");
-                if (item.posted < start) { // Dates are YYYY-MM-DD, so text order is date order.
-                    if (stats) {
-                        auto point = reconciled.find(accountId);
-                        if (point == reconciled.end())
-                            point = reconciled.emplace(accountId, reconciledThrough(db, accountId, today)).first;
-                        if (item.posted >= reach && (!point->second || item.posted > *point->second)) {
-                            auto& skipped = stats->skippedByAccount[accountId];
-                            ++skipped.count;
-                            if (skipped.earliestDate.empty() || item.posted < skipped.earliestDate)
-                                skipped.earliestDate = item.posted;
-                        }
+            if (!realDate(item.posted))
+                throw std::invalid_argument("A downloaded transaction has a date that isn't a real YYYY-MM-DD day.");
+            if (item.posted < start) { // Dates are YYYY-MM-DD, so text order is date order.
+                if (stats) {
+                    auto point = reconciled.find(accountId);
+                    if (point == reconciled.end())
+                        point = reconciled.emplace(accountId, reconciledThrough(db, accountId, today)).first;
+                    if (item.posted >= reach && (!point->second || item.posted > *point->second)) {
+                        auto& skipped = stats->skippedByAccount[accountId];
+                        ++skipped.count;
+                        if (skipped.earliestDate.empty() || item.posted < skipped.earliestDate)
+                            skipped.earliestDate = item.posted;
                     }
-                    continue;
                 }
+                continue;
             }
             // A corrected local link must not re-import an already matched
             // transaction from the same provider account under its new
@@ -208,10 +194,10 @@ std::vector<FeedRequest> feedRequests(Database& db, Date today)
     const auto reach = end - days{kSimpleFinReachDays - 1};
     std::vector<FeedRequest> requests;
     auto q = db.prepare("SELECT c.id,c.kind,c.credential_name,c.name,max(f.posted),"
-                        "min(CASE WHEN NOT EXISTS (SELECT 1 FROM feed_item gap WHERE gap.provider=l.provider "
+                        "min(CASE WHEN NOT EXISTS (SELECT 1 FROM effective_feed_item gap WHERE gap.provider=l.provider "
                         "AND gap.account_id=l.account_id AND gap.posted>=l.start_date) THEN l.start_date END) "
                         "FROM feed_connection c LEFT JOIN feed_link l ON l.provider=c.id "
-                        "LEFT JOIN feed_item f ON f.provider=c.id AND f.account_id=l.account_id "
+                        "LEFT JOIN effective_feed_item f ON f.provider=c.id AND f.account_id=l.account_id "
                         "WHERE c.disconnected IS NULL GROUP BY c.id ORDER BY c.created DESC,c.rowid DESC");
     while (q.step()) {
         auto start = end - days{kSimpleFinWindowDays - 1};
@@ -351,8 +337,8 @@ FeedLinkPreview previewFeedLinkChange(Database& db, const std::string& provider,
     }
     auto counts = db.prepare("SELECT sum(CASE WHEN m.feed_item_id IS NULL THEN 1 ELSE 0 END), "
                              "sum(CASE WHEN m.feed_item_id IS NOT NULL THEN 1 ELSE 0 END), "
-                             "sum(CASE WHEN EXISTS(SELECT 1 FROM feed_conflict c WHERE c.feed_item_id=f.id) THEN 1 ELSE 0 END) "
-                             "FROM feed_item f LEFT JOIN feed_match m ON m.feed_item_id=f.id "
+                             "sum(CASE WHEN EXISTS(SELECT 1 FROM feed_conflict c WHERE c.feed_item_id=f.id AND c.resolved=0) THEN 1 ELSE 0 END) "
+                             "FROM effective_feed_item f LEFT JOIN feed_match m ON m.feed_item_id=f.id "
                              "WHERE f.provider=?1 AND f.account_id=?2");
     // A replacement ID may leave earlier downloads tagged with the old ID;
     // they still belong to the link's local account for the preview.

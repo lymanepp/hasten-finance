@@ -32,5 +32,8 @@ std::optional<Date> applyDateKey(char key, Date date, Date today);
 // year (in month-first order). Two-digit years are taken as the nearest year
 // from 80 years ago to 20 years ahead. Separators may be / - . or a space.
 std::optional<Date> parseDate(std::string_view text, DateOrder order, Date context, Date today);
+// Parses the canonical date representation used at core/storage boundaries.
+// User-facing date preferences are applied by the UI before values reach core.
+std::optional<Date> parseIsoDate(std::string_view text);
 
 } // namespace core

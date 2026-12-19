@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "core/download.h"
 #include "core/entry.h"
+#include "core/dates.h"
 
 #include <algorithm>
 #include <limits>
@@ -179,6 +180,8 @@ std::int64_t saveEntry(Ledger& ledger, const Entry& entry)
 {
     std::int64_t id = entry.id;
     ledger.write([&](Database& db) {
+        if (!parseIsoDate(entry.date))
+            throw std::invalid_argument("A transaction date must be a valid YYYY-MM-DD date.");
         if (entry.line && entry.lines)
             throw std::runtime_error("A transaction is saved with one line or with all its lines, not both.");
         std::vector<EntryLine> given = entry.lines ? *entry.lines : std::vector<EntryLine>{};

@@ -188,9 +188,9 @@ std::vector<ItemSuggestion> accountMatches(Database& db, std::int64_t accountId)
     // The items to suggest for.
     std::vector<Item> items;
     {
-        Statement q = db.prepare("SELECT f.id, f.posted, f.amount, f.description FROM feed_item f "
+        Statement q = db.prepare("SELECT f.id, f.posted, f.amount, f.description FROM effective_feed_item f "
                                  "WHERE f.account_id = ?1 AND NOT EXISTS (SELECT 1 FROM feed_match m WHERE m.feed_item_id = f.id) "
-                                 "AND NOT EXISTS (SELECT 1 FROM feed_conflict c WHERE c.feed_item_id=f.id) "
+                                 "AND NOT EXISTS (SELECT 1 FROM feed_conflict c WHERE c.feed_item_id=f.id AND c.resolved=0) "
                                  "AND NOT EXISTS (SELECT 1 FROM feed_ignore g WHERE g.feed_item_id = f.id) ORDER BY f.posted, f.id");
         q.bind(1, accountId);
         while (q.step()) {
@@ -211,7 +211,7 @@ std::vector<ItemSuggestion> accountMatches(Database& db, std::int64_t accountId)
     std::unordered_set<std::int64_t> taken;
     {
         Statement q = db.prepare("SELECT f.description, f.posted, t.payee, t.date, m.txn_id FROM feed_match m "
-                                 "JOIN feed_item f ON f.id = m.feed_item_id JOIN txn t ON t.id = m.txn_id "
+                                 "JOIN effective_feed_item f ON f.id = m.feed_item_id JOIN txn t ON t.id = m.txn_id "
                                  "WHERE f.account_id = ?1 OR t.account_id = ?1");
         q.bind(1, accountId);
         while (q.step()) {
@@ -458,7 +458,7 @@ std::vector<ItemSuggestion> accountMatches(Database& db, std::int64_t accountId)
     std::map<std::pair<std::int64_t, int>, Candidate> previous;
     if (std::any_of(prepared.begin(), prepared.end(), [](const auto& p) { return p.edges.empty(); })) {
         auto q = db.prepare("SELECT t.id,t.date,t.payee,f.posted,(SELECT sum(amount) FROM split WHERE txn_id=t.id) "
-                            "FROM feed_item f JOIN feed_match m ON m.feed_item_id=f.id JOIN txn t ON t.id=m.txn_id "
+                            "FROM effective_feed_item f JOIN feed_match m ON m.feed_item_id=f.id JOIN txn t ON t.id=m.txn_id "
                             "WHERE t.account_id=?1 AND f.account_id=?1 AND " + kContributes +
                             " AND f.posted BETWEEN ?2 AND ?3 ORDER BY t.id");
         q.bind(1, accountId).bind(2, dateString(firstDay - 3)).bind(3, dateString(lastDay + 3));
@@ -527,11 +527,11 @@ std::vector<ItemSuggestion> suggestMatches(Database& db, std::int64_t accountId)
     // A reconciled transfer cannot be matched again or recreated.
     auto q = db.prepare(R"(
         SELECT f.id,f.account_id,a.name,f.posted,f.description,f.amount
-        FROM feed_item f JOIN account a ON a.id=f.account_id
+        FROM effective_feed_item f JOIN account a ON a.id=f.account_id
         JOIN feed_link l ON l.provider=f.provider AND l.account_id=f.account_id
         WHERE f.amount<>0 AND NOT EXISTS (SELECT 1 FROM feed_match WHERE feed_item_id=f.id)
           AND NOT EXISTS (SELECT 1 FROM feed_ignore WHERE feed_item_id=f.id)
-          AND NOT EXISTS (SELECT 1 FROM feed_conflict WHERE feed_item_id=f.id)
+          AND NOT EXISTS (SELECT 1 FROM feed_conflict WHERE feed_item_id=f.id AND resolved=0)
           AND NOT EXISTS (SELECT 1 FROM review WHERE kind='not_transfer' AND state=CAST(f.id AS TEXT))
           AND NOT EXISTS (SELECT 1 FROM txn t JOIN split s ON s.txn_id=t.id
               WHERE t.account_id=f.account_id AND t.cleared=2 AND t.void=0

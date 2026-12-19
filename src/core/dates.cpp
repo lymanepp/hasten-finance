@@ -129,4 +129,22 @@ std::optional<Date> parseDate(std::string_view text, DateOrder order, Date conte
     return result.ok() ? std::optional(result) : std::nullopt;
 }
 
+std::optional<Date> parseIsoDate(std::string_view text)
+{
+    if (text.size() != 10 || text[4] != '-' || text[7] != '-')
+        return std::nullopt;
+    for (std::size_t i = 0; i < text.size(); ++i)
+        if (i != 4 && i != 7 && (text[i] < '0' || text[i] > '9'))
+            return std::nullopt;
+    const auto number = [&](std::size_t from, std::size_t count) {
+        int value = 0;
+        for (std::size_t i = from; i < from + count; ++i)
+            value = value * 10 + (text[i] - '0');
+        return value;
+    };
+    const Date result{year{number(0, 4)}, month{static_cast<unsigned>(number(5, 2))},
+                      day{static_cast<unsigned>(number(8, 2))}};
+    return result.ok() ? std::optional(result) : std::nullopt;
+}
+
 } // namespace core

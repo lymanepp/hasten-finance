@@ -65,6 +65,8 @@ ReconcileStatement openReconcile(Database& db, std::int64_t account)
 void finish(Ledger& ledger, std::int64_t account, const std::string& date, std::int64_t ending,
             const std::set<std::int64_t>& checked, bool adjust, std::optional<std::int64_t> confirmedAdjustment)
 {
+    if (!parseIsoDate(date))
+        throw std::invalid_argument("A statement date must be a valid YYYY-MM-DD date.");
     ledger.write([&](Database& db) {
         mark(db,account,checked,2);
         auto difference = Money::fromCents(ending) - Money::fromCents(reconciledBalance(db,account));
@@ -154,6 +156,8 @@ std::optional<UnbalancedStatement> unbalancedStatement(Database& db, std::int64_
 
 std::optional<std::int64_t> offeredBalance(Database& db, std::int64_t account, const std::string& date)
 {
+    if (!parseIsoDate(date))
+        return std::nullopt;
     auto q = db.prepare("SELECT b.balance FROM feed_balance b JOIN feed_link l USING(provider,external_account_id) "
                         "WHERE l.account_id=?1 AND b.balance_date=?2 ORDER BY b.provider");
     q.bind(1,account).bind(2,date);
@@ -210,7 +214,7 @@ std::vector<BankBalanceCheck> bankBalanceChecks(Database& db, std::int64_t accou
             )
             SELECT r.id,r.date,r.payee,r.amount,f.id,f.posted,f.description
             FROM reg r JOIN feed_match m ON m.txn_id=r.id
-            JOIN feed_item f ON f.id=m.feed_item_id
+            JOIN effective_feed_item f ON f.id=m.feed_item_id
             JOIN feed_link l ON l.account_id=r.account_id
                  AND l.provider=f.provider
             WHERE f.amount=r.amount
@@ -238,7 +242,7 @@ std::vector<BankBalanceCheck> bankBalanceChecks(Database& db, std::int64_t accou
         }
 
         if (check.bank!=check.registerBalance) {
-            auto pending = db.prepare("SELECT posted,description,amount FROM feed_item f WHERE account_id=?1 "
+            auto pending = db.prepare("SELECT posted,description,amount FROM effective_feed_item f WHERE account_id=?1 "
                 "AND provider=?2 AND posted BETWEEN ?3 AND ?4 "
                 "AND NOT EXISTS(SELECT 1 FROM feed_match WHERE feed_item_id=f.id) "
                 "AND NOT EXISTS(SELECT 1 FROM feed_ignore WHERE feed_item_id=f.id) ORDER BY posted,id");
@@ -247,7 +251,7 @@ std::vector<BankBalanceCheck> bankBalanceChecks(Database& db, std::int64_t accou
                 check.pending.push_back(pending.text(0)+" "+pending.text(1)+" "+Money::fromCents(pending.integer(2)).toString());
             auto unmatched = db.prepare("SELECT t.date,t.payee,coalesce(sum(s.amount),0) FROM txn t "
                 "LEFT JOIN split s ON s.txn_id=t.id WHERE t.account_id=?1 AND t.void=0 AND t.cleared<>0 "
-                "AND t.date BETWEEN ?2 AND ?3 AND NOT EXISTS(SELECT 1 FROM feed_match m JOIN feed_item f "
+                "AND t.date BETWEEN ?2 AND ?3 AND NOT EXISTS(SELECT 1 FROM feed_match m JOIN effective_feed_item f "
                 "ON f.id=m.feed_item_id WHERE m.txn_id=t.id AND f.provider=?4 AND f.posted BETWEEN ?2 AND ?3) "
                 "GROUP BY t.id ORDER BY t.date,t.id");
             unmatched.bind(1,account).bind(2,q.text(2)).bind(3,check.date).bind(4,q.text(3));

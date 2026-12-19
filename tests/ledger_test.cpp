@@ -166,6 +166,15 @@ void testEntries()
     }
     check(refused && db.queryInt("SELECT count(*) FROM txn WHERE payee = 'Corner Grocer' AND date = '2024-05-02'") == 1,
           "an impossible date is refused and the transaction is unchanged");
+    entry.date = "2024-5-2";
+    refused = false;
+    try {
+        core::saveEntry(ledger, entry);
+    } catch (const std::exception&) {
+        refused = true;
+    }
+    check(refused && db.queryInt("SELECT count(*) FROM txn WHERE payee = 'Corner Grocer' AND date = '2024-05-02'") == 1,
+          "a noncanonical date is refused and the transaction is unchanged");
 
     // An existing transfer's memo changes without touching its other side.
     ledger.write([](Database& d) { addTransfer(d, -10000, 10000); });
@@ -980,7 +989,8 @@ void testEarlySixUpgrade()
         db.exec("DROP TRIGGER feed_link_move_pending_insert; DROP TRIGGER feed_link_move_pending_update; "
                 "DROP TRIGGER feed_link_unlink_pending; DROP TABLE feed_link_pending_origin; "
                 "DROP TABLE feed_account_snapshot; DROP TABLE feed_sync_failure;"
-                "DROP TABLE feed_conflict; ALTER TABLE feed_item DROP COLUMN external_account_id;"
+                "DROP VIEW effective_feed_item; DROP TABLE feed_item_review; DROP TABLE feed_conflict; "
+                "ALTER TABLE feed_item DROP COLUMN external_account_id;"
                 "DROP TRIGGER release_void_download; DROP TABLE feed_match_state; DROP INDEX feed_match_txn;"
                 "DROP TABLE feed_connection; DROP TABLE feed_sync; DROP TABLE feed_balance; DROP TABLE feed_account_ignore; DROP TABLE feed_link; DROP TABLE feed_ignore; DROP TABLE rename_rule; PRAGMA user_version = 6");
         std::vector<std::string> triggers;
@@ -1004,7 +1014,7 @@ void testEarlySixUpgrade()
         Ledger ledger(db);
         check(fs::exists(fs::path(path.string() + ".before-upgrade-6")), "an early version 6 ledger is backed up first");
         check(db.queryInt("SELECT count(*) FROM pragma_table_info('outside_delete') WHERE name = 'row_id'") == 0
-                  && db.queryInt("SELECT count(*) FROM sqlite_schema WHERE type = 'trigger' AND name GLOB '*_outside_delete'") == 21
+                  && db.queryInt("SELECT count(*) FROM sqlite_schema WHERE type = 'trigger' AND name GLOB '*_outside_delete'") == 23
                   && db.queryInt("PRAGMA user_version") == core::kSchemaVersion,
               "and converted to whole keys, every trigger in place");
         check(db.queryInt("SELECT count(*) FROM outside_delete WHERE (table_name, row_key) IN "
