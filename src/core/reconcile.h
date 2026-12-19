@@ -23,6 +23,7 @@ struct ReconcileStatement {
 
 std::int64_t reconciledBalance(Database& db, std::int64_t account);
 ReconcileStatement openReconcile(Database& db, std::int64_t account);
+// `date` is canonical YYYY-MM-DD; the UI formats and parses it by preference.
 void finish(Ledger& ledger, std::int64_t account, const std::string& date, std::int64_t ending,
             const std::set<std::int64_t>& checked, bool adjust = false,
             std::optional<std::int64_t> confirmedAdjustment = std::nullopt);
@@ -52,6 +53,7 @@ struct BankBalanceCheck {
     std::vector<std::string> pending, unmatched;
 };
 std::vector<BankBalanceCheck> bankBalanceChecks(Database& db, std::int64_t account, bool latestOnly = false);
+// `date` is canonical YYYY-MM-DD.
 std::optional<std::int64_t> offeredBalance(Database& db, std::int64_t account, const std::string& date);
 
 } // namespace core

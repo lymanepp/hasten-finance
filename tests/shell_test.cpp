@@ -4684,6 +4684,7 @@ private slots:
         MainWindow window;
         QString unexpected;
         bool picked = false, edited = false, acceptedDetails = false, amountWarningShown = false;
+        bool acceptDateUsesPreference = false;
         QTimer poll;
         poll.callOnTimeout([&] {
             auto* box = qobject_cast<QDialog*>(QApplication::activeModalWidget());
@@ -4704,6 +4705,8 @@ private slots:
                 auto* destination = box->findChild<QComboBox*>(QStringLiteral("acceptDownloadDestinationType"));
                 auto* category = box->findChild<QComboBox*>(QStringLiteral("acceptDownloadCategory"));
                 auto* transfer = box->findChild<QComboBox*>(QStringLiteral("acceptDownloadTransferAccount"));
+                auto* day = box->findChild<DateEdit*>(QStringLiteral("acceptDownloadDate"));
+                acceptDateUsesPreference = day && day->text() == QDate(2026, 1, 1).toString(DateEdit::format());
                 if (amount && warning && destination && category && transfer) {
                     amount->setText(QStringLiteral("-4.50"));
                     amountWarningShown = warning->isVisible();
@@ -4766,6 +4769,7 @@ private slots:
         press("acceptDownload");
         QVERIFY(acceptedDetails);
         QVERIFY(amountWarningShown);
+        QVERIFY(acceptDateUsesPreference);
         QCOMPARE(db.queryInt("SELECT count(*) FROM txn WHERE payee='My shop' AND cleared=1"), 1);
         QCOMPARE(list->rowCount(), 1);
         auto* model = static_cast<RegisterModel*>(table->model());

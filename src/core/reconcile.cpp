@@ -65,6 +65,8 @@ ReconcileStatement openReconcile(Database& db, std::int64_t account)
 void finish(Ledger& ledger, std::int64_t account, const std::string& date, std::int64_t ending,
             const std::set<std::int64_t>& checked, bool adjust, std::optional<std::int64_t> confirmedAdjustment)
 {
+    if (!parseIsoDate(date))
+        throw std::invalid_argument("A statement date must be a valid YYYY-MM-DD date.");
     ledger.write([&](Database& db) {
         mark(db,account,checked,2);
         auto difference = Money::fromCents(ending) - Money::fromCents(reconciledBalance(db,account));
@@ -154,6 +156,8 @@ std::optional<UnbalancedStatement> unbalancedStatement(Database& db, std::int64_
 
 std::optional<std::int64_t> offeredBalance(Database& db, std::int64_t account, const std::string& date)
 {
+    if (!parseIsoDate(date))
+        return std::nullopt;
     auto q = db.prepare("SELECT b.balance FROM feed_balance b JOIN feed_link l USING(provider,external_account_id) "
                         "WHERE l.account_id=?1 AND b.balance_date=?2 ORDER BY b.provider");
     q.bind(1,account).bind(2,date);

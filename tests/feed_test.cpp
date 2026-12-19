@@ -73,7 +73,7 @@ int main()
     try {
         core::storeFeed(db, batch2);
         return 6;
-    } catch (const core::DatabaseError&) {
+    } catch (const std::invalid_argument&) {
     }
     // Impossible ten-character dates are refused on both sides of the cutoff (2026-01-02), whole.
     for (const char* impossible : {"2025-13-01", "2026-02-30", "2026-02-29", "2026-00-10", "2026-04-31", "abcd-ef-gh"}) {

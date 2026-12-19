@@ -56,6 +56,8 @@ void statement()
     CHECK(open.candidates[0].amount==-150 && open.candidates[1].date=="2026-02-01");
     CHECK(!core::unbalancedStatement(f.db,1));
     CHECK(f.count("SELECT count(*) FROM change_log")==0); // Opening and Cancel.
+    refused([&]{core::finish(f.ledger,1,"2026-1-31",650,{2,3});});
+    CHECK(f.count("SELECT count(*) FROM reconciliation")==0);
     refused([&]{core::finish(f.ledger,1,"2026-01-31",700,{2,3});});
     CHECK(f.count("SELECT cleared FROM txn WHERE id=3")==0);
     refused([&]{core::finish(f.ledger,1,"2026-01-31",650,{2,3,5});});
@@ -122,6 +124,7 @@ void laterAndDownload()
                "INSERT INTO feed_balance VALUES('p','a','2026-01-31',850)");
     },core::Ledger::Mode::Bulk);
     CHECK(core::offeredBalance(f.db,1,"2026-01-31")==850);
+    CHECK(!core::offeredBalance(f.db,1,"2026-1-31"));
     auto checks=core::bankBalanceChecks(f.db,1);
     CHECK(checks.size()==1 && checks[0].bank==checks[0].cleared);
     f.db.exec("UPDATE feed_balance SET balance=840");

@@ -279,8 +279,7 @@ static Id acceptItem(Ledger& ledger, Id item, const std::optional<Id>* expected,
         }
         if (payee.empty())
             throw std::invalid_argument("Enter a payee before accepting this download.");
-        const auto validDate = parseDate(requestedDate, DateOrder::YearMonthDay,
-                                        std::chrono::year{2000}/1/1, std::chrono::year{2000}/1/1);
+        const auto validDate = parseIsoDate(requestedDate);
         if (!validDate || isoDate(*validDate) != requestedDate)
             throw std::invalid_argument("Enter the transaction date as YYYY-MM-DD.");
         const std::string date = isoDate(*validDate);

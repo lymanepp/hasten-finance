@@ -36,21 +36,12 @@ std::chrono::sys_days dayOf(const std::string& iso)
 // YYYY-MM-DD naming a day that exists, leap days included.
 bool realDate(const std::string& iso)
 {
-    if (iso.size() != 10 || iso[4] != '-' || iso[7] != '-')
-        return false;
-    for (std::size_t i = 0; i < iso.size(); ++i)
-        if (i != 4 && i != 7 && !std::isdigit(static_cast<unsigned char>(iso[i])))
-            return false;
-    const std::chrono::year_month_day day{std::chrono::year{std::stoi(iso.substr(0, 4))},
-                                          std::chrono::month{static_cast<unsigned>(std::stoi(iso.substr(5, 2)))},
-                                          std::chrono::day{static_cast<unsigned>(std::stoi(iso.substr(8, 2)))}};
-    return day.ok();
+    return parseIsoDate(iso).has_value();
 }
 
 bool validIso(const std::string& iso)
 {
-    return iso.size() == 10 && iso[4] == '-' && iso[7] == '-' &&
-           std::all_of(iso.begin(), iso.end(), [](char c) { return c == '-' || std::isdigit(static_cast<unsigned char>(c)); });
+    return parseIsoDate(iso).has_value();
 }
 
 std::optional<std::string> reconciledThrough(Database& db, std::int64_t accountId, const std::string& today)
@@ -121,26 +112,21 @@ std::size_t storeItems(Database& db, const FeedBatch& batch, std::chrono::system
         for (const auto& item : account.items) {
             if (item.transactionId.empty())
                 throw std::invalid_argument("Missing feed transaction ID");
-            // A ten-character date must be a real calendar day before the cutoff looks at it,
-            // or an impossible one before the cutoff would be skipped without a word. Other
-            // malformed text reaches the table's CHECK, which refuses it.
-            if (item.posted.size() == start.size()) {
-                if (!realDate(item.posted))
-                    throw std::invalid_argument("A downloaded transaction has a date that isn't a real day.");
-                if (item.posted < start) { // Dates are YYYY-MM-DD, so text order is date order.
-                    if (stats) {
-                        auto point = reconciled.find(accountId);
-                        if (point == reconciled.end())
-                            point = reconciled.emplace(accountId, reconciledThrough(db, accountId, today)).first;
-                        if (item.posted >= reach && (!point->second || item.posted > *point->second)) {
-                            auto& skipped = stats->skippedByAccount[accountId];
-                            ++skipped.count;
-                            if (skipped.earliestDate.empty() || item.posted < skipped.earliestDate)
-                                skipped.earliestDate = item.posted;
-                        }
+            if (!realDate(item.posted))
+                throw std::invalid_argument("A downloaded transaction has a date that isn't a real YYYY-MM-DD day.");
+            if (item.posted < start) { // Dates are YYYY-MM-DD, so text order is date order.
+                if (stats) {
+                    auto point = reconciled.find(accountId);
+                    if (point == reconciled.end())
+                        point = reconciled.emplace(accountId, reconciledThrough(db, accountId, today)).first;
+                    if (item.posted >= reach && (!point->second || item.posted > *point->second)) {
+                        auto& skipped = stats->skippedByAccount[accountId];
+                        ++skipped.count;
+                        if (skipped.earliestDate.empty() || item.posted < skipped.earliestDate)
+                            skipped.earliestDate = item.posted;
                     }
-                    continue;
                 }
+                continue;
             }
             // A corrected local link must not re-import an already matched
             // transaction from the same provider account under its new

@@ -166,6 +166,15 @@ void testEntries()
     }
     check(refused && db.queryInt("SELECT count(*) FROM txn WHERE payee = 'Corner Grocer' AND date = '2024-05-02'") == 1,
           "an impossible date is refused and the transaction is unchanged");
+    entry.date = "2024-5-2";
+    refused = false;
+    try {
+        core::saveEntry(ledger, entry);
+    } catch (const std::exception&) {
+        refused = true;
+    }
+    check(refused && db.queryInt("SELECT count(*) FROM txn WHERE payee = 'Corner Grocer' AND date = '2024-05-02'") == 1,
+          "a noncanonical date is refused and the transaction is unchanged");
 
     // An existing transfer's memo changes without touching its other side.
     ledger.write([](Database& d) { addTransfer(d, -10000, 10000); });

@@ -46,6 +46,11 @@ int main()
 {
     const Date mid = 2024y / March / 15;
 
+    expect(core::parseIsoDate("2026-02-03"), 2026y / February / 3, "parse canonical ISO date");
+    expect(core::parseIsoDate("2026-2-3"), std::nullopt, "reject unpadded ISO date");
+    expect(core::parseIsoDate("5"), std::nullopt, "reject preference-format date at core boundary");
+    expect(core::parseIsoDate("2026-02-31"), std::nullopt, "reject impossible ISO date");
+
     key('+', mid, 2024y / March / 16);
     key('=', 2024y / December / 31, 2025y / January / 1);
     key('-', 2024y / March / 1, 2024y / February / 29);
