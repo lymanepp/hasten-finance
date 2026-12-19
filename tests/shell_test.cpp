@@ -4683,7 +4683,7 @@ private slots:
         }, core::Ledger::Mode::Bulk);
         MainWindow window;
         QString unexpected;
-        bool picked = false, edited = false, acceptedDetails = false;
+        bool picked = false, edited = false, acceptedDetails = false, amountWarningShown = false;
         QTimer poll;
         poll.callOnTimeout([&] {
             auto* box = qobject_cast<QDialog*>(QApplication::activeModalWidget());
@@ -4699,6 +4699,15 @@ private slots:
                 QTest::keyClick(candidates, Qt::Key_Return);
             } else if (auto* field = box->findChild<QLineEdit*>(QStringLiteral("acceptDownloadPayee"))) {
                 acceptedDetails = field->text() == QStringLiteral("My shop");
+                auto* amount = box->findChild<QLineEdit*>(QStringLiteral("acceptDownloadAmount"));
+                auto* warning = box->findChild<QLabel*>(QStringLiteral("acceptDownloadAmountWarning"));
+                auto* destination = box->findChild<QComboBox*>(QStringLiteral("acceptDownloadDestinationType"));
+                auto* category = box->findChild<QComboBox*>(QStringLiteral("acceptDownloadCategory"));
+                auto* transfer = box->findChild<QComboBox*>(QStringLiteral("acceptDownloadTransferAccount"));
+                if (amount && warning && destination && category && transfer) {
+                    amount->setText(QStringLiteral("-4.50"));
+                    amountWarningShown = warning->isVisible();
+                }
                 QTest::keyClick(field, Qt::Key_Return);
             } else if (auto* ruleField = box->findChild<QLineEdit*>(QStringLiteral("rulePayee"))) {
                 edited = ruleField->text() == QStringLiteral("My shop");
@@ -4756,6 +4765,7 @@ private slots:
         QCOMPARE(list->rowCount(), 2);
         press("acceptDownload");
         QVERIFY(acceptedDetails);
+        QVERIFY(amountWarningShown);
         QCOMPARE(db.queryInt("SELECT count(*) FROM txn WHERE payee='My shop' AND cleared=1"), 1);
         QCOMPARE(list->rowCount(), 1);
         auto* model = static_cast<RegisterModel*>(table->model());

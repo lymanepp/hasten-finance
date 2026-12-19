@@ -147,7 +147,7 @@ bool DownloadPanel::reviewConflict(core::Ledger& ledger, qint64 item)
     dialog.setWindowTitle(tr("Review downloaded versions"));
     auto* layout = new QVBoxLayout(&dialog);
     auto* explanation = new QLabel(row->matchedTxn
-        ? tr("Current values are shown first. This download is matched to transaction #%1. Use latest releases the match and keeps the ledger transaction unchanged.%2")
+        ? tr("Current values are shown first. This download is matched to transaction #%1. Use latest releases the match and leaves the ledger transaction in place. Accepting this download afterward can create a duplicate.%2")
             .arg(*row->matchedTxn).arg(row->matchedReconciled ? tr(" The transaction is reconciled, so Use latest is unavailable.") : QString())
         : tr("Current values are shown first. Choose whether to keep them or use the latest provider version."));
     explanation->setWordWrap(true);
@@ -209,6 +209,10 @@ std::optional<core::AcceptanceDetails> DownloadPanel::editAcceptance(core::Ledge
     day->setDate(QDate::fromString(text(details.date), Qt::ISODate));
     auto* payee = new QLineEdit(text(details.payee));
     auto* amount = new QLineEdit(text(core::Money::fromCents(details.amount).toString()));
+    const auto downloadedAmount = details.amount;
+    auto* amountWarning = new QLabel(tr("Changing the amount from the bank download may cause a balance mismatch."));
+    amountWarning->setObjectName(QStringLiteral("acceptDownloadAmountWarning"));
+    amountWarning->setWordWrap(true);
     auto* memo = new QLineEdit;
     auto* destinationType = new QComboBox;
     destinationType->setObjectName(QStringLiteral("acceptDownloadDestinationType"));
@@ -226,7 +230,7 @@ std::optional<core::AcceptanceDetails> DownloadPanel::editAcceptance(core::Ledge
     category->setCurrentIndex(details.category ? category->findData(qint64(*details.category)) : 0);
     auto* transfer = new QComboBox;
     transfer->setObjectName(QStringLiteral("acceptDownloadTransferAccount"));
-    auto accounts = ledger.database().prepare("SELECT id,name FROM account WHERE id<>?1 ORDER BY name COLLATE NOCASE,id");
+    auto accounts = ledger.database().prepare("SELECT id,name FROM account WHERE id<>?1 AND closed=0 ORDER BY name COLLATE NOCASE,id");
     accounts.bind(1, static_cast<std::int64_t>(account_));
     while (accounts.step())
         transfer->addItem(text(accounts.text(1)), qint64(accounts.integer(0)));
@@ -238,10 +242,17 @@ std::optional<core::AcceptanceDetails> DownloadPanel::editAcceptance(core::Ledge
     form->addRow(tr("Date"), day);
     form->addRow(tr("Payee"), payee);
     form->addRow(tr("Amount"), amount);
+    form->addRow(QString(), amountWarning);
     form->addRow(tr("Memo"), memo);
     form->addRow(tr("Destination"), destinationType);
     form->addRow(tr("Category"), category);
     form->addRow(tr("Transfer to"), transfer);
+    auto updateAmountWarning = [amount, amountWarning, downloadedAmount] {
+        const auto parsed = core::Money::parse(amount->text().trimmed().toStdString());
+        amountWarning->setVisible(parsed && parsed->cents() != downloadedAmount);
+    };
+    connect(amount, &QLineEdit::textChanged, &dialog, updateAmountWarning);
+    updateAmountWarning();
     auto updateDestination = [=] {
         const bool isTransfer = destinationType->currentData().toString() == QStringLiteral("transfer");
         category->setVisible(!isTransfer);

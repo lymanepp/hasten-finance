@@ -364,6 +364,38 @@ void acceptanceDetails()
     f.undo();
     CHECK(f.count("SELECT count(*) FROM txn WHERE id=" + std::to_string(transferTxn)) == 0);
     CHECK(f.count("SELECT count(*) FROM feed_match WHERE feed_item_id=4") == 0);
+
+    details = core::downloadAcceptanceDetails(f.db, 4);
+    details.category = 1;
+    details.transfer = 2;
+    refused([&] { core::acceptReviewed(f.ledger, 4, std::nullopt, details); });
+    details.transfer.reset();
+    details.date = "2026-02-31";
+    refused([&] { core::acceptReviewed(f.ledger, 4, std::nullopt, details); });
+    details = core::downloadAcceptanceDetails(f.db, 4);
+    details.category.reset();
+    details.transfer = 2;
+    f.db.exec("UPDATE account SET closed=1 WHERE id=2");
+    refused([&] { core::acceptReviewed(f.ledger, 4, std::nullopt, details); });
+}
+
+void acceptLatestCanBeAcceptedAgain()
+{
+    Fixture f;
+    const auto originalTxn = core::accept(f.ledger, 3);
+    f.db.prepare("INSERT INTO feed_conflict(feed_item_id,external_account_id,posted,amount,description,raw,received) "
+                 "VALUES(3,'A','2026-01-03',-750,'BAKERY UPDATED','raw','2026-01-03T00:00:00Z')").run();
+    const auto conflicts = core::downloadConflicts(f.db, 1);
+    const auto row = std::find_if(conflicts.begin(), conflicts.end(), [](const auto& c) { return c.feedItemId == 3; });
+    CHECK(row != conflicts.end() && row->matchedTxn == originalTxn);
+    std::vector<std::int64_t> ids;
+    for (const auto& version : row->versions) ids.push_back(version.id);
+    core::useLatestDownload(f.ledger, 3, ids);
+    CHECK(f.count("SELECT count(*) FROM txn WHERE id=" + std::to_string(originalTxn)) == 1);
+    CHECK(f.count("SELECT count(*) FROM feed_match WHERE feed_item_id=3") == 0);
+    const auto duplicateTxn = core::accept(f.ledger, 3);
+    CHECK(duplicateTxn != originalTxn);
+    CHECK(f.count("SELECT count(*) FROM txn WHERE account_id=1") == 2);
 }
 
 void conflictReview()
@@ -488,6 +520,7 @@ int main()
         manualTransfers();
         downloadedItemsMatchExistingEntries();
         acceptanceDetails();
+        acceptLatestCanBeAcceptedAgain();
         conflictReview();
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';

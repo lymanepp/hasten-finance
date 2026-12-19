@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "core/download.h"
 #include "core/description.h"
+#include "core/dates.h"
 #include "core/ledger.h"
 #include "core/matcher.h"
 
 #include <algorithm>
+#include <limits>
 #include <stdexcept>
+#include <unordered_map>
 
 namespace core {
 namespace {
@@ -138,6 +141,7 @@ std::vector<DownloadListItem> downloadedItems(Database& db, Id account)
 std::vector<DownloadConflict> downloadConflicts(Database& db, Id account)
 {
     std::vector<DownloadConflict> result;
+    std::unordered_map<Id, std::size_t> indexByItem;
     auto items = db.prepare("SELECT e.id,e.posted,e.amount,e.description,e.external_account_id,m.txn_id,coalesce(t.cleared,0) "
         "FROM effective_feed_item e JOIN feed_conflict c ON c.feed_item_id=e.id AND c.resolved=0 "
         "LEFT JOIN feed_match m ON m.feed_item_id=e.id LEFT JOIN txn t ON t.id=m.txn_id "
@@ -154,19 +158,24 @@ std::vector<DownloadConflict> downloadConflicts(Database& db, Id account)
             row.matchedTxn = items.integer(5);
             row.matchedReconciled = items.integer(6) == 2;
         }
-        auto versions = db.prepare("SELECT id,posted,amount,description,received,external_account_id FROM feed_conflict "
-            "WHERE feed_item_id=?1 AND resolved=0 ORDER BY received,id");
-        versions.bind(1, row.feedItemId);
-        while (versions.step())
-            row.versions.push_back({versions.integer(0), versions.text(1), versions.text(3), versions.text(4),
-                                    versions.integer(2), versions.text(5)});
+        indexByItem.emplace(row.feedItemId, result.size());
         result.push_back(std::move(row));
+    }
+    auto versions = db.prepare("SELECT c.feed_item_id,c.id,c.posted,c.amount,c.description,c.received,c.external_account_id "
+        "FROM feed_conflict c JOIN effective_feed_item e ON e.id=c.feed_item_id "
+        "WHERE e.account_id=?1 AND c.resolved=0 ORDER BY c.feed_item_id,c.received,c.id");
+    versions.bind(1, account);
+    while (versions.step()) {
+        const auto found = indexByItem.find(versions.integer(0));
+        if (found == indexByItem.end()) continue;
+        result[found->second].versions.push_back({versions.integer(1), versions.text(2), versions.text(4),
+            versions.text(5), versions.integer(3), versions.text(6)});
     }
     return result;
 }
 
 namespace {
-std::string checkedVersionIds(Database& db, Id item, const std::vector<Id>& displayed)
+std::vector<Id> checkedVersionIds(Database& db, Id item, const std::vector<Id>& displayed)
 {
     if (displayed.empty())
         throw std::invalid_argument("Refresh the download conflicts before resolving them.");
@@ -178,28 +187,41 @@ std::string checkedVersionIds(Database& db, Id item, const std::vector<Id>& disp
     std::sort(expected.begin(), expected.end());
     if (std::adjacent_find(expected.begin(), expected.end()) != expected.end() || expected != current)
         throw std::invalid_argument("The downloaded versions changed. Refresh the review list.");
-    std::string ids;
     for (Id id : expected) {
         if (id <= 0) throw std::invalid_argument("Invalid downloaded version.");
-        if (!ids.empty()) ids += ',';
-        ids += std::to_string(id);
     }
-    return ids;
+    return expected;
+}
+
+void resolveVersions(Database& db, Id item, const std::vector<Id>& ids)
+{
+    std::string sql = "UPDATE feed_conflict SET resolved=1 WHERE feed_item_id=?1 AND id IN (";
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        if (i) sql += ',';
+        sql.push_back('?');
+        sql += std::to_string(i + 2);
+    }
+    sql += ')';
+    auto update = db.prepare(sql);
+    update.bind(1, item);
+    for (std::size_t i = 0; i < ids.size(); ++i)
+        update.bind(static_cast<int>(i + 2), ids[i]);
+    update.run();
 }
 } // namespace
 
 void keepCurrentDownload(Ledger& ledger, Id item, const std::vector<Id>& displayedVersions)
 {
     ledger.write([&](Database& db) {
-        const std::string ids = checkedVersionIds(db, item, displayedVersions);
-        db.exec("UPDATE feed_conflict SET resolved=1 WHERE feed_item_id=" + std::to_string(item) + " AND id IN (" + ids + ")");
+        const auto ids = checkedVersionIds(db, item, displayedVersions);
+        resolveVersions(db, item, ids);
     });
 }
 
 void useLatestDownload(Ledger& ledger, Id item, const std::vector<Id>& displayedVersions)
 {
     ledger.write([&](Database& db) {
-        const std::string ids = checkedVersionIds(db, item, displayedVersions);
+        const auto ids = checkedVersionIds(db, item, displayedVersions);
         auto latest = db.prepare("SELECT posted,amount,description FROM feed_conflict WHERE feed_item_id=?1 "
                                  "AND resolved=0 ORDER BY received DESC,id DESC LIMIT 1");
         latest.bind(1, item);
@@ -217,7 +239,7 @@ void useLatestDownload(Ledger& ledger, Id item, const std::vector<Id>& displayed
         db.prepare("INSERT INTO feed_item_review(feed_item_id,posted,amount,description) VALUES(?1,?2,?3,?4) "
                    "ON CONFLICT(feed_item_id) DO UPDATE SET posted=excluded.posted,amount=excluded.amount,description=excluded.description")
             .bind(1, item).bind(2, posted).bind(3, amount).bind(4, description).run();
-        db.exec("UPDATE feed_conflict SET resolved=1 WHERE feed_item_id=" + std::to_string(item) + " AND id IN (" + ids + ")");
+        resolveVersions(db, item, ids);
     });
 }
 
@@ -245,25 +267,33 @@ static Id acceptItem(Ledger& ledger, Id item, const std::optional<Id>* expected,
         }
         const std::string date = details ? details->date : row.date;
         const std::string payee = details ? details->payee : name.payee;
-        if (payee.empty())
-            throw std::invalid_argument("Enter a payee before accepting this download.");
-        db.prepare("INSERT INTO txn(account_id,date,payee,memo) VALUES(?1,?2,?3,?4)")
-            .bind(1, row.account).bind(2, date).bind(3, payee).bind(4, details ? details->memo : std::string{}).run();
-        txn = db.lastInsertId();
         const auto amount = details ? details->amount : row.amount;
         auto category = name.categoryId;
         std::optional<Id> transfer;
         if (details) {
             category = details->category;
             transfer = details->transfer;
+            if (category && transfer)
+                throw std::invalid_argument("Choose a category or a transfer destination, not both.");
         }
+        if (payee.empty())
+            throw std::invalid_argument("Enter a payee before accepting this download.");
+        const auto validDate = parseDate(date, DateOrder::YearMonthDay,
+                                        std::chrono::year{2000}/1/1, std::chrono::year{2000}/1/1);
+        if (!validDate)
+            throw std::invalid_argument("Enter a valid transaction date.");
+        if (transfer && amount == std::numeric_limits<std::int64_t>::min())
+            throw std::invalid_argument("That amount is too large for a transfer.");
+        db.prepare("INSERT INTO txn(account_id,date,payee,memo) VALUES(?1,?2,?3,?4)")
+            .bind(1, row.account).bind(2, date).bind(3, payee).bind(4, details ? details->memo : std::string{}).run();
+        txn = db.lastInsertId();
         db.prepare("INSERT INTO split(txn_id,seq,amount,category_id,transfer_account_id) VALUES(?1,0,?2,?3,?4)")
             .bind(1, txn).bind(2, amount).bind(3, category).bind(4, transfer).run();
         if (transfer) {
-            auto destination = db.prepare("SELECT id FROM account WHERE id=?1 AND id<>?2");
+            auto destination = db.prepare("SELECT id FROM account WHERE id=?1 AND id<>?2 AND closed=0");
             destination.bind(1, *transfer).bind(2, row.account);
             if (!destination.step())
-                throw std::invalid_argument("Choose a different existing account for the transfer.");
+                throw std::invalid_argument("Choose a different open account for the transfer.");
             db.prepare("INSERT INTO txn(account_id,date,payee,memo) VALUES(?1,?2,?3,?4)")
                 .bind(1, *transfer).bind(2, date).bind(3, payee).bind(4, details ? details->memo : std::string{}).run();
             const Id partnerTxn = db.lastInsertId();
