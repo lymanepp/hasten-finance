@@ -10,12 +10,15 @@
 #include <QComboBox>
 #include <QDate>
 #include <QDialogButtonBox>
+#include <QDateEdit>
 #include <QGridLayout>
 #include <QLabel>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QVBoxLayout>
+
+#include <algorithm>
 
 namespace {
 QString text(const std::string& value) { return QString::fromStdString(value); }
@@ -92,16 +95,25 @@ void ConnectAccountsDialog::remember()
 void ConnectAccountsDialog::fill()
 {
     auto& db = ledger_.database();
+    const auto today = todayDate();
+    const auto providerReach = reachDate();
+    const auto reachParts = providerReach;
+    const QDate reachQDate{int(reachParts.year()), int(unsigned(reachParts.month())), int(unsigned(reachParts.day()))};
+    const auto recoveries = core::feedLinksNeedingRecovery(db, batch_.provider, today, providerReach);
+    for (const auto& recovery : recoveries)
+        if (std::none_of(batch_.accounts.begin(), batch_.accounts.end(), [&](const auto& account) {
+                return account.externalId == recovery.externalId;
+            }))
+            batch_.accounts.push_back({recovery.externalId, recovery.accountName, {}, {}, std::nullopt, {}});
     const auto linked = core::linkedExternalIds(db, batch_.provider);
     const auto ignored = core::ignoredExternalIds(db, batch_.provider);
     const auto taken = core::linkedAccountIds(db, batch_.provider);
-    const auto today = todayDate();
 
     delete rows_->layout();
     qDeleteAll(rows_->children());
     grid_ = new QGridLayout(rows_);
     int row = 0;
-    const QStringList headings{tr("Bank"), tr("Account"), tr("Last four"), tr("Balance"), tr("Suggestion"), tr("What to do")};
+    const QStringList headings{tr("Bank"), tr("Account"), tr("Last four"), tr("Balance"), tr("Suggestion"), tr("What to do"), tr("Recovery")};
     for (int column = 0; column < headings.size(); ++column) {
         auto* heading = new QLabel(QStringLiteral("<b>%1</b>").arg(headings[column].toHtmlEscaped()));
         heading->setTextFormat(Qt::RichText);
@@ -115,8 +127,43 @@ void ConnectAccountsDialog::fill()
 
     int shown = 0;
     for (const auto& feed : batch_.accounts) {
-        if (linked.count(feed.externalId))
+        if (linked.count(feed.externalId)) {
+            const auto recovery = std::find_if(recoveries.begin(), recoveries.end(), [&](const auto& item) {
+                return item.externalId == feed.externalId;
+            });
+            if (recovery == recoveries.end())
+                continue;
+            ++row;
+            ++shown;
+            grid_->addWidget(new QLabel(text(feed.institution)), row, 0);
+            grid_->addWidget(new QLabel(text(feed.name)), row, 1);
+            grid_->addWidget(new QLabel(text(core::lastFourDigits(feed.name))), row, 2);
+            grid_->addWidget(new QLabel(feed.balance ? text(feed.balance->toString()) : QString()), row, 3);
+            grid_->addWidget(new QLabel(tr("Earlier items are available")), row, 4);
+            const auto defaultDate = QDate::fromString(text(recovery->defaultStartDate), Qt::ISODate);
+            const auto currentDate = QDate::fromString(text(recovery->startDate), Qt::ISODate);
+            auto* date = new QDateEdit(defaultDate);
+            date->setCalendarPopup(true);
+            date->setDateRange(reachQDate, currentDate.addDays(-1));
+            grid_->addWidget(date, row, 5);
+            auto* include = new QPushButton(tr("Include earlier downloads"));
+            include->setObjectName(QStringLiteral("includeEarlier-%1").arg(text(feed.externalId)));
+            grid_->addWidget(include, row, 6);
+            connect(include, &QPushButton::clicked, this, [this, feed, date, providerReach] {
+                try {
+                    const auto picked = date->date();
+                    core::includeEarlierFeedItems(ledger_, batch_.provider, feed.externalId,
+                                                  std::chrono::year{picked.year()} / picked.month() / picked.day(),
+                                                  providerReach);
+                    recoveryStart_ = std::chrono::year{picked.year()} / picked.month() / picked.day();
+                    linked_ = true;
+                    QDialog::accept();
+                } catch (const std::exception& error) {
+                    QMessageBox::warning(this, tr("Can't include earlier downloads"), QString::fromUtf8(error.what()));
+                }
+            });
             continue;
+        }
         const bool wasIgnored = ignored.count(feed.externalId) > 0;
         if (wasIgnored && !showIgnored_->isChecked())
             continue;

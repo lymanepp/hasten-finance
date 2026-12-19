@@ -12,6 +12,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <vector>
 
 class QDockWidget;
@@ -111,7 +112,8 @@ private:
     // notice about new accounts; the notice is a label in the status bar, never a box.
     void connectSimpleFin();
     bool blockedByFeed();
-    void downloadNow(bool thenReview, bool older = false, const std::vector<std::string>& only = {});
+    void downloadNow(bool thenReview, bool older = false, const std::vector<std::string>& only = {},
+                     std::optional<core::Date> from = {});
     void reviewNewAccounts(const std::string& only = {});
     void showDownloads(feedclient::Summary& summary, bool startup);
     void backgroundPreference();

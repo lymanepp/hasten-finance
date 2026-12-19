@@ -73,8 +73,20 @@ struct FeedRequest {
     Date last;
 };
 
+struct FeedLinkRecovery {
+    std::string externalId;
+    std::int64_t accountId = 0;
+    std::string accountName;
+    std::string startDate;
+    std::string defaultStartDate;
+};
+
 // Active connections only, newest first. Snapshot these before network I/O.
 std::vector<FeedRequest> feedRequests(Database& db, Date today);
+std::optional<std::string> linkStartDate(Database& db, const std::string& provider,
+                                         const std::string& externalId);
+std::vector<FeedLinkRecovery> feedLinksNeedingRecovery(Database& db, const std::string& provider,
+                                                      Date today, Date reach);
 void disconnectFeed(Ledger& ledger, const FeedConnection& connection,
                     const std::function<void(const FeedConnection&)>& removeCredential);
 
@@ -100,6 +112,11 @@ std::size_t storeFeed(Database& db, const FeedBatch& batch);
 struct StoreResult {
     std::size_t added = 0;
     std::map<std::int64_t, std::size_t> byAccount;
+    struct Skipped {
+        std::size_t count = 0;
+        std::string earliestDate;
+    };
+    std::map<std::int64_t, Skipped> skippedByAccount;
     std::vector<std::string> newAccounts; // IDs of feed accounts neither linked nor ignored
 };
 
@@ -117,9 +134,9 @@ struct StoreResult {
 StoreResult storeDownload(Database& db, const FeedBatch& batch,
                           std::chrono::system_clock::time_point when = std::chrono::system_clock::now());
 
-// The first day a newly linked account downloads from: the day after its
-// newest transaction, or `reach` (the provider's furthest reach back) if it
-// has none or the day would be later than `today`.
+// The first day a newly linked account downloads from: the later of `reach`
+// and the day after its newest reconciled point. Future, cleared and uncleared
+// transactions do not move the cutoff.
 std::string defaultStartDate(Database& db, std::int64_t accountId, Date today, Date reach);
 
 // What the person chose for one unlinked feed account.
@@ -142,6 +159,10 @@ struct LinkChoice {
 // a new name is taken. Returns the number linked (ignored ones aren't counted).
 std::size_t linkFeedAccounts(Ledger& ledger, const std::string& provider, const std::vector<LinkChoice>& choices,
                              Date today, Date reach, const FeedBatch* cached = nullptr);
+
+// Moves one existing link's cutoff earlier, within provider reach, as one undoable change.
+void includeEarlierFeedItems(Ledger& ledger, const std::string& provider,
+                             const std::string& externalId, Date start, Date reach);
 
 // Of the provider's account IDs, those neither linked nor ignored: the new
 // accounts the person has yet to decide about. In the order given, without

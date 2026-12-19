@@ -1303,19 +1303,32 @@ void MainWindow::updateFeed()
     if (schedule_)
         schedule_->setEnabled(ready && !feedBusy_);
     std::size_t fresh = 0;
+    std::size_t skipped = 0;
+    std::size_t recoverable = 0;
     bool active = false;
     if (ready) {
         try {
             active = core::latestFeedConnection(*db_).has_value();
             for (const auto& [id, entry] : cached_)
                 fresh += ConnectAccountsDialog::newCount(*ledger_, entry.batch);
+            for (const auto& [id, entry] : cached_)
+                for (const auto& [account, items] : entry.stored.skippedByAccount)
+                    skipped += items.count;
+            const auto today = feedclient::dateOf(QDate::currentDate());
+            const auto reach = feedclient::dateOf(QDate::currentDate().addDays(1 - core::kSimpleFinReachDays));
+            for (const auto& request : core::feedRequests(*db_, today))
+                recoverable += core::feedLinksNeedingRecovery(*db_, request.connection.id, today, reach).size();
         } catch (const std::exception&) {
             fresh = 0;
         }
     }
     disconnect_->setEnabled(active && !feedBusy_);
-    feedNotice_->setVisible(fresh > 0);
-    feedNoticeText_->setText(tr("SimpleFIN has %n new account(s).", nullptr, static_cast<int>(fresh)));
+    feedNotice_->setVisible(fresh > 0 || skipped > 0 || recoverable > 0);
+    feedNoticeText_->setText(recoverable > 0
+        ? tr("%n account(s) can include earlier downloads.", nullptr, static_cast<int>(recoverable))
+        : fresh > 0 ? tr("SimpleFIN has %n new account(s).", nullptr, static_cast<int>(fresh))
+                    : tr("%n earlier download(s) can be included.", nullptr, static_cast<int>(skipped)));
+    feedReview_->setText((skipped > 0 || recoverable > 0) && fresh == 0 ? tr("Include earlier…") : tr("Review…"));
 }
 
 void MainWindow::connectSimpleFin()
@@ -1395,7 +1408,8 @@ void MainWindow::connectSimpleFin()
 }
 
 // Hold a request snapshot only. No network worker touches the open ledger.
-void MainWindow::downloadNow(bool thenReview, bool older, const std::vector<std::string>& only)
+void MainWindow::downloadNow(bool thenReview, bool older, const std::vector<std::string>& only,
+                             std::optional<core::Date> from)
 {
     if (!ledger_ || path_.isEmpty() || feedBusy_)
         return;
@@ -1420,8 +1434,15 @@ void MainWindow::downloadNow(bool thenReview, bool older, const std::vector<std:
             request.first = feedclient::dateOf(std::max(today.addDays(1 - core::kSimpleFinReachDays),
                 QDate::fromString(QString::fromStdString(start.text(0)), Qt::ISODate)));
             request.last = core::Date{std::chrono::sys_days{cached_.at(only.front()).first} - std::chrono::days{1}};
+            // Even when the cache already covers this date, run the store path
+            // so newly eligible cached items are recovered. The one-day fetch
+            // is harmless and the transaction IDs keep the merge idempotent.
             if (request.first > request.last)
-                return;
+                request.last = request.first;
+        }
+        if (from && !requests.empty()) {
+            requests.front().first = std::max(*from, feedclient::dateOf(today.addDays(1 - core::kSimpleFinReachDays)));
+            requests.front().last = feedclient::dateOf(today);
         }
     } catch (const std::exception& e) {
         QMessageBox::warning(this, tr("Download"), QString::fromUtf8(e.what()));
@@ -1491,6 +1512,20 @@ void MainWindow::reviewNewAccounts(const std::string& only)
 {
     if (!ledger_ || path_.isEmpty() || feedBusy_)
         return;
+    const auto today = feedclient::dateOf(QDate::currentDate());
+    const auto reach = feedclient::dateOf(QDate::currentDate().addDays(1 - core::kSimpleFinReachDays));
+    for (const auto& request : core::feedRequests(*db_, today)) {
+        const auto& provider = request.connection.id;
+        if ((!only.empty() && provider != only) || cached_.contains(provider))
+            continue;
+        const auto recoveries = core::feedLinksNeedingRecovery(*db_, provider, today, reach);
+        if (!recoveries.empty()) {
+            core::FeedBatch batch{provider, {}};
+            for (const auto& recovery : recoveries)
+                batch.accounts.push_back({recovery.externalId, recovery.accountName, {}, {}, std::nullopt, {}});
+            cached_[provider] = {std::move(batch), today, {}};
+        }
+    }
     if (cached_.empty()) {
         downloadNow(true);
         return;
@@ -1524,7 +1559,9 @@ void MainWindow::reviewNewAccounts(const std::string& only)
             else
                 refreshDownloads();
             updateHistory();
-            if (dialog->linkedAccounts())
+            if (dialog->recoveryStartDate())
+                downloadNow(false, false, {id}, dialog->recoveryStartDate());
+            else if (dialog->linkedAccounts())
                 downloadNow(false, true, {id});
         } catch (const std::exception& error) {
             statusBar()->showMessage(QString::fromUtf8(error.what()));

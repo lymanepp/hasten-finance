@@ -93,7 +93,7 @@ int main()
             q.bind(1, id);
             return q.step() ? q.text(0) : std::string("?");
         };
-        CHECK(start("a") == "2026-03-26"); // The day after the newest transaction
+        CHECK(start("a") == "2026-01-02"); // The day after the newest transaction
         CHECK(start("b") == "2026-01-02" && start("c") == "2026-01-02"); // None: as far back as the reach
         CHECK(db.queryInt("SELECT count(*) FROM account WHERE name='Rewards Credit Card' AND kind='credit_card'") == 1);
         CHECK(db.queryInt("SELECT count(*) FROM account WHERE name='d' AND kind='bank'") == 1);
@@ -151,12 +151,62 @@ int main()
         core::Database db(":memory:");
         core::Ledger ledger(db);
         connections(db);
-        db.exec("INSERT INTO account(id,name,kind) VALUES (1,'A','bank'),(2,'B','bank'),(3,'C','bank')");
+        db.exec("INSERT INTO account(id,name,kind) VALUES (1,'A','bank'),(2,'B','bank'),(3,'C','bank'),(4,'D','bank'),(5,'E','bank')");
         entry(db, 1, "2025-06-01", 1); // Before the reach: the reach wins
-        entry(db, 2, "2026-04-15", 1); // After today: today wins
+        entry(db, 2, "2026-04-15", 1); // A future scheduled entry is ignored
+        entry(db, 3, "2026-03-28", 1); // Cleared entries are still candidates for overlap
+        db.exec("UPDATE txn SET cleared=1 WHERE account_id=3");
+        entry(db, 4, "2026-03-29", 1);
+        db.exec("UPDATE txn SET cleared=2 WHERE account_id=4");
+        entry(db, 5, "2026-03-29", 1);
+        db.exec("UPDATE txn SET cleared=2 WHERE account_id=5; INSERT INTO reconciliation(account_id,statement_date,ending_balance) VALUES(5,'2026-03-15',0)");
         CHECK(core::defaultStartDate(db, 1, today, reach) == "2026-01-02");
-        CHECK(core::defaultStartDate(db, 2, today, reach) == "2026-03-31");
+        CHECK(core::defaultStartDate(db, 2, today, reach) == "2026-01-02");
         CHECK(core::defaultStartDate(db, 3, today, reach) == "2026-01-02");
+        CHECK(core::defaultStartDate(db, 4, today, reach) == "2026-03-30");
+        CHECK(core::defaultStartDate(db, 5, today, reach) == "2026-03-16");
+    }
+
+    // A restrictive link is recoverable without any cached download. Its gap
+    // survives a restart, moves the next request back, and stores downloaded items.
+    {
+        namespace fs = std::filesystem;
+        const fs::path dir = fs::temp_directory_path() / ("hasten-recovery-test-" + std::to_string(steady_clock::now().time_since_epoch().count()));
+        fs::create_directories(dir);
+        const std::string path = (dir / "restart.hasten").string();
+        {
+            core::Database db(path);
+            core::Ledger ledger(db);
+            connections(db);
+            db.exec("INSERT INTO account(id,name,kind) VALUES (1,'Everyday','bank'),(2,'Long History','bank')");
+            core::linkFeedAccounts(ledger, "simplefin", {existing("gap", 1)}, today, reach);
+            core::linkFeedAccounts(ledger, "simplefin", {existing("long", 2)}, today, reach);
+            db.exec("UPDATE feed_link SET start_date='2026-03-31' WHERE external_account_id='gap'");
+        }
+        {
+            core::Database db(path); // Fresh handle; no download batch survived the restart.
+            core::Ledger ledger(db);
+            CHECK(core::linkStartDate(db, "simplefin", "gap") == std::optional<std::string>{"2026-03-31"});
+            const auto recovery = core::feedLinksNeedingRecovery(db, "simplefin", today, reach);
+            CHECK(recovery.size() == 1 && recovery[0].defaultStartDate == "2026-01-02");
+            auto requests = core::feedRequests(db, today);
+            const auto request = std::find_if(requests.begin(), requests.end(), [](const auto& item) {
+                return item.connection.id == "simplefin";
+            });
+            CHECK(request != requests.end() && request->first == 2026y / January / 2);
+            core::includeEarlierFeedItems(ledger, "simplefin", "gap", 2026y / March / 1, reach);
+            CHECK(core::feedLinksNeedingRecovery(db, "simplefin", today, reach).size() == 1);
+            requests = core::feedRequests(db, today);
+            const auto recoveredRequest = std::find_if(requests.begin(), requests.end(), [](const auto& item) {
+                return item.connection.id == "simplefin";
+            });
+            CHECK(recoveredRequest != requests.end() && recoveredRequest->first <= 2026y / March / 1);
+            core::FeedBatch batch{"simplefin", {{"gap", "Everyday", {{"old", "2026-03-01", core::Money::fromCents(-700), "Market", ""}}}}};
+            const auto marchEnd = sys_days{2026y / March / 31};
+            CHECK(core::storeDownload(db, batch, marchEnd).added == 1);
+            CHECK(db.queryInt("SELECT count(*) FROM feed_item WHERE provider_txn_id='old'") == 1);
+        }
+        fs::remove_all(dir);
     }
 
     // New accounts: neither linked nor ignored, whatever the provider.
@@ -302,21 +352,32 @@ int main()
         core::Database db(":memory:");
         core::Ledger ledger(db);
         connections(db);
-        db.exec("INSERT INTO account(id,name,kind) VALUES (1,'Checking','bank')");
+        db.exec("INSERT INTO account(id,name,kind) VALUES (1,'Checking','bank'); INSERT INTO reconciliation(account_id,statement_date,ending_balance) VALUES(1,'2026-01-04',0)");
         const std::vector<std::string> saved{
-            R"json({"accounts": [{"id": "a", "name": "A", "transactions": [{"id": "1", "posted": 1767225600, "amount": "-1.00", "description": "x"}]},
+            R"json({"accounts": [{"id": "a", "name": "A", "transactions": [{"id": "before", "posted": 1767398400, "amount": "-3.00", "description": "old"},{"id": "1", "posted": 1767571200, "amount": "-1.00", "description": "x"}]},
                                  {"id": "b", "name": "B", "transactions": [{"id": "2", "posted": 1767225600, "amount": "-2.00", "description": "y"}]}]})json",
-            R"json({"accounts": [{"id": "a", "name": "A", "transactions": [{"id": "1", "posted": 1767225600, "amount": "-1.00", "description": "x"}]}]})json"};
+            R"json({"accounts": [{"id": "a", "name": "A", "transactions": [{"id": "before", "posted": 1767398400, "amount": "-3.00", "description": "old"},{"id": "1", "posted": 1767571200, "amount": "-1.00", "description": "x"}]}]})json"};
         const auto batch = core::parseSimpleFinResponses(saved, "simplefin:test");
-        CHECK(batch.provider == "simplefin:test" && batch.accounts.size() == 2 && batch.accounts[0].items.size() == 1);
+        CHECK(batch.provider == "simplefin:test" && batch.accounts.size() == 2 && batch.accounts[0].items.size() == 2);
         auto result = core::storeDownload(db, batch);
         CHECK(result.added == 0 && result.newAccounts == (std::vector<std::string>{"a", "b"})); // Nothing is stored for new accounts
         CHECK(db.queryInt("SELECT count(*) FROM feed_item") == 0);
         core::linkFeedAccounts(ledger, batch.provider, {existing("a", 1), ignore("b")}, today, reach);
-        db.exec("UPDATE feed_link SET start_date = '2025-01-01'");
-        result = core::storeDownload(db, batch);
+        CHECK(db.queryInt("SELECT count(*) FROM feed_link WHERE external_account_id='a' AND start_date='2026-01-05'") == 1);
+        db.exec("UPDATE feed_link SET start_date = '2026-01-10'"); // Simulate an older, restrictive link.
+        const auto marchEnd = sys_days{2026y / March / 31};
+        result = core::storeDownload(db, batch, marchEnd); // The original linked start date excludes these items.
+        CHECK(result.skippedByAccount.size() == 1 && result.skippedByAccount.at(1).count == 1 &&
+              result.skippedByAccount.at(1).earliestDate == "2026-01-05");
+        core::includeEarlierFeedItems(ledger, batch.provider, "a", 2026y / January / 5, reach);
+        CHECK(db.queryInt("SELECT count(*) FROM feed_link WHERE start_date='2026-01-05'") == 1);
+        core::undo(ledger);
+        CHECK(db.queryInt("SELECT count(*) FROM feed_link WHERE start_date='2026-01-10'") == 1);
+        core::redo(ledger);
+        CHECK(db.queryInt("SELECT count(*) FROM feed_link WHERE start_date='2026-01-05'") == 1);
+        result = core::storeDownload(db, batch, marchEnd);
         CHECK(result.added == 1 && result.newAccounts.empty());
-        result = core::storeDownload(db, batch); // Again: nothing twice
+        result = core::storeDownload(db, batch, marchEnd); // Again: nothing twice
         CHECK(result.added == 0);
         // Storing never makes a transaction, and keeps the balance and the time (not in the history).
         CHECK(db.queryInt("SELECT count(*) FROM txn") == 0 && db.queryInt("SELECT count(*) FROM split") == 0);

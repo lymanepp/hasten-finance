@@ -53,6 +53,21 @@ bool validIso(const std::string& iso)
            std::all_of(iso.begin(), iso.end(), [](char c) { return c == '-' || std::isdigit(static_cast<unsigned char>(c)); });
 }
 
+std::optional<std::string> reconciledThrough(Database& db, std::int64_t accountId, const std::string& today)
+{
+    auto statement = db.prepare("SELECT max(statement_date) FROM reconciliation WHERE account_id=?1");
+    statement.bind(1, accountId);
+    statement.step();
+    if (!statement.isNull(0))
+        return statement.text(0);
+    auto txn = db.prepare("SELECT max(date) FROM txn WHERE account_id=?1 AND void=0 AND cleared=2 AND date<=?2");
+    txn.bind(1, accountId).bind(2, today);
+    txn.step();
+    if (txn.isNull(0))
+        return std::nullopt;
+    return txn.text(0);
+}
+
 } // namespace
 
 namespace {
@@ -85,7 +100,11 @@ std::size_t storeItems(Database& db, const FeedBatch& batch, std::chrono::system
         "SELECT id,?8,?4,?5,?6,?7,?9 FROM feed_item WHERE account_id=?1 AND provider=?2 AND provider_txn_id=?3 "
         "AND (posted<>?4 OR amount<>?5 OR description<>?6 OR external_account_id<>?8) ON CONFLICT DO NOTHING");
     const auto received = isoUtc(when);
+    const std::string today = received.substr(0, 10);
+    const std::string reach = isoDate(std::chrono::year_month_day{
+        dayOf(today) - std::chrono::days{kSimpleFinReachDays - 1}});
     auto link = db.prepare("SELECT account_id, start_date FROM feed_link WHERE provider = ?1 AND external_account_id = ?2");
+    std::map<std::int64_t, std::optional<std::string>> reconciled;
     std::size_t added = 0;
     for (const auto& account : batch.accounts) {
         if (account.externalId.empty())
@@ -106,8 +125,20 @@ std::size_t storeItems(Database& db, const FeedBatch& batch, std::chrono::system
             if (item.posted.size() == start.size()) {
                 if (!realDate(item.posted))
                     throw std::invalid_argument("A downloaded transaction has a date that isn't a real day.");
-                if (item.posted < start) // Dates are YYYY-MM-DD, so text order is date order.
+                if (item.posted < start) { // Dates are YYYY-MM-DD, so text order is date order.
+                    if (stats) {
+                        auto point = reconciled.find(accountId);
+                        if (point == reconciled.end())
+                            point = reconciled.emplace(accountId, reconciledThrough(db, accountId, today)).first;
+                        if (item.posted >= reach && (!point->second || item.posted > *point->second)) {
+                            auto& skipped = stats->skippedByAccount[accountId];
+                            ++skipped.count;
+                            if (skipped.earliestDate.empty() || item.posted < skipped.earliestDate)
+                                skipped.earliestDate = item.posted;
+                        }
+                    }
                     continue;
+                }
             }
             const auto bindItem = [&](Statement& q) {
                 q.bind(1, accountId).bind(2, batch.provider).bind(3, item.transactionId)
@@ -168,7 +199,9 @@ std::vector<FeedRequest> feedRequests(Database& db, Date today)
     const sys_days end(today);
     const auto reach = end - days{kSimpleFinReachDays - 1};
     std::vector<FeedRequest> requests;
-    auto q = db.prepare("SELECT c.id,c.kind,c.credential_name,max(f.posted),min(l.start_date) "
+    auto q = db.prepare("SELECT c.id,c.kind,c.credential_name,max(f.posted),"
+                        "min(CASE WHEN NOT EXISTS (SELECT 1 FROM feed_item gap WHERE gap.provider=l.provider "
+                        "AND gap.account_id=l.account_id AND gap.posted>=l.start_date) THEN l.start_date END) "
                         "FROM feed_connection c LEFT JOIN feed_link l ON l.provider=c.id "
                         "LEFT JOIN feed_item f ON f.provider=c.id AND f.account_id=l.account_id "
                         "WHERE c.disconnected IS NULL GROUP BY c.id ORDER BY c.created DESC,c.rowid DESC");
@@ -176,8 +209,8 @@ std::vector<FeedRequest> feedRequests(Database& db, Date today)
         auto start = end - days{kSimpleFinWindowDays - 1};
         if (!q.isNull(3))
             start = dayOf(q.text(3)) - days{7};
-        else if (!q.isNull(4))
-            start = dayOf(q.text(4));
+        if (!q.isNull(4))
+            start = std::min(start, dayOf(q.text(4)));
         requests.push_back({{q.text(0), q.text(1), q.text(2)}, Date{std::clamp(start, reach, end)}, today});
     }
     return requests;
@@ -255,14 +288,43 @@ StoreResult storeDownload(Database& db, const FeedBatch& batch, std::chrono::sys
 
 std::string defaultStartDate(Database& db, std::int64_t accountId, Date today, Date reach)
 {
-    auto newest = db.prepare("SELECT max(date) FROM txn t WHERE " + kContributes + " AND account_id = ?1");
-    newest.bind(1, accountId);
-    std::string start = isoDate(reach);
-    if (newest.step() && !newest.isNull(0)) {
-        const std::chrono::sys_days next = dayOf(newest.text(0)) + std::chrono::days{1};
-        start = isoDate(std::chrono::year_month_day{std::min(next, std::chrono::sys_days{today})});
+    using namespace std::chrono;
+    const std::string reachDate = isoDate(reach);
+    const std::string todayDate = isoDate(today);
+    std::string start = reachDate;
+    if (const auto reconciled = reconciledThrough(db, accountId, todayDate)) {
+        const auto after = dayOf(*reconciled) + days{1};
+        start = isoDate(year_month_day{after});
     }
-    return std::max(start, isoDate(reach)); // Text order is date order.
+    return std::max(start, reachDate);
+}
+
+std::optional<std::string> linkStartDate(Database& db, const std::string& provider,
+                                         const std::string& externalId)
+{
+    auto link = db.prepare("SELECT start_date FROM feed_link WHERE provider=?1 AND external_account_id=?2");
+    link.bind(1, provider).bind(2, externalId);
+    if (!link.step())
+        return std::nullopt;
+    return link.text(0);
+}
+
+std::vector<FeedLinkRecovery> feedLinksNeedingRecovery(Database& db, const std::string& provider,
+                                                      Date today, Date reach)
+{
+    std::vector<FeedLinkRecovery> links;
+    auto query = db.prepare("SELECT l.external_account_id,l.account_id,a.name,l.start_date "
+                            "FROM feed_link l JOIN account a ON a.id=l.account_id "
+                            "WHERE l.provider=?1 ORDER BY a.name COLLATE NOCASE");
+    query.bind(1, provider);
+    while (query.step()) {
+        const auto id = query.integer(1);
+        const auto start = query.text(3);
+        const auto intended = defaultStartDate(db, id, today, reach);
+        if (start > intended)
+            links.push_back({query.text(0), id, query.text(2), start, intended});
+    }
+    return links;
 }
 
 std::set<std::string> ignoredExternalIds(Database& db, const std::string& provider)
@@ -507,6 +569,26 @@ std::optional<LinkSuggestion> suggestLink(Database& db, const std::string& provi
     if (best.institution)
         suggestion.reasons.push_back("same institution");
     return suggestion;
+}
+
+void includeEarlierFeedItems(Ledger& ledger, const std::string& provider,
+                             const std::string& externalId, Date start, Date reach)
+{
+    const std::string requested = isoDate(start);
+    const std::string earliest = isoDate(reach);
+    if (requested < earliest)
+        throw std::invalid_argument("The start date is earlier than the provider's history limit.");
+    ledger.write([&](Database& db) {
+        requireConnection(db, provider);
+        auto link = db.prepare("SELECT start_date FROM feed_link WHERE provider=?1 AND external_account_id=?2");
+        link.bind(1, provider).bind(2, externalId);
+        if (!link.step())
+            throw std::invalid_argument("That feed account is not linked.");
+        if (requested >= link.text(0))
+            throw std::invalid_argument("Choose a date earlier than the current download start.");
+        db.prepare("UPDATE feed_link SET start_date=?1 WHERE provider=?2 AND external_account_id=?3")
+            .bind(1, requested).bind(2, provider).bind(3, externalId).run();
+    });
 }
 
 } // namespace core

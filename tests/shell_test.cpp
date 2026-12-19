@@ -22,6 +22,7 @@
 #include <QComboBox>
 #include <QCompleter>
 #include <QDate>
+#include <QDateEdit>
 #include <QDir>
 #include <QInputDialog>
 #include <QDockWidget>
@@ -3637,6 +3638,58 @@ private slots:
         QVERIFY(window.close());
     }
 
+    void recoveryAfterRestart()
+    {
+        QTemporaryDir dir;
+        const auto path = dir.filePath(QStringLiteral("Recover.hasten"));
+        const auto today = QDate::currentDate();
+        const auto todayText = today.toString(Qt::ISODate).toStdString();
+        {
+            core::Database db(path.toStdString());
+            core::Ledger ledger(db);
+            db.exec("INSERT INTO feed_connection(id,kind,credential_name,created) VALUES('p','simplefin','Hasten/SimpleFIN','2026-01-01T00:00:00Z');"
+                    "INSERT INTO feed_sync VALUES('p','" + QDateTime::currentDateTimeUtc().toString(Qt::ISODate).toStdString() + "');"
+                    "INSERT INTO account(id,name,kind) VALUES(1,'Everyday','bank');"
+                    "INSERT INTO feed_link(provider,external_account_id,account_id,start_date) VALUES('p','A',1,'" + todayText + "')");
+        } // A new window starts with no cached batch.
+        std::atomic<int> calls{0};
+        core::Date requestedFirst{};
+        MainWindow window;
+        window.setFeedServices({[&](const auto& connection, core::Date first, core::Date) {
+            ++calls;
+            requestedFirst = first;
+            const auto old = today.addDays(-30);
+            core::FeedAccount account{"A", "Everyday", {{"old", old.toString(Qt::ISODate).toStdString(),
+                core::Money::fromCents(-300), "MARKET", ""}}, {}, std::nullopt, {}};
+            core::FeedBatch batch{connection.id, {account}};
+            return feedclient::FeedDownload{{}, std::move(batch)};
+        }, {}});
+        window.show();
+        QVERIFY(window.openLedger(path));
+        auto* review = window.findChild<QAction*>(QStringLiteral("connectAccounts"));
+        auto* notice = window.findChild<QWidget*>(QStringLiteral("feedNotice"));
+        QVERIFY(notice && notice->isVisible());
+        auto* noticeButton = window.findChild<QPushButton*>(QStringLiteral("feedReview"));
+        QVERIFY(noticeButton && noticeButton->text().contains(QStringLiteral("Include earlier")));
+        review->trigger();
+        auto* dialog = window.findChild<ConnectAccountsDialog*>();
+        QVERIFY(dialog);
+        auto* include = dialog->findChild<QPushButton*>(QStringLiteral("includeEarlier-A"));
+        QVERIFY(include);
+        include->click();
+        auto* download = window.findChild<QAction*>(QStringLiteral("downloadNow"));
+        QTRY_VERIFY(download->isEnabled());
+        QCOMPARE(calls.load(), 1);
+        const auto reach = today.addDays(1 - core::kSimpleFinReachDays);
+        QCOMPARE(requestedFirst, std::chrono::year{reach.year()} / reach.month() / reach.day());
+        core::Database verify(path.toStdString(), core::Database::Mode::Inspect);
+        QCOMPARE(verify.queryInt("SELECT count(*) FROM feed_item WHERE provider_txn_id='old'"), 1);
+        auto restored = verify.prepare("SELECT start_date FROM feed_link WHERE external_account_id='A'");
+        QVERIFY(restored.step());
+        QCOMPARE(QString::fromStdString(restored.text(0)), reach.toString(Qt::ISODate));
+        QVERIFY(window.close());
+    }
+
     void downloadAllConnections()
     {
         QTemporaryDir dir;
@@ -3810,7 +3863,7 @@ private slots:
         QCOMPARE(db.queryInt("SELECT count(*) FROM feed_balance WHERE external_account_id='x' AND balance=500"), 1);
         auto* panel = window.findChild<QTableWidget*>(QStringLiteral("downloads"));
         QVERIFY(panel && panel->isVisible());
-        QCOMPARE(panel->rowCount(), 1);
+        QCOMPARE(panel->rowCount(), 2); // The overlapping 70-day entry is offered for matching too.
         QVERIFY(!panel->isEnabled());
         for (const auto* name : {"acceptDownload","matchDownload","ignoreDownload","acceptAllDownloads"}) {
             auto* button = window.findChild<QPushButton*>(QString::fromLatin1(name));
@@ -3822,10 +3875,10 @@ private slots:
         QTRY_VERIFY(download->isEnabled());
         QCOMPARE(calls.load(), 2);
         QVERIFY(panel->isEnabled());
-        const auto cutoff = today.addDays(-69);
+        const auto cutoff = today.addDays(1 - core::kSimpleFinReachDays);
         QVERIFY(ranges[1].first == std::chrono::year{cutoff.year()} / cutoff.month() / cutoff.day());
         QVERIFY(ranges[1].second == core::Date(std::chrono::sys_days(ranges[0].first) - std::chrono::days{1}));
-        QCOMPARE(panel->rowCount(), 2);
+        QCOMPARE(panel->rowCount(), 3);
         QVERIFY(panel->item(0,3)->text().contains(QStringLiteral("Shop")));
         QCOMPARE(db.queryInt("SELECT count(*) FROM feed_match"), 0);
         QCOMPARE(db.queryInt("SELECT count(*) FROM txn"), 1);
@@ -3834,7 +3887,7 @@ private slots:
         QVERIFY(!window.close());
         QTRY_VERIFY(download->isEnabled());
         QCOMPARE(calls.load(), 3);
-        QCOMPARE(db.queryInt("SELECT count(*) FROM feed_item"), 2);
+        QCOMPARE(db.queryInt("SELECT count(*) FROM feed_item"), 3);
         QCOMPARE(db.queryInt("SELECT count(*) FROM feed_balance"), 1);
         QCOMPARE(db.queryInt("SELECT count(*) FROM feed_account_ignore"), 1);
         QVERIFY2(error.isEmpty(), qPrintable(error));
