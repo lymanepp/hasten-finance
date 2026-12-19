@@ -2,13 +2,13 @@
 
 [Implementation plan](PLAN.md) · [Ledger and import](DATABASE.md) · [Desktop behavior](SHELL.md) · [Investments](INVESTMENTS.md)
 
-Hasten is a local, single-user desktop ledger for decades of financial history. Linux and Windows share a file format and the same usability and performance targets. The register, import and reports must work offline.
+Hasten is a local, single-user desktop ledger for decades of financial history. Like Quicken, a ledger is used on one computer at a time: there is no sync between computers, and the ledger lock refuses a second open. Linux and Windows share a file format and the same usability and performance targets. The register, import and reports must work offline.
 
 ## System boundaries
 
 | Component | Responsibility |
 | --- | --- |
-| [Qt desktop](../src/app) | File lifecycle, account navigation, register drafts, keyboard handling and user decisions |
+| [Qt desktop](../src/app) | File lifecycle, account navigation, register drafts, keyboard handling and user decisions. It runs no SQL: every read and write goes through the core |
 | [C++ core](../src/core) | Accounting, import, validation, matching primitives and transactional writes without Qt |
 | [SQLite schema](../src/core/sql) | Persistent ledger, constraints, history, migrations and search index |
 | [Command-line tools](../src/tool) | Repeatable import, validation and diagnostics against the same core |
