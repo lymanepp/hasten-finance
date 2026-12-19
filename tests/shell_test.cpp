@@ -3697,6 +3697,41 @@ private slots:
         QCOMPARE(db.queryInt("SELECT count(*) FROM feed_link"), 0);
     }
 
+    void emptyCreatedFeedAccountNameIsRejected()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto path = dir.filePath(QStringLiteral("EmptyFeedAccountName.hasten"));
+        core::createLedger(QFileInfo(path).filesystemAbsoluteFilePath());
+        core::Database db(path.toStdString());
+        core::Ledger ledger(db);
+        db.exec("INSERT INTO feed_connection(id,kind,credential_name,created) VALUES "
+                "('simplefin','simplefin','Hasten/SimpleFIN','2026-01-01T00:00:00Z')");
+        ConnectAccountsDialog dialog(ledger, {"simplefin", {{"new", "New Savings", {}}}}, nullptr);
+        dialog.show();
+        auto* action = dialog.findChild<QComboBox*>(QStringLiteral("choice-new"));
+        QVERIFY(action);
+        for (int i = 0; i < action->count(); ++i)
+            if (action->itemText(i).startsWith(QStringLiteral("Create new account"))) action->setCurrentIndex(i);
+        auto* name = dialog.findChild<QLineEdit*>(QStringLiteral("newName-new"));
+        QVERIFY(name);
+        name->clear();
+        QString message;
+        QTimer answer;
+        answer.callOnTimeout([&] {
+            if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+                message = box->text();
+                box->accept();
+            }
+        });
+        answer.start(5);
+        dialog.findChild<QPushButton*>(QStringLiteral("saveLinks"))->click();
+        QVERIFY(message.contains(QStringLiteral("needs a name")));
+        QVERIFY(dialog.isVisible());
+        QCOMPARE(db.queryInt("SELECT count(*) FROM account"), 0);
+        QCOMPARE(db.queryInt("SELECT count(*) FROM feed_link"), 0);
+    }
+
     void failedClaimSave()
     {
         QTemporaryDir dir;

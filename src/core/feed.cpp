@@ -603,8 +603,8 @@ std::size_t linkFeedAccounts(Ledger& ledger, const std::string& provider, const 
                     throw std::invalid_argument("Two feed accounts were chosen for \"" + name + "\", and an account takes only one.");
                 start = defaultStartDate(db, account, today, reach);
             } else {
-                std::string name = choice.newName.empty()
-                    ? suggestedFeedAccountName(choice.externalName) : choice.newName;
+                std::string name = choice.newNameProvided || !choice.newName.empty()
+                    ? choice.newName : suggestedFeedAccountName(choice.externalName);
                 while (!name.empty() && std::isspace(static_cast<unsigned char>(name.back()))) name.pop_back();
                 const auto firstName = std::find_if_not(name.begin(), name.end(), [](unsigned char c) { return std::isspace(c); });
                 name.erase(name.begin(), firstName);
@@ -711,7 +711,7 @@ AccountProfile profile(const std::string& name)
     const bool hasCardWord = terms.count("card") || terms.count("cards") || terms.count("visa") ||
         terms.count("mastercard") || terms.count("amex");
     const bool hasSpecificInvestmentWord = terms.count("hsa") || (terms.count("health") && terms.count("savings")) ||
-        terms.count("ira") || terms.count("roth") || terms.count("401k") || terms.count("403b") ||
+        terms.count("ira") || terms.count("roth") || terms.count("401k") || terms.count("403b") || terms.count("529") ||
         terms.count("brokerage") || terms.count("investment");
     if (hasSpecificInvestmentWord) {
         result.kind = FeedAccountKind::Investment;
@@ -719,6 +719,7 @@ AccountProfile profile(const std::string& name)
         else if (terms.count("ira") || terms.count("roth")) result.subtype = "ira";
         else if (terms.count("401k")) result.subtype = "401k";
         else if (terms.count("403b")) result.subtype = "403b";
+        else if (terms.count("529")) result.subtype = "529";
     } else if (hasCardWord) {
         result.kind = FeedAccountKind::CreditCard;
     } else if (hasBankWord) {
@@ -812,6 +813,7 @@ bool sharesTypeWord(const AccountProfile& a, const AccountProfile& b)
 std::string suggestedFeedAccountName(const std::string& providerName)
 {
     std::string name = providerName;
+    const std::string originalName = providerName;
     const auto trim = [](std::string& value) {
         while (!value.empty() && std::isspace(static_cast<unsigned char>(value.back()))) value.pop_back();
         const auto first = std::find_if_not(value.begin(), value.end(), [](unsigned char c) { return std::isspace(c); });
@@ -826,7 +828,7 @@ std::string suggestedFeedAccountName(const std::string& providerName)
                         [](unsigned char c) { return std::isdigit(c); })) {
             name.erase(open);
             trim(name);
-            return name;
+            return name.empty() ? originalName : name;
         }
     }
 
@@ -839,9 +841,15 @@ std::string suggestedFeedAccountName(const std::string& providerName)
     while (!normalizedPrefix.empty() && std::isspace(static_cast<unsigned char>(normalizedPrefix.back())))
         normalizedPrefix.pop_back();
     const bool xMarker = normalizedPrefix.ends_with(" x");
-    const bool hashMarker = normalizedPrefix.ends_with('#');
-    const bool ellipsisMarker = normalizedPrefix.ends_with("...");
-    const bool explicitMarker = xMarker || hashMarker || ellipsisMarker;
+    std::size_t markerLength = 0;
+    if (xMarker || normalizedPrefix.ends_with('#') || normalizedPrefix.ends_with('*') ||
+        normalizedPrefix.ends_with(':') || normalizedPrefix.ends_with('-'))
+        markerLength = 1;
+    else if (normalizedPrefix.ends_with("..."))
+        markerLength = 3;
+    else if (normalizedPrefix.ends_with("\xE2\x80\x93") || normalizedPrefix.ends_with("\xE2\x80\x94"))
+        markerLength = 3; // en dash or em dash
+    const bool explicitMarker = markerLength != 0;
     bool accountTypeInName = false;
     for (const auto& word : wordsIn(prefix))
         if (word == "checking" || word == "savings" || word == "share" || word == "draft" || word == "hsa" ||
@@ -851,19 +859,19 @@ std::string suggestedFeedAccountName(const std::string& providerName)
             word == "debt" || word == "loan" || word == "mortgage" || word == "line" || word == "credit" ||
             word == "home" || word == "value")
             accountTypeInName = true;
+    const bool terminalYear = name.size() - digits == 4 && std::stoi(name.substr(digits)) >= 1900 &&
+                              std::stoi(name.substr(digits)) <= 2199;
+    if (!explicitMarker && terminalYear)
+        return name;
     if (!explicitMarker && !accountTypeInName)
         return name; // A terminal year or other meaningful number stays put.
     name = std::move(prefix);
     trim(name);
-    if (xMarker || hashMarker) {
-        name.pop_back();
+    if (markerLength) {
+        name.erase(name.size() - markerLength);
         trim(name);
     }
-    if (ellipsisMarker) {
-        name.erase(name.size() - 3);
-        trim(name);
-    }
-    return name;
+    return name.empty() ? originalName : name;
 }
 
 std::string suggestedFeedAccountKind(const std::string& providerName)
@@ -873,7 +881,7 @@ std::string suggestedFeedAccountKind(const std::string& providerName)
     if (terms.count("mortgage") || terms.count("loan") || terms.count("liability") || terms.count("debt") ||
         (terms.count("line") && terms.count("credit"))) return "liability";
     if (terms.count("asset") || terms.count("property") ||
-        (terms.count("home") && terms.count("value"))) return "asset";
+        (terms.count("home") && (terms.count("value") || terms.count("equity")))) return "asset";
     if (account.kind == FeedAccountKind::Investment) return "investment";
     if (account.kind == FeedAccountKind::CreditCard) return "credit_card";
     if (account.kind == FeedAccountKind::Bank) return "bank";

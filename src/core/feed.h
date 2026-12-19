@@ -200,7 +200,8 @@ struct LinkChoice {
     std::string externalName; // The feed's name, which a new account takes by default
     enum class Kind { Skip, Existing, New, Ignore } kind = Kind::Skip;
     std::int64_t accountId = 0; // Existing
-    std::string newName;        // New; empty means the cleaned externalName
+    std::string newName;        // New account name
+    bool newNameProvided = false; // Preserve an explicitly empty UI value for validation.
     std::string newKind;        // New: bank, cash, credit_card, asset, liability or investment
     std::string newTaxTreatment; // New investment: taxable, tax_deferred or tax_free
 
