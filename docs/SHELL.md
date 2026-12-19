@@ -40,7 +40,7 @@ If the reconciled balance differs from the last completed statement, the account
 
 ## Connections and bank accounts
 
-**New accounts.** The status bar reports accounts that are neither linked nor ignored. Review opens Connections with the list filtered to those accounts. The accounts pane groups feed accounts by institution and shows names, balances, suggestions and their evidence. Uncertain rows say **Decide later** with the reason. Suggestions are never preselected; each account can be linked to an existing Hasten account, linked to a new account, or ignored, and until you choose it stays new. Existing links and ignored accounts can also be reviewed there. See [linking rules](DATABASE.md#phase-4-linking-feed-accounts-and-handling-downloads).
+**New accounts.** The status bar reports accounts that are neither linked nor ignored. Review opens Connections with the list filtered to those accounts. The accounts pane groups feed accounts by institution and shows names, balances, suggestions and their evidence. Uncertain rows say **Decide later** with the reason. Suggestions are never preselected; each account can be linked to an existing Hasten account, linked to a new account, or ignored, and until you choose it stays new. Existing links and ignored accounts can also be reviewed there. Connection names are unique ignoring case and surrounding whitespace; a new connection uses the first available name from **SimpleFIN**, **SimpleFIN 2**, and so on. Renaming to another connection's name is refused. Undo also refuses to restore an old name that another connection has since taken. See [linking rules](DATABASE.md#phase-4-linking-feed-accounts-and-handling-downloads).
 
 ## Reviewing downloads
 

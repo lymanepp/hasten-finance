@@ -83,6 +83,9 @@ CREATE TABLE feed_connection (
     CHECK (disconnected IS NULL OR (length(disconnected)=20 AND datetime(disconnected) IS NOT NULL)), name TEXT NOT NULL DEFAULT 'SimpleFIN'
     CHECK (length(trim(name)) > 0)) STRICT;
 
+CREATE UNIQUE INDEX feed_connection_name_unique
+ON feed_connection(trim(name, char(9)||char(10)||char(13)||' ') COLLATE NOCASE);
+
 CREATE TABLE feed_ignore (
     feed_item_id INTEGER PRIMARY KEY REFERENCES feed_item (id) ON DELETE CASCADE
 ) STRICT;

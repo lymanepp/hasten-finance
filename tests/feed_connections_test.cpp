@@ -2,10 +2,12 @@
 #include "core/database.h"
 #include "core/feed.h"
 #include "core/history.h"
+#include "core/import_file.h"
 #include "core/ledger.h"
 
 #include <algorithm>
 #include <chrono>
+#include <filesystem>
 #include <iostream>
 #include <stdexcept>
 
@@ -25,6 +27,68 @@ core::FeedConnectionInfo info(core::Database& db, const std::string& id)
 int main()
 {
     try {
+        // Version 14 allowed duplicates. Upgrading keeps unique names and
+        // numbers duplicate SimpleFIN names oldest-first.
+        const auto migrationPath = std::filesystem::temp_directory_path() / "hasten-connection-names.hasten";
+        std::filesystem::remove(migrationPath);
+        {
+            core::Database oldDb(core::utf8Path(migrationPath));
+            core::Ledger oldLedger(oldDb);
+            oldDb.exec("DROP INDEX feed_connection_name_unique");
+            oldDb.exec("INSERT INTO feed_connection(id,kind,credential_name,created,name) VALUES"
+                       "('legacy:old','simplefin','cred:old','2026-12-01T00:00:00Z','SimpleFIN'),"
+                       "('legacy:unique','simplefin','cred:unique','2026-12-01T01:00:00Z','Daily'),"
+                       "('legacy:reserved','simplefin','cred:reserved','2026-12-01T01:30:00Z','SimpleFIN 2'),"
+                       "('legacy:middle','simplefin','cred:middle','2026-12-01T02:00:00Z','SimpleFIN'),"
+                       "('legacy:new','simplefin','cred:new','2026-12-01T03:00:00Z','simplefin')");
+            oldDb.exec("PRAGMA user_version = 14");
+        }
+        {
+            core::Database upgradedDb(core::utf8Path(migrationPath));
+            core::Ledger upgradedLedger(upgradedDb);
+            CHECK(upgradedDb.queryInt("PRAGMA user_version") == 15);
+            auto migratedNames = upgradedDb.prepare("SELECT id,name FROM feed_connection ORDER BY created");
+            const std::vector<std::pair<std::string, std::string>> expectedNames{
+                {"legacy:old", "SimpleFIN"}, {"legacy:unique", "Daily"}, {"legacy:reserved", "SimpleFIN 2"},
+                {"legacy:middle", "SimpleFIN 3"}, {"legacy:new", "SimpleFIN 4"}
+            };
+            for (const auto& [id, name] : expectedNames) {
+                CHECK(migratedNames.step() && migratedNames.text(0) == id && migratedNames.text(1) == name);
+            }
+            CHECK(!migratedNames.step());
+            CHECK(upgradedDb.queryInt("SELECT count(*) FROM feed_connection WHERE name='Daily'") == 1);
+            const auto firstFree = core::newFeedConnection(upgradedDb, "simplefin", "new");
+            CHECK(firstFree.name == "SimpleFIN 5");
+            core::addFeedConnection(upgradedLedger, firstFree, sys_days{2026y/December/5});
+            CHECK(upgradedDb.queryInt("SELECT count(*) FROM feed_connection WHERE name='SimpleFIN 5'") == 1);
+            core::undo(upgradedLedger);
+            CHECK(upgradedDb.queryInt("SELECT count(*) FROM feed_connection WHERE id='simplefin:new'") == 0);
+            core::undo(upgradedLedger);
+            CHECK(upgradedDb.queryInt("SELECT count(*) FROM feed_connection WHERE id='legacy:new'") == 0);
+        }
+        for (const auto& entry : std::filesystem::directory_iterator(migrationPath.parent_path()))
+            if (entry.path().filename().string().rfind(migrationPath.filename().string(), 0) == 0)
+                std::filesystem::remove(entry.path());
+
+        {
+            core::Database undoDb(":memory:");
+            core::Ledger undoLedger(undoDb);
+            core::FeedConnection owner{"undo:owner", "simplefin", "cred:owner", "Reserved name"};
+            core::FeedConnection other{"undo:other", "simplefin", "cred:other", "Other name"};
+            core::addFeedConnection(undoLedger, owner, sys_days{2026y/December/1});
+            core::addFeedConnection(undoLedger, other, sys_days{2026y/December/2});
+            core::renameFeedConnection(undoLedger, owner.id, "Temporary name");
+            undoDb.exec("UPDATE session_state SET logging=0; UPDATE feed_connection SET name='Reserved name' WHERE id='undo:other'; UPDATE session_state SET logging=1");
+            bool undoRefused = false;
+            try { core::undo(undoLedger); }
+            catch (const std::runtime_error& error) {
+                undoRefused = std::string(error.what()).find("can't be undone") != std::string::npos;
+            }
+            CHECK(undoRefused);
+            CHECK(undoDb.queryInt("SELECT count(*) FROM feed_connection WHERE name='Temporary name'") == 1);
+            CHECK(undoDb.queryInt("SELECT count(*) FROM feed_connection WHERE name='Reserved name'") == 1);
+        }
+
         core::Database db(":memory:");
         core::Ledger ledger(db);
         core::FeedConnection first{"simplefin:main", "simplefin", "credential:main", "Everyday"};
@@ -34,6 +98,22 @@ int main()
         core::addFeedConnection(ledger, second, when + hours{1});
 
         CHECK(info(db, first.id).connection.name == "Everyday");
+        bool addDuplicateRejected = false;
+        try { core::addFeedConnection(ledger, {"simplefin:duplicate", "simplefin", "credential:duplicate", " eVERYday "}, when + hours{2}); }
+        catch (const std::invalid_argument& error) {
+            addDuplicateRejected = std::string(error.what()).find("already") != std::string::npos;
+        }
+        CHECK(addDuplicateRejected && core::feedConnections(db).size() == 2);
+        bool duplicateRejected = false;
+        try { core::renameFeedConnection(ledger, first.id, "  tRAVEL  "); }
+        catch (const std::invalid_argument& error) {
+            duplicateRejected = std::string(error.what()).find("already") != std::string::npos;
+        }
+        CHECK(duplicateRejected && info(db, first.id).connection.name == "Everyday");
+        core::renameFeedConnection(ledger, second.id, " travel ");
+        CHECK(info(db, second.id).connection.name == "travel");
+        core::undo(ledger);
+        CHECK(info(db, second.id).connection.name == "Travel");
         core::renameFeedConnection(ledger, first.id, "Main checking");
         CHECK(info(db, first.id).connection.name == "Main checking");
         core::undo(ledger);

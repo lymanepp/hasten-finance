@@ -374,16 +374,38 @@ void changeFeedLink(Ledger& ledger, const std::string& provider, const std::stri
     });
 }
 
-void renameFeedConnection(Ledger& ledger, const std::string& provider, const std::string& name)
+namespace {
+
+std::string trimConnectionName(const std::string& name)
 {
     const auto first = name.find_first_not_of(" \t\r\n");
-    const auto last = name.find_last_not_of(" \t\r\n");
     if (first == std::string::npos)
+        return {};
+    const auto last = name.find_last_not_of(" \t\r\n");
+    return name.substr(first, last - first + 1);
+}
+
+bool connectionNameExists(Database& db, const std::string& name, const std::string& except = {})
+{
+    auto query = db.prepare(
+        "SELECT 1 FROM feed_connection WHERE trim(name,char(9)||char(10)||char(13)||' ') COLLATE NOCASE = "
+        "trim(?1,char(9)||char(10)||char(13)||' ') COLLATE NOCASE AND (?2='' OR id<>?2) LIMIT 1");
+    query.bind(1, name).bind(2, except);
+    return query.step();
+}
+
+} // namespace
+
+void renameFeedConnection(Ledger& ledger, const std::string& provider, const std::string& name)
+{
+    const std::string trimmed = trimConnectionName(name);
+    if (trimmed.empty())
         throw std::invalid_argument("A connection name can't be empty.");
-    const std::string trimmed = name.substr(first, last - first + 1);
     if (trimmed.size() > 80)
         throw std::invalid_argument("A connection name must be 80 characters or fewer.");
     ledger.write([&](Database& db) {
+        if (connectionNameExists(db, trimmed, provider))
+            throw std::invalid_argument("A connection with that name already exists.");
         db.prepare("UPDATE feed_connection SET name=?1 WHERE id=?2").bind(1, trimmed).bind(2, provider).run();
         if (db.changes() != 1)
             throw FeedError("This connection no longer exists.");
@@ -420,21 +442,31 @@ void disconnectFeed(Ledger& ledger, const FeedConnection& connection,
     });
 }
 
-FeedConnection newFeedConnection(Database&, const std::string& kind, const std::string& random)
+FeedConnection newFeedConnection(Database& db, const std::string& kind, const std::string& random)
 {
     if (kind != kSimpleFinProvider)
         throw std::invalid_argument("Unknown kind of feed connection: " + kind);
     FeedConnection connection{simpleFinConnectionId(random), kind, kSimpleFinCredential};
     connection.credentialName += "/" + connection.id;
+    connection.name = "SimpleFIN";
+    for (std::size_t suffix = 2; connectionNameExists(db, connection.name); ++suffix)
+        connection.name = "SimpleFIN " + std::to_string(suffix);
     return connection;
 }
 
 void addFeedConnection(Ledger& ledger, const FeedConnection& connection, std::chrono::system_clock::time_point when)
 {
     ledger.write([&](Database& db) {
+        const std::string name = trimConnectionName(connection.name);
+        if (name.empty())
+            throw std::invalid_argument("A connection name can't be empty.");
+        if (name.size() > 80)
+            throw std::invalid_argument("A connection name must be 80 characters or fewer.");
+        if (connectionNameExists(db, name))
+            throw std::invalid_argument("A connection with that name already exists.");
         db.prepare("INSERT INTO feed_connection (id, kind, credential_name, created, name) VALUES (?1, ?2, ?3, ?4, ?5)")
             .bind(1, connection.id).bind(2, connection.kind).bind(3, connection.credentialName)
-            .bind(4, isoUtc(when)).bind(5, connection.name).run();
+            .bind(4, isoUtc(when)).bind(5, name).run();
     });
 }
 
