@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "core/download.h"
 #include "core/description.h"
+#include "core/balances.h"
 #include "core/dates.h"
 #include "core/ledger.h"
 #include "core/matcher.h"
@@ -265,7 +266,7 @@ static Id acceptItem(Ledger& ledger, Id item, const std::optional<Id>* expected,
             if (memory.step())
                 name.categoryId = memory.optionalInteger(0);
         }
-        const std::string date = details ? details->date : row.date;
+        const std::string requestedDate = details ? details->date : row.date;
         const std::string payee = details ? details->payee : name.payee;
         const auto amount = details ? details->amount : row.amount;
         auto category = name.categoryId;
@@ -278,10 +279,11 @@ static Id acceptItem(Ledger& ledger, Id item, const std::optional<Id>* expected,
         }
         if (payee.empty())
             throw std::invalid_argument("Enter a payee before accepting this download.");
-        const auto validDate = parseDate(date, DateOrder::YearMonthDay,
+        const auto validDate = parseDate(requestedDate, DateOrder::YearMonthDay,
                                         std::chrono::year{2000}/1/1, std::chrono::year{2000}/1/1);
-        if (!validDate)
-            throw std::invalid_argument("Enter a valid transaction date.");
+        if (!validDate || isoDate(*validDate) != requestedDate)
+            throw std::invalid_argument("Enter the transaction date as YYYY-MM-DD.");
+        const std::string date = isoDate(*validDate);
         if (transfer && amount == std::numeric_limits<std::int64_t>::min())
             throw std::invalid_argument("That amount is too large for a transfer.");
         db.prepare("INSERT INTO txn(account_id,date,payee,memo) VALUES(?1,?2,?3,?4)")

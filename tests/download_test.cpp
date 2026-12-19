@@ -372,6 +372,10 @@ void acceptanceDetails()
     details.transfer.reset();
     details.date = "2026-02-31";
     refused([&] { core::acceptReviewed(f.ledger, 4, std::nullopt, details); });
+    details.date = "5";
+    refused([&] { core::acceptReviewed(f.ledger, 4, std::nullopt, details); });
+    details.date = "2026-2-3";
+    refused([&] { core::acceptReviewed(f.ledger, 4, std::nullopt, details); });
     details = core::downloadAcceptanceDetails(f.db, 4);
     details.category.reset();
     details.transfer = 2;
