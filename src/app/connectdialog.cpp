@@ -500,7 +500,7 @@ bool ConnectionAccountsPane::saveChoices()
                                                  : core::LinkChoice::Kind::Existing;
         choice.accountId = chosen->second.account;
         choice.newName = chosen->second.newName;
-        choice.newNameProvided = true;
+        choice.newNameProvided = choice.kind == core::LinkChoice::Kind::New;
         choice.newKind = chosen->second.newKind;
         choice.newTaxTreatment = chosen->second.newTaxTreatment;
         choices.push_back(std::move(choice));

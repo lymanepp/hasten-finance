@@ -170,17 +170,22 @@ int main()
 
         core::FeedConnection health{"simplefin:health", "simplefin", "credential:health", "Health"};
         core::FeedConnection ambiguousHealth{"simplefin:ambiguous-health", "simplefin", "credential:ambiguous-health", "Other health"};
+        core::FeedConnection education{"simplefin:education", "simplefin", "credential:education", "Education"};
         core::addFeedConnection(ledger, health, when + hours{2});
         core::addFeedConnection(ledger, ambiguousHealth, when + hours{3});
+        core::addFeedConnection(ledger, education, when + hours{4});
         db.exec("INSERT INTO account(id,name,kind,tax_treatment) VALUES"
                 "(4,'Family HSA primary','investment','tax_free'),(5,'Family HSA backup','investment','tax_free'),"
-                "(6,'Family HSA account one','investment','tax_free'),(7,'Family HSA account two','investment','tax_free')");
+                "(6,'Family HSA account one','investment','tax_free'),(7,'Family HSA account two','investment','tax_free'),"
+                "(8,'529 Plan account','investment','tax_free')");
         CHECK(core::linkFeedAccounts(ledger, health.id,
             {{"old-hsa-primary", "Family HSA primary x1111", core::LinkChoice::Kind::Existing, 4, {}},
              {"old-hsa-backup", "Family HSA backup x2222", core::LinkChoice::Kind::Existing, 5, {}}}, today, reach) == 2);
         CHECK(core::linkFeedAccounts(ledger, ambiguousHealth.id,
             {{"old-hsa-one", "Family HSA account one", core::LinkChoice::Kind::Existing, 6, {}},
              {"old-hsa-two", "Family HSA account two", core::LinkChoice::Kind::Existing, 7, {}}}, today, reach) == 2);
+        CHECK(core::linkFeedAccounts(ledger, education.id,
+            {{"old-529", "529 Plan x3333", core::LinkChoice::Kind::Existing, 8, {}}}, today, reach) == 1);
         core::storeDownload(db, {health.id, {
             {"old-hsa-primary", "Family HSA primary x1111", {
                 {"hsa-duplicate", "2026-12-01", core::Money::fromCents(-100), "Contribution", "{}"}
@@ -217,13 +222,17 @@ int main()
             {"new-hsa", "Family HSA account new", {}, "Fictional Trust", core::Money::fromCents(100000), "2026-12-02"}
         });
         CHECK(ambiguous.empty());
+        const auto differentSubtype = core::suggestFeedLinkReplacements(db, education.id, {
+            {"new-roth", "Roth IRA x3333", {}, "Fictional Trust", core::Money::fromCents(100000), "2026-12-02"}
+        });
+        CHECK(differentSubtype.empty());
 
         core::recordFeedFailure(db, first.id, core::FeedFailure::DownloadFailed);
         CHECK(info(db, first.id).lastFailure == core::FeedFailure::DownloadFailed);
         CHECK(info(db, second.id).connection.name == "Travel" && info(db, second.id).connection.active);
         core::disconnectFeed(ledger, second, [](const auto&) {});
         CHECK(!info(db, second.id).connection.active);
-        CHECK(core::feedConnections(db).size() == 4);
+        CHECK(core::feedConnections(db).size() == 5);
         CHECK(ledger.violations().empty());
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
