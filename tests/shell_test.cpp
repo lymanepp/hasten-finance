@@ -4053,10 +4053,10 @@ private slots:
         {
             core::Database db(path.toStdString());
             core::Ledger ledger(db);
-            db.exec("INSERT INTO feed_connection(id,kind,credential_name,created) VALUES"
-                    "('one','simplefin','c1','2026-01-01T00:00:00Z'),"
-                    "('two','simplefin','c2','2026-01-02T00:00:00Z'),"
-                    "('three','simplefin','c3','2026-01-03T00:00:00Z');"
+            db.exec("INSERT INTO feed_connection(id,kind,credential_name,created,name) VALUES"
+                    "('one','simplefin','c1','2026-01-01T00:00:00Z','One'),"
+                    "('two','simplefin','c2','2026-01-02T00:00:00Z','Two'),"
+                    "('three','simplefin','c3','2026-01-03T00:00:00Z','Three');"
                     "INSERT INTO feed_sync SELECT id,strftime('%Y-%m-%dT%H:%M:%SZ','now') FROM feed_connection");
         }
         QStringList calls;
