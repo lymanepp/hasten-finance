@@ -164,7 +164,7 @@ The statement's candidates are non-void transactions that have not been reconcil
   - **Balance:** the Hasten balance on the provider's balance date equals the provider's. Items still in transit can make them differ, so this only supports the others.
   - **Institution:** only accounts that look like they belong to the same institution are suggested.
 - **Unlinked accounts.** Hasten stores bank items only for linked accounts. Linking can save items from the current download. A new link starts at the later of the provider's reach (90 days for SimpleFIN) and the day after the newest reconciled statement date, or, if there is no statement, the newest reconciled non-void transaction on or before today. Future, uncleared and cleared entries do not move the cutoff, so overlapping items remain available for matching. Items before an existing link's start date are reported with their count and earliest date; the link can be moved back within the provider's reach to recover them. SimpleFIN requests are limited to 45 days each.
-- **Relinking (planned).** When a bank reissues account IDs, offer to move a link after comparing institution, last four digits and balance. The existing possible-duplicate check helps review overlapping downloads.
+- **Relinking** ([#10](https://github.com/lymanepp/hasten-finance/issues/10), not built yet). When a bank reissues account IDs, offer to move a link after comparing institution, last four digits and balance. The existing possible-duplicate check helps review overlapping downloads.
 - Changes to links and ignores are logged for undo. Undoing a link that created an account removes the link. If downloads exist, Hasten keeps the account and its downloaded items and tells you why. Redo restores the link even after a restart.
 - **SimpleFIN validation.** A response must contain an accounts array, which may be empty. A pending flag must be a JSON boolean. Malformed responses leave `feed_sync` unchanged. Skip accounts with an explicit currency other than USD, including URL currencies, and name them in a notice. An omitted currency defaults to USD.
 
@@ -308,7 +308,7 @@ The validator counts all transfer pairs and pairs with different dates separatel
 
 Everything that has a name (accounts, categories, tags, securities) is referred to by id everywhere else, including memorized payees. Renaming changes one row; every transaction shows the new name at once, and the edit history keeps the old one for undo. Names must be unique ignoring case, among accounts, tags and securities, and among categories under the same parent, so renaming to a name already in use is refused. Moving a category is a change of its parent, with the cycle and income-or-expense rules above.
 
-Two operations build on this, planned for the register (phase 3), each one undoable write:
+Two operations build on this ([#29](https://github.com/lymanepp/hasten-finance/issues/29), not built yet), each one undoable write:
 
 - **Merge,** what Quicken does when you rename a category to an existing name: move every line, subcategory and memorized line to the other one, then delete the first.
 - **Rename a payee everywhere:** payees are text on each transaction, as in Quicken, so this updates every matching transaction, and the memorized payee. The search index follows.

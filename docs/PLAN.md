@@ -1,6 +1,6 @@
 # Hasten implementation plan
 
-**Next work — [Phase 4: Feeds and reconciliation](#phase-4-feeds-and-reconciliation).** Phase 3b is complete: all seven steps passed review, and keyboard-only entry and speed with the full data were accepted on Windows and Kubuntu (2026-12-18). Continue the [SimpleFIN trial](#check-2-one-month-feed-trial) and [desktop checks](#check-4-register-prototype) in parallel.
+The release scope, the phases with their exit criteria, and the risks. **All remaining work, open decisions and checks are [GitHub issues](https://github.com/lymanepp/hasten-finance/issues)**; this file links to them instead of listing tasks.
 
 | Reference | What it covers |
 | --- | --- |
@@ -21,146 +21,20 @@ See [platform and delivery](DESIGN.md#platform-and-delivery) for Linux packaging
 
 **Left out:** bank-file import (OFX, QFX, CSV) until after cutover, bill pay, tax filing, mobile apps, and budgeting or forecasting.
 
-## Delivery status
+## Phases
 
-| Phase | Status | Exit criterion |
-| --- | --- | --- |
-| [1. Ledger](#phase-1-database-design-and-review) | Complete | Approved schema, integrity, recovery and speed tests |
-| [2. Import](#phase-2-importer) | Complete | Repeatable conversion and comparison against source reports |
-| [3a. Navigation](#phase-3a-application-shell-and-navigation) | Complete | Keyboard acceptance checks on Linux and Windows |
-| [3b. Register](#phase-3b-register-editing) | Complete | Full-data entry and speed accepted on Windows and Kubuntu |
-| [4. Feeds](#phase-4-feeds-and-reconciliation) | Steps 1–3, 5–6, 8–9 complete, step 4 partial | Reconcile a full statement cycle for every bank and card |
-| [5. Reports](#phase-5-reports) | Planned | Match two years of Quicken totals |
-| [6. Investments](#phase-6-investments) | Designed | Match broker positions and annual taxable gains |
-| [7. Cutover](#phase-7-parallel-run-and-cutover) | Planned | Three matching month-ends and a successful restore |
+| Phase | Status | Exit criterion | Issues |
+| --- | --- | --- | --- |
+| 1. Ledger | Complete | Approved schema, integrity, recovery and speed tests | |
+| 2. Import | Complete | Repeatable conversion and comparison against source reports | [#19](https://github.com/lymanepp/hasten-finance/issues/19), [#27](https://github.com/lymanepp/hasten-finance/issues/27) |
+| 3a. Navigation | Complete | Keyboard acceptance checks on Linux and Windows | [#20](https://github.com/lymanepp/hasten-finance/issues/20) |
+| 3b. Register | Complete | Full-data entry and speed accepted on Windows and Kubuntu | [#28](https://github.com/lymanepp/hasten-finance/issues/28), [#29](https://github.com/lymanepp/hasten-finance/issues/29), [#30](https://github.com/lymanepp/hasten-finance/issues/30), [#40](https://github.com/lymanepp/hasten-finance/issues/40) |
+| 4. Feeds and reconciliation | Built; checks against real data remain | One full statement cycle reconciles for every bank and card account | [#18](https://github.com/lymanepp/hasten-finance/issues/18), [#21](https://github.com/lymanepp/hasten-finance/issues/21), [#6](https://github.com/lymanepp/hasten-finance/issues/6), [#7](https://github.com/lymanepp/hasten-finance/issues/7), [#8](https://github.com/lymanepp/hasten-finance/issues/8), [#9](https://github.com/lymanepp/hasten-finance/issues/9), [#10](https://github.com/lymanepp/hasten-finance/issues/10), [#11](https://github.com/lymanepp/hasten-finance/issues/11), [#12](https://github.com/lymanepp/hasten-finance/issues/12), [#14](https://github.com/lymanepp/hasten-finance/issues/14), [#15](https://github.com/lymanepp/hasten-finance/issues/15), [#16](https://github.com/lymanepp/hasten-finance/issues/16), [#38](https://github.com/lymanepp/hasten-finance/issues/38); bank-file import after cutover [#32](https://github.com/lymanepp/hasten-finance/issues/32) |
+| 5. Reports | Planned | Two full years of totals match Quicken's | [#22](https://github.com/lymanepp/hasten-finance/issues/22); decide first [#33](https://github.com/lymanepp/hasten-finance/issues/33) |
+| 6. Investments | Designed ([INVESTMENTS.md](INVESTMENTS.md)) | Shares match every broker statement and taxable gains match a full year's Form 1099-B | [#23](https://github.com/lymanepp/hasten-finance/issues/23), [#24](https://github.com/lymanepp/hasten-finance/issues/24), [#36](https://github.com/lymanepp/hasten-finance/issues/36) |
+| 7. Parallel run and cutover | Planned | Three matching month-ends and a successful restore; then archive the Quicken file with a final QIF export | [#25](https://github.com/lymanepp/hasten-finance/issues/25), [#26](https://github.com/lymanepp/hasten-finance/issues/26), [#39](https://github.com/lymanepp/hasten-finance/issues/39) |
 
-## Completion and verification
-
-Follow the [test procedure](CONTRIBUTING.md#tests). Two consecutive[CI runs](https://github.com/lymanepp/hasten-finance/actions/runs/50368712395) passed on `8c7e6df`. Windows ran 39 tests in each. Each Linux job passed 38 and skipped the credential test.
-
-Phase 1 passed on Linux and Windows 11 after migration 3, including the release speed budgets. The Linux Docker review of `a4ab159` passed 31/31 debug, 31/31 checked and 33/33 release tests, including the 1× and 10× [speed checks](DESIGN.md#speed). The independent checked Qt probe displayed the minimum signed split total safely. Each fix in that review also passed `tools/dev/run-windows test` on Windows 11 and the shell tests on the Kubuntu VM.
-
-## Readiness checks
-
-### Check 1: Bank coverage
-
-**Passed.** SimpleFIN supports every institution needed for the trial.
-
-### Check 2: One-month feed trial
-
-- [x] Subscribe for one month ($1.50 plus tax) and connect every institution. **Completed** on 2026-12-17: 6 institutions, 19 accounts (the last added the same day)
-- [x] Run a daily script that saves the raw responses. **Completed:** `tools/feed/fetch`, run daily at 6:00 AM by Windows Task Scheduler (`tools/feed/schedule`), saves each response to `private/feed/`
-- [ ] After 30 days, compare posted transactions with Quicken, account by account
-- [ ] Compare share counts with broker statements
-- [ ] Log every time a connection needs a new sign-in. *`private/feed/log.txt` records each fetch, its failures and the count of SimpleFIN connection messages; reviewed at the end of the trial*
-
-**Pass:** every posted transaction appears exactly once, and no important connection needs attention more than once in the month.
-
-### Check 3: Old data
-
-- [x] Parse a full QIF export and test splits, transfers and share history
-- [x] Compare account balances and share counts with Quicken's own reports for the same date. **Completed** with `hasten-tool validate`: every active account matched to the cent except one whose fund has no ticker, so the QIF carries no current price; with the report's own price it matches too. All share counts matched the Portfolio Value report.
-- [ ] **Verify the updated QIF transfer pairing on the reference export.** Use [File → New and the validator](../README.md#check-imported-transfers) with the original reports. Compare against the previous 7,899 pairs and 57 unpaired lines. Spot-check each different-date pair, including split retirement contributions. Confirm each remaining line has an explanation and rerun the source, ledger, balance and portfolio checks.
-
-**Pass:** all active accounts match to the cent, all share counts match, and every difference in a closed account is explained.
-
-### Check 4: Register prototype
-
-- [x] Set up a Kubuntu virtual machine for testing with `tools/dev/run-vm`
-- [x] Build the register in Qt with a 7,600-row generated account: scrolling, inline editing, splits and search. **Completed** in `prototypes/register`, which also has payee autofill, Quicken's date keys and a light and dark theme. Loading every row with running balances takes 10 to 14 ms (budget 100) and saving an edit under 0.1 ms (budget 50), on Linux and Windows, not counting drawing
-- [ ] Run it on Kubuntu, Ubuntu and native Windows 11, at 100%, 125%, 150% and 200% display scaling. *Windows 11 at 175% looks good. Kubuntu 26.04 (Plasma 6, Wayland, in a Hyper-V VM via `tools/dev/run-vm`) is sharp at all four levels and follows a scaling change without restarting; at 200% the register's Payee column is cut short. Still to do: Ubuntu, and the four levels on Windows*
-- [x] Confirm that it works on WSLg for development. **Completed.** WSLg draws Linux apps at 100%, so the run script passes the Windows display scaling to Qt
-- [x] Check appearance and smoothness on real Windows 11 hardware. The prototype looked good at 175% scaling.
-- [ ] Check appearance and smoothness on real Linux hardware. A virtual machine can distort both.
-
-**Pass:** it meets the speed budgets, stays sharp at every scaling level, works entirely from the keyboard, and looks good on both Linux and Windows.
-
-## Remaining phases
-
-### Phase 4: Feeds and reconciliation
-
-Automatic aggregation is a first-release requirement. Users can work offline without connecting an account. Bank-file import (OFX, QFX, CSV) is deferred until after cutover: it isn't needed to replace Quicken. Avoid maintaining separate integrations for individual banks.
-
-Steps 1–3, 5, 6, 8 and 9 are implemented. The [feed interface](../src/core/feed.h), SimpleFIN downloads, account linking, Downloaded panel, transfer detection, background sync and disconnect are in place. Step 4 is partially complete. The bank balance check and statement reconciliation are implemented. Matching still needs validation against the private trial.
-
-See [provider architecture, sync and privacy](DESIGN.md#planned-network-access) and [linking and download rules](DATABASE.md#phase-4-linking-feed-accounts-and-handling-downloads).
-
-Complete and test each step before the next; independent steps may run in parallel.
-
-- [x] 1. **Description cleanup and capitals** (`core/description`). Tested in [tests/description_test.cpp](../tests/description_test.cpp).
-- [x] 2. **Migration 7:** `feed_link`, `feed_ignore` and renaming rules (decisions 6, 9 and 10), logged for undo; downloads follow links and start dates. [Link tests](../tests/ledger_integrity_test.cpp) cover constraints, the upgrade, undo and outside changes; [feed tests](../tests/feed_test.cpp) cover links and start dates.
-- [x] 3. **SimpleFIN adapter:** credentials in the OS store, fetch on a worker, and the Connect Accounts window, with a notice of new accounts and a remembered ignore (migration 8). Tested in [simplefin tests](../tests/simplefin_test.cpp), [link tests](../tests/link_test.cpp) and the Connect Accounts [shell tests](../tests/shell_test.cpp). The connection lives in the ledger (`feed_connection`). Still to do: offering to move a link when a bank issues new account IDs, and an automated test of the web requests.
-- [ ] 4. **Renaming rules and the matcher** in the core (`core/rename`, `core/matcher`). Tested on generated fixtures in [tests/matcher_test.cpp](../tests/matcher_test.cpp); the bank balance check (matching rule 4) is implemented and covered by [reconciliation tests](../tests/reconcile_test.cpp). The private check against the trial data remains outstanding.
-- [x] 5. **[Downloaded panel](SHELL.md#reviewing-downloads)** with Accept, Match, Ignore, Restore, Accept All, Unmatch and Renaming Rules. Tested in [download tests](../tests/download_test.cpp), [shell tests](../tests/shell_test.cpp) and the [release speed checks](../tests/download_speed.cpp). [Audit regressions](../tests/audit_test.cpp) cover duplicate and conflicting downloads, undo, matching evidence, amount edits, voids, parsing and the account window.
-- [x] 6. **[Detect transfers between downloads](SHELL.md#reviewing-downloads).** Covered by [download tests](../tests/download_test.cpp), [panel tests](../tests/shell_test.cpp) and the [QIF importer tests](../tests/import_test.cpp).
-- [ ] 7. **OFX, QFX and CSV import.** Deferred until after cutover (2026-12-18); not needed to replace Quicken.
-- [x] 8. **[Statement reconciliation](SHELL.md#statement-reconciliation).** Implemented and tested in the [core](../tests/reconcile_test.cpp), [shell](../tests/shell_test.cpp) and [release window speed check](../tests/reconcile_speed.cpp). Linux and Windows CI passed; local checked and release tests passed, including the 7,600-candidate window opening in 37 ms (2026-12-18).
-- [x] 9. **Background sync and disconnect.** Download Now covers every connection. `hasten-tool fetch` reads the ledger without writing and saves private inbox files; Hasten imports them at startup, reports new downloads and accounts in one notice, and removes each file after storage. Daily scheduling is off by default and uses a current-user Windows task or Linux systemd user timer. Startup catches up connections more than 24 hours stale. Disconnect removes the credential, records migration 11 and stops future fetches while preserving history. Tested in [sync tests](../tests/sync_test.cpp), [feed link tests](../tests/link_test.cpp) and [shell tests](../tests/shell_test.cpp). Completing the full statement cycle for every account remains a Phase 4 goal.
-
-Only posted items enter [cleanup and renaming](DATABASE.md#download-cleanup-and-renaming). The [five matching rules and trial results](DATABASE.md#matching-downloads-to-your-entries) guide review. See [transfer behavior](SHELL.md#preferences-and-fixed-behavior).
-
-**Done when** one full statement cycle reconciles for every bank and card account.
-
-### Phase 5: Reports
-
-Build spending by category, payee and tag, income and expense, net worth over time, and a tax-category report. **Done when** two full years of totals match Quicken's.
-
-### Phase 6: Investments
-
-Add holdings, lots, gains, dividends and prices. Start with taxable accounts, because cost basis for tax purposes matters there and not inside retirement accounts. **Done when** shares match every broker statement and taxable gains match a full year's Form 1099-B.
-
-Use the [investment design and provider pilot](INVESTMENTS.md). Verify retention rights and coverage before selecting a default provider. Test lots, price corrections, missing prices and benchmark isolation with generated fixtures.
-
-### Phase 7: Parallel run and cutover
-
-Keep both systems current through three month-ends. **Done when** all three match with no unexplained difference and a backup has been restored successfully. Then archive the Quicken file along with a final QIF export.
-
-Include CSV export, restore verification, the Windows installer and the Linux AppImage in the final readiness review. Automate AppImage launch checks on Ubuntu and Kubuntu.
-
-## Completed milestones
-
-### Phase 1: Database design and review
-
-The [eight decisions](DATABASE.md#the-eight-decisions-from-the-plan) were approved on 2026-12-17. Schema changes now require numbered migrations. The [hard cases](DATABASE.md#hard-cases) cover splits, transfers, investments and duplicate downloads. Migration 3 restored the original reconciliation timestamp in history.
-
-The database tests use synthetic records. [Ledger scenarios](../tests/database_test.cpp) cover the documented hard cases. [Integrity tests](../tests/ledger_integrity_test.cpp) compare generated trades with exact integer calculations, exercise accepted and rejected writes, check the search index and history, and compare a populated file with its upgrade and backup. [Recovery tests](../tests/ledger_crash.cmake) stop a writer before and after commit and reopen the file twice.
-
-See [database test commands](CONTRIBUTING.md#tests).
-
-### Phase 2: Importer
-
-File → New converts a QIF file into a separate ledger. Failed internal checks block saving. Missing reports are skipped and differences require explicit confirmation. The current register stays open until Save. Import never replaces an existing ledger.
-
-The [import tests](../tests/import_test.cpp) exercise repeatability, changed source records, missing account names or shares, shared tickers, revised quotes and unknown symbols. [Shell tests](../tests/shell_test.cpp) cover cancellation, retry, existing destinations and opening the result. Direct GUI simulation of an internal verification failure remains a coverage gap.
-
-[Transfer pairing](DATABASE.md#pairing-qif-transfers) now covers gaps of up to 10 days after exact-date matching. Generated tests cover repeated weekly and monthly payments, ambiguity, split contributions, reconciliation flags, balances, shares, repeatability and validator notes. Reference-file verification is tracked in [Check 3](#check-3-old-data).
-
-Before this change, two private imports reproduced 647,351 rows after excluding import time and file name. Use reports from the same snapshot for the [reference comparison](DATABASE.md#the-validator).
-
-### Phase 3a: Application shell and navigation
-
-The [navigation acceptance checks](SHELL.md#acceptance-checks) passed on Linux Docker, Kubuntu Wayland and Windows 11. The shell tests also cover ambiguous recent filenames and failed opens.
-
-### Phase 3b: Register editing
-
-Use the [register design](SHELL.md#register-editing-phase-3b) for behavior. Complete and test each step before starting the next.
-
-- [x] 1. Save each recorded transaction, lock the ledger and keep ten daily backups per ledger. [Backup tests](../tests/ledger_test.cpp#L315) cover replacement, collisions and unidentified files.
-- [x] 2. Enter, edit and delete transactions inline. [Register tests](../tests/shell_test.cpp#L928) cover invalid drafts, correction and the minimum signed split total.
-- [x] 3. Complete categories and transfer accounts. Protect matched and reconciled counterparts, preserve distinct dates and payees, and allow edits to imported opening balances. See [transfer tests](../tests/ledger_test.cpp#L430).
-- [x] 4. **Editable Split window.** The [Split window](SHELL.md#split-transactions) adds, changes and deletes lines, with amounts as Quicken shows them, and returns them to the register's row to be recorded. [Split tests](../tests/shell_test.cpp) cover keyboard entry, recalculated totals, a transfer line, a new transaction split before its payee, cancellation, a refused change and reopening; [ledger tests](../tests/ledger_test.cpp) cover saving every line, each transfer's other side, and refusals.
-- [x] 5. **Payee autofill.** [Payee autofill](SHELL.md#available-now) completes payees used in the last 12 months, fills a new transaction's category and memo, or a split's lines, from the payee's latest transaction or memorized payee, and memorizes new payees; amounts are never filled in. [Autofill tests](../tests/shell_test.cpp) cover completion, the 12-month limit, a simple and a split payee, an imported memorized payee, memorizing and recalling a new payee, and leaving existing transactions alone; [ledger](../tests/ledger_test.cpp) and [import tests](../tests/import_test.cpp) cover recall and memorizing in the core.
-- [x] 6. **Undo and redo.** [Edit → Undo and Redo](SHELL.md#available-now) (Ctrl+Z, Ctrl+Y) replay one user action at a time from the edit history (`core/history`), with both sides of transfers, tags, review items and bank matches, and survive a restart (migration 5). [Ledger tests](../tests/ledger_test.cpp) cover ordering, abandoned redo, a refused undo changing nothing and a restart; [shell tests](../tests/shell_test.cpp) cover the keys under both schemes, field typing and drafts first, a transfer from the other account, showing where a change happened, and a restart.
-- [x] 7. **Finish register behavior and measure speed.** Complete the checklist below and run the full-data checks on Linux and Windows.
-
-#### Step 7 acceptance
-
-- [x] **Register column widths.** At 200% scaling (Kubuntu, 1920×1080) the Payee column is cut short while Memo stays empty. Share the spare width between Payee and Memo, remember widths the user sets, and check every scaling level on Linux and Windows.
-- [x] **Date format in preferences.** The register shows ISO dates (2026-01-02) while Go to Date uses the system's short format. Add a date-format preference (system short format or ISO) used everywhere dates are shown or typed. Until then the current formats stay.
-- [x] Apply [fixed register behavior](SHELL.md#preferences-and-fixed-behavior) for reconciled rows, capitalization and warnings about unusual dates, reused check numbers, account moves and reconciled changes. Preserve invalid draft protection. Built, except the account-move warning, which comes with moving a transaction to another account.
-- [x] Verify keyboard-only entry, search, editing and transfer navigation. Meet every [speed budget](DESIGN.md#speed) with the full data on both platforms and confirm entry is faster than in Quicken. Accepted on Windows and Kubuntu with the full data (2026-12-18).
-
-Also track [account editing](DATABASE.md#account-details), [category merges and payee renaming](DATABASE.md#renaming) and cross-account search. The seven steps do not assign these to a specific implementation step.
+Open decisions not tied to one phase: [#34](https://github.com/lymanepp/hasten-finance/issues/34), [#35](https://github.com/lymanepp/hasten-finance/issues/35), [#37](https://github.com/lymanepp/hasten-finance/issues/37).
 
 ## Risks
 
@@ -170,13 +44,5 @@ Also track [account editing](DATABASE.md#account-details), [category merges and 
 | SimpleFIN limits | Requests cover at most 90 days and about 24 are allowed per day. One daily sync stays well inside both |
 | Cost basis from the feed is wrong | Other apps have [reported mismatched cost basis](https://github.com/we-promise/sure/issues/5679) through SimpleFIN. Use the feed to check share counts only |
 | Lot choices missing from QIF | The export doesn't show which lots were sold. Rebuild open lots from the broker's records; keep past gains as Quicken reported them |
-| A bug silently corrupts data | Change log, daily snapshots, and a planned daily check that splits, transfers and share counts still add up |
+| A bug silently corrupts data | Change log, daily snapshots, and a daily integrity check ([#39](https://github.com/lymanepp/hasten-finance/issues/39)) |
 | The project grows without end | Nothing outside the first-release list is added before cutover |
-
-## Open decisions
-
-1. Is use on two computers at once needed? This plan assumes one user on one computer at a time. More would need a small sync service.
-2. Is investment performance (rate of return) needed, or only holdings, income and gains? Following benchmarks is decided (phase 6). Comparing them with your own investments needs your rate of return, which suggests yes.
-3. When a payee's category changes, offer to recategorize that payee's past uncategorized transactions (as Quicken's "Offer to update past transactions" does)? Only if it's actually used.
-4. **App-layer queries:** should the app layer stop running SQL and call the core instead? Today `registermodel`, `mainwindow`, `downloadpanel` and other app files run queries directly, skipping the core's rules and undo grouping. Recommended. Decide before phase 5, because reports would add more queries there.
-5. **Core queries:** should the core's SQL move into a separate data-access layer, one class per area (accounts, transactions, feeds, history, imports), each with its own tests? About 230 statements are spread across the core's files. Weigh the cost of moving tested code against clearer boundaries and focused tests. If done, go one area at a time, after the app-layer query decision. Triggers and migrations stay in SQL files.

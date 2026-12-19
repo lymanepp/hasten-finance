@@ -51,4 +51,5 @@ After building, run `tools/dev/run ctest --test-dir build/debug -L phase1 --outp
 
 - Instructions and reports go in `docs/TEMP_*.md`. They are never committed.
 - A report is short: what was built, choices the docs didn't settle, probe findings, pass counts for each build and CI job, and anything deferred. No logs.
-- When work merges, move anything lasting into the permanent document that owns it, and update `PLAN.md`'s step status and test links.
+- All remaining work is a GitHub issue. Anything deferred, found while probing, or left out of a step gets an issue, never a note or checkbox in `docs/`.
+- When work merges, close its issue (`Fixes #N` in the commit), move lasting behavior into the permanent document that owns it, and update `PLAN.md`'s phase status if a phase changed.
