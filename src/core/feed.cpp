@@ -10,6 +10,7 @@
 #include <cctype>
 #include <chrono>
 #include <ctime>
+#include <limits>
 #include <map>
 #include <tuple>
 #include <set>
@@ -285,12 +286,17 @@ std::vector<FeedAccount> savedFeedAccounts(Database& db, const std::string& prov
 std::vector<FeedAccountLink> feedAccountLinks(Database& db, const std::string& provider)
 {
     std::vector<FeedAccountLink> result;
-    auto query = db.prepare("SELECT l.external_account_id,l.account_id,a.name FROM feed_link l "
-                            "JOIN account a ON a.id=l.account_id WHERE l.provider=?1 "
+    auto query = db.prepare("SELECT l.external_account_id,l.account_id,a.name,"
+                            "coalesce(f.account_list_complete=1 AND EXISTS(SELECT 1 FROM feed_account_snapshot current "
+                            "WHERE current.provider=l.provider AND current.account_generation=f.account_generation) "
+                            "AND (s.external_account_id IS NULL OR s.account_generation<f.account_generation),0) "
+                            "FROM feed_link l JOIN account a ON a.id=l.account_id "
+                            "LEFT JOIN feed_account_snapshot s ON s.provider=l.provider AND s.external_account_id=l.external_account_id "
+                            "LEFT JOIN feed_sync f ON f.provider=l.provider WHERE l.provider=?1 "
                             "ORDER BY l.external_account_id");
     query.bind(1, provider);
     while (query.step())
-        result.push_back({query.text(0), query.integer(1), query.text(2)});
+        result.push_back({query.text(0), query.integer(1), query.text(2), query.integer(3) != 0});
     return result;
 }
 
@@ -474,13 +480,15 @@ namespace {
 // Inside the caller's transaction. Saving cached rows during linking must
 // not advance the connection's last-download time.
 std::size_t storeLinked(Database& db, const FeedBatch& batch,
-                        std::chrono::system_clock::time_point when = std::chrono::system_clock::now(), StoreResult* stats = nullptr)
+                        std::chrono::system_clock::time_point when = std::chrono::system_clock::now(),
+                        StoreResult* stats = nullptr, std::optional<std::int64_t> generation = std::nullopt)
 {
     const auto added = storeItems(db, batch, when, stats);
     auto snapshot = db.prepare(
-        "INSERT INTO feed_account_snapshot(provider,external_account_id,institution,name,balance,balance_date,last_seen) "
-        "VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(provider,external_account_id) DO UPDATE SET "
-        "institution=excluded.institution,name=excluded.name,balance=excluded.balance,balance_date=excluded.balance_date,last_seen=excluded.last_seen");
+        "INSERT INTO feed_account_snapshot(provider,external_account_id,institution,name,balance,balance_date,last_seen,account_generation) "
+        "VALUES(?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(provider,external_account_id) DO UPDATE SET "
+        "institution=excluded.institution,name=excluded.name,balance=excluded.balance,balance_date=excluded.balance_date,last_seen=excluded.last_seen,"
+        "account_generation=CASE WHEN ?9 THEN excluded.account_generation ELSE feed_account_snapshot.account_generation END");
     auto balance = db.prepare("INSERT INTO feed_balance(provider, external_account_id, balance_date, balance) VALUES (?1, ?2, ?3, ?4) "
                               "ON CONFLICT(provider, external_account_id, balance_date) DO UPDATE SET balance = excluded.balance");
     const auto linked = linkedExternalIds(db, batch.provider);
@@ -489,7 +497,8 @@ std::size_t storeLinked(Database& db, const FeedBatch& batch,
             ? std::optional<std::int64_t>(account.balance->cents()) : std::nullopt;
         const std::string balanceDate = account.balance && validIso(account.balanceDate) ? account.balanceDate : "";
         snapshot.bind(1, batch.provider).bind(2, account.externalId).bind(3, account.institution)
-            .bind(4, account.name).bind(5, cents).bind(6, balanceDate).bind(7, isoUtc(when)).run();
+            .bind(4, account.name).bind(5, cents).bind(6, balanceDate).bind(7, isoUtc(when))
+            .bind(8, generation.value_or(0)).bind(9, generation.has_value()).run();
         if (account.balance && validIso(account.balanceDate) && linked.count(account.externalId))
             balance.bind(1, batch.provider).bind(2, account.externalId).bind(3, account.balanceDate).bind(4, account.balance->cents()).run();
     }
@@ -502,13 +511,37 @@ StoreResult storeDownload(Database& db, const FeedBatch& batch, std::chrono::sys
     StoreResult result;
     Transaction transaction(db);
     requireConnection(db, batch.provider);
-    result.added = storeLinked(db, batch, when, &result);
+    std::int64_t previousGeneration = 0;
+    auto generationQuery = db.prepare("SELECT account_generation FROM feed_sync WHERE provider=?1");
+    generationQuery.bind(1, batch.provider);
+    if (generationQuery.step()) previousGeneration = generationQuery.integer(0);
+    if (batch.accountListComplete && previousGeneration == std::numeric_limits<std::int64_t>::max())
+        throw std::overflow_error("The feed account-list history is full.");
+    const std::int64_t generation = previousGeneration + (batch.accountListComplete ? 1 : 0);
+    result.added = storeLinked(db, batch, when, &result,
+                               batch.accountListComplete ? std::optional(generation) : std::nullopt);
+    if (batch.accountListComplete && !batch.accounts.empty()) {
+        const std::set<std::string> present = [&] {
+            std::set<std::string> ids;
+            for (const auto& account : batch.accounts) ids.insert(account.externalId);
+            return ids;
+        }();
+        for (const auto& link : feedAccountLinks(db, batch.provider)) {
+            if (present.count(link.externalId)) continue;
+            auto snapshot = db.prepare("SELECT account_generation FROM feed_account_snapshot "
+                                       "WHERE provider=?1 AND external_account_id=?2");
+            snapshot.bind(1, batch.provider).bind(2, link.externalId);
+            if (!snapshot.step() || snapshot.integer(0) == previousGeneration)
+                result.staleLinks.push_back(link);
+        }
+    }
     std::vector<std::string> ids;
     for (const auto& account : batch.accounts)
         ids.push_back(account.externalId);
-    db.prepare("INSERT INTO feed_sync(provider, last_download) VALUES (?1, ?2) "
-               "ON CONFLICT(provider) DO UPDATE SET last_download = excluded.last_download")
-        .bind(1, batch.provider).bind(2, isoUtc(when)).run();
+    db.prepare("INSERT INTO feed_sync(provider,last_download,account_generation,account_list_complete) VALUES (?1,?2,?3,?4) "
+               "ON CONFLICT(provider) DO UPDATE SET last_download=excluded.last_download,"
+               "account_generation=excluded.account_generation,account_list_complete=excluded.account_list_complete")
+        .bind(1, batch.provider).bind(2, isoUtc(when)).bind(3, generation).bind(4, batch.accountListComplete).run();
     db.prepare("DELETE FROM feed_sync_failure WHERE provider=?1").bind(1, batch.provider).run();
     result.newAccounts = newFeedAccounts(db, batch.provider, ids);
     transaction.commit();

@@ -62,6 +62,25 @@
 #include <QVBoxLayout>
 
 namespace {
+core::FeedBatch mergeCachedItems(core::FeedBatch current, const core::FeedBatch& previous)
+{
+    if (current.provider != previous.provider)
+        return current;
+    for (auto& account : current.accounts) {
+        const auto old = std::find_if(previous.accounts.begin(), previous.accounts.end(), [&](const auto& candidate) {
+            return candidate.externalId == account.externalId;
+        });
+        if (old == previous.accounts.end())
+            continue;
+        core::FeedBatch oldAccount{current.provider, {*old}};
+        core::FeedBatch newAccount{current.provider, {account}};
+        const auto combined = core::mergeBatches({std::move(oldAccount), std::move(newAccount)});
+        if (!combined.accounts.empty())
+            account.items = combined.accounts.front().items;
+    }
+    return current;
+}
+
 void sample(core::Database& db)
 {
     db.exec(R"(
@@ -1672,7 +1691,7 @@ void MainWindow::downloadNow(bool thenReview, bool older, const std::vector<std:
             try {
                 auto& batch = delivery.batch;
                 if (older)
-                    batch = core::mergeBatches({batch, cached_.at(only.front()).batch});
+                    batch = mergeCachedItems(std::move(batch), cached_.at(only.front()).batch);
                 delivery.stored = core::storeDownload(*db_, batch);
                 return false;
             } catch (const std::exception&) {
@@ -1694,12 +1713,15 @@ void MainWindow::showDownloads(feedclient::Summary& summary, bool startup)
 {
     QString message = summary.message(*db_);
     bool empty = true;
+    std::vector<std::pair<std::string, core::FeedAccountLink>> staleLinks;
     for (auto& delivery : summary.deliveries) {
         const auto id = delivery.batch.provider;
         empty = empty && delivery.batch.accounts.empty();
+        for (const auto& link : delivery.stored.staleLinks)
+            staleLinks.emplace_back(id, link);
         if (startup && cached_.contains(id)) {
             const auto& previous = cached_.at(id);
-            delivery.batch = core::mergeBatches({previous.batch, delivery.batch});
+            delivery.batch = mergeCachedItems(std::move(delivery.batch), previous.batch);
             delivery.first = std::min(previous.first, delivery.first);
         }
         cached_[id] = std::move(delivery);
@@ -1708,6 +1730,18 @@ void MainWindow::showDownloads(feedclient::Summary& summary, bool startup)
     updateFeed();
     if (connectionsWindow_)
         connectionsWindow_->refresh();
+    if (!staleLinks.empty()) {
+        QString names;
+        for (const auto& [provider, link] : staleLinks) {
+            Q_UNUSED(provider);
+            names += (names.isEmpty() ? QString() : QStringLiteral(", ")) + QString::fromStdString(link.accountName);
+        }
+        const auto answer = QMessageBox::question(this, tr("Provider accounts changed"),
+            tr("SimpleFIN no longer reports these linked accounts: %1. Review their links in Connections now?").arg(names),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes);
+        if (answer == QMessageBox::Yes)
+            openConnections(staleLinks.front().first, false, staleLinks.front().second.externalId);
+    }
     if (!startup && summary.deliveries.empty() && !summary.errors.empty()) {
         statusBar()->clearMessage();
         QMessageBox::warning(this, tr("Download from SimpleFIN"), message);

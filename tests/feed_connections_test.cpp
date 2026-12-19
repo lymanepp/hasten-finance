@@ -4,6 +4,7 @@
 #include "core/history.h"
 #include "core/import_file.h"
 #include "core/ledger.h"
+#include "core/schema.h"
 
 #include <algorithm>
 #include <chrono>
@@ -34,7 +35,10 @@ int main()
         {
             core::Database oldDb(core::utf8Path(migrationPath));
             core::Ledger oldLedger(oldDb);
-            oldDb.exec("DROP INDEX feed_connection_name_unique");
+            oldDb.exec("DROP INDEX feed_connection_name_unique; "
+                       "ALTER TABLE feed_account_snapshot DROP COLUMN account_generation; "
+                       "ALTER TABLE feed_sync DROP COLUMN account_list_complete; "
+                       "ALTER TABLE feed_sync DROP COLUMN account_generation");
             oldDb.exec("INSERT INTO feed_connection(id,kind,credential_name,created,name) VALUES"
                        "('legacy:old','simplefin','cred:old','2026-12-01T00:00:00Z','SimpleFIN'),"
                        "('legacy:unique','simplefin','cred:unique','2026-12-01T01:00:00Z','Daily'),"
@@ -46,7 +50,7 @@ int main()
         {
             core::Database upgradedDb(core::utf8Path(migrationPath));
             core::Ledger upgradedLedger(upgradedDb);
-            CHECK(upgradedDb.queryInt("PRAGMA user_version") == 15);
+            CHECK(upgradedDb.queryInt("PRAGMA user_version") == core::kSchemaVersion);
             auto migratedNames = upgradedDb.prepare("SELECT id,name FROM feed_connection ORDER BY created");
             const std::vector<std::pair<std::string, std::string>> expectedNames{
                 {"legacy:old", "SimpleFIN"}, {"legacy:unique", "Daily"}, {"legacy:reserved", "SimpleFIN 2"},
@@ -87,6 +91,48 @@ int main()
             CHECK(undoRefused);
             CHECK(undoDb.queryInt("SELECT count(*) FROM feed_connection WHERE name='Temporary name'") == 1);
             CHECK(undoDb.queryInt("SELECT count(*) FROM feed_connection WHERE name='Reserved name'") == 1);
+        }
+
+        {
+            core::Database lifecycleDb(":memory:");
+            core::Ledger lifecycleLedger(lifecycleDb);
+            core::FeedConnection connection{"simplefin:lifecycle", "simplefin", "cred:lifecycle", "Lifecycle"};
+            core::addFeedConnection(lifecycleLedger, connection, sys_days{2026y/December/1});
+            lifecycleDb.exec("INSERT INTO account(id,name,kind) VALUES(1,'Fictional checking','bank')");
+            core::FeedBatch initial{connection.id, {{"old-id", "Fictional Checking x1111", {}, "Sample Bank", std::nullopt, {}}}, {}, true};
+            core::storeDownload(lifecycleDb, initial, sys_days{2026y/December/2});
+            core::linkFeedAccounts(lifecycleLedger, connection.id,
+                {{"old-id", "Fictional Checking x1111", core::LinkChoice::Kind::Existing, 1, {}}},
+                2026y/December/2, 2026y/September/4);
+
+            core::FeedBatch partial{connection.id, {
+                {"replacement-id", "Fictional Checking x1234", {}, "Sample Bank", std::nullopt, {}}
+            }, {}, false};
+            const auto partialResult = core::storeDownload(lifecycleDb, partial, sys_days{2026y/December/3});
+            CHECK(partialResult.staleLinks.empty());
+
+            core::FeedBatch complete{connection.id, partial.accounts, {}, true};
+            const auto appeared = core::storeDownload(lifecycleDb, complete, sys_days{2026y/December/4});
+            CHECK(appeared.staleLinks.size() == 1 && appeared.staleLinks.front().externalId == "old-id");
+            CHECK(lifecycleDb.queryInt("SELECT count(*) FROM feed_link WHERE external_account_id='old-id'") == 1);
+            const auto staleLinks = core::feedAccountLinks(lifecycleDb, connection.id);
+            CHECK(staleLinks.size() == 1 && staleLinks.front().stale);
+            const auto repeated = core::storeDownload(lifecycleDb, complete, sys_days{2026y/December/5});
+            CHECK(repeated.staleLinks.empty());
+
+            core::FeedBatch reappeared{connection.id, {
+                {"old-id", "Fictional Checking x1111", {}, "Sample Bank", std::nullopt, {}},
+                {"replacement-id", "Fictional Checking x1234", {}, "Sample Bank", std::nullopt, {}}
+            }, {}, true};
+            const auto returned = core::storeDownload(lifecycleDb, reappeared, sys_days{2026y/December/6});
+            CHECK(returned.staleLinks.empty());
+            CHECK(returned.newAccounts == (std::vector<std::string>{"replacement-id"}));
+            CHECK(!core::feedAccountLinks(lifecycleDb, connection.id).front().stale);
+
+            core::FeedBatch empty{connection.id, {}, {}, true};
+            const auto emptyResult = core::storeDownload(lifecycleDb, empty, sys_days{2026y/December/7});
+            CHECK(emptyResult.staleLinks.empty());
+            CHECK(!core::feedAccountLinks(lifecycleDb, connection.id).front().stale);
         }
 
         core::Database db(":memory:");

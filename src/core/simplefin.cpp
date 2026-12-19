@@ -493,6 +493,7 @@ FeedBatch parseSimpleFin(std::string_view json)
         }
         batch.accounts.push_back(std::move(account));
     }
+    batch.accountListComplete = batch.messages.empty();
     return batch;
 }
 
@@ -540,7 +541,14 @@ FeedBatch mergeBatches(std::vector<FeedBatch> batches)
     std::map<std::string, std::size_t> index;
     using Version = std::tuple<std::string, std::string, std::int64_t, std::string>;
     std::map<std::string, std::set<Version>> known;
+    bool first = true;
     for (auto& batch : batches) {
+        if (first) {
+            merged.accountListComplete = batch.accountListComplete;
+            first = false;
+        } else {
+            merged.accountListComplete = merged.accountListComplete && batch.accountListComplete;
+        }
         if (merged.provider.empty())
             merged.provider = batch.provider;
         for (auto& message : batch.messages)

@@ -51,6 +51,7 @@ CREATE TABLE feed_account_snapshot (
     balance INTEGER,
     balance_date TEXT NOT NULL DEFAULT '' CHECK (balance_date = '' OR date(balance_date) IS balance_date),
     last_seen TEXT NOT NULL CHECK (last_seen GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z'),
+    account_generation INTEGER NOT NULL DEFAULT 0 CHECK (account_generation >= 0),
     PRIMARY KEY (provider, external_account_id)
 ) STRICT, WITHOUT ROWID;
 
@@ -137,7 +138,9 @@ CREATE TABLE feed_match_state (
 
 CREATE TABLE feed_sync (
     provider TEXT PRIMARY KEY CHECK (provider <> ''),
-    last_download TEXT NOT NULL CHECK (last_download GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z')
+    last_download TEXT NOT NULL CHECK (last_download GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z'),
+    account_generation INTEGER NOT NULL DEFAULT 0 CHECK (account_generation >= 0),
+    account_list_complete INTEGER NOT NULL DEFAULT 0 CHECK (account_list_complete IN (0, 1))
 ) STRICT, WITHOUT ROWID;
 
 CREATE TABLE feed_sync_failure (

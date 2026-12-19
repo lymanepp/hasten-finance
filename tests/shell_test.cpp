@@ -3479,7 +3479,7 @@ private slots:
         core::Ledger ledger(db);
         db.exec("INSERT INTO account(id,name,kind) VALUES (1,'Everyday Checking','bank'),(2,'Savings','bank');"
                 "INSERT INTO feed_connection(id,kind,credential_name,created) VALUES ('simplefin','simplefin','Hasten/SimpleFIN','2026-01-01T00:00:00Z');"
-                "INSERT INTO feed_sync VALUES ('simplefin',strftime('%Y-%m-%dT%H:%M:%SZ','now'))");
+                "INSERT INTO feed_sync(provider,last_download) VALUES ('simplefin',strftime('%Y-%m-%dT%H:%M:%SZ','now'))");
         core::FeedBatch batch{"simplefin", {{"a", "Everyday Checking x1111", {}, "Some Bank", core::Money::fromCents(1000), ""},
                                             {"b", "Rainy day x2222", {}, "Some Bank", core::Money::fromCents(2000), ""},
                                             {"c", "Card x3333", {}, "Some Bank", core::Money::fromCents(-300), ""}},
@@ -3957,7 +3957,7 @@ private slots:
         core::Database db(path.toStdString());
         core::Ledger ledger(db);
         db.exec("INSERT INTO feed_connection(id,kind,credential_name,created) VALUES('p','simplefin','Hasten/SimpleFIN','2026-01-01T00:00:00Z');"
-                "INSERT INTO feed_sync VALUES('p',strftime('%Y-%m-%dT%H:%M:%SZ','now'))");
+                "INSERT INTO feed_sync(provider,last_download) VALUES('p',strftime('%Y-%m-%dT%H:%M:%SZ','now'))");
         std::atomic<int> calls{0};
         MainWindow window;
         window.setFeedServices({[&](const auto& c, core::Date, core::Date) {
@@ -4004,7 +4004,7 @@ private slots:
             core::Database db(path.toStdString());
             core::Ledger ledger(db);
             db.exec("INSERT INTO feed_connection(id,kind,credential_name,created) VALUES('p','simplefin','Hasten/SimpleFIN','2026-01-01T00:00:00Z');"
-                    "INSERT INTO feed_sync VALUES('p','" + QDateTime::currentDateTimeUtc().toString(Qt::ISODate).toStdString() + "');"
+                    "INSERT INTO feed_sync(provider,last_download) VALUES('p','" + QDateTime::currentDateTimeUtc().toString(Qt::ISODate).toStdString() + "');"
                     "INSERT INTO account(id,name,kind) VALUES(1,'Everyday','bank');"
                     "INSERT INTO feed_link(provider,external_account_id,account_id,start_date) VALUES('p','A',1,'" + todayText + "')");
         } // A new window starts with no cached batch.
@@ -4088,7 +4088,7 @@ private slots:
             core::Database db(path.toStdString());
             core::Ledger ledger(db);
             db.exec("INSERT INTO feed_connection(id,kind,credential_name,created) VALUES('p','simplefin','cred','2026-01-01T00:00:00Z');"
-                    "INSERT INTO feed_sync VALUES('p',strftime('%Y-%m-%dT%H:%M:%SZ','now','" + age.toStdString() + "'))");
+                    "INSERT INTO feed_sync(provider,last_download) VALUES('p',strftime('%Y-%m-%dT%H:%M:%SZ','now','" + age.toStdString() + "'))");
             return path;
         };
         MainWindow window;
@@ -4120,6 +4120,64 @@ private slots:
         QVERIFY(next.close());
     }
 
+    void staleProviderLinkOpensConnectionsForReview()
+    {
+        QTemporaryDir dir;
+        const auto path = dir.filePath(QStringLiteral("StaleProvider.hasten"));
+        {
+            core::Database db(path.toStdString());
+            core::Ledger ledger(db);
+            core::FeedConnection connection{"p", "simplefin", "cred", "Checking link"};
+            core::addFeedConnection(ledger, connection);
+            db.exec("INSERT INTO account(id,name,kind) VALUES(1,'Fictional Checking','bank'),(2,'Other Checking','bank')");
+            core::FeedBatch initial{connection.id, {
+                {"old-id", "Fictional Checking x1111", {}, "Sample Bank", core::Money::fromCents(100000), "2026-12-18"}
+            }, {}, true};
+            core::storeDownload(db, initial);
+            core::linkFeedAccounts(ledger, connection.id,
+                {{"old-id", "Fictional Checking x1111", core::LinkChoice::Kind::Existing, 1, {}}},
+                feedclient::dateOf(QDate::currentDate()), feedclient::dateOf(QDate::currentDate().addDays(-89)));
+            db.exec("UPDATE feed_sync SET last_download=strftime('%Y-%m-%dT%H:%M:%SZ','now')");
+        }
+        MainWindow window;
+        window.setFeedServices({[](const auto& connection, core::Date, core::Date) {
+            core::FeedBatch batch{connection.id, {
+                {"new-id", "Fictional Checking x1111", {}, "Sample Bank", core::Money::fromCents(100000), "2026-12-19"}
+            }};
+            batch.accountListComplete = true;
+            return feedclient::FeedDownload{{}, std::move(batch)};
+        }, {}});
+        QVERIFY(window.openLedger(path));
+        bool promptShown = false;
+        QTimer answer;
+        answer.callOnTimeout([&] {
+            if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+                box && box->windowTitle() == QStringLiteral("Provider accounts changed")) {
+                promptShown = true;
+                box->button(QMessageBox::Yes)->click();
+            }
+        });
+        answer.start(5);
+        window.findChild<QAction*>(QStringLiteral("downloadNow"))->trigger();
+        QTRY_VERIFY(promptShown);
+        auto* connections = window.findChild<ConnectionsDialog*>(QStringLiteral("connectionsWindow"));
+        QTRY_VERIFY(connections);
+        auto* oldName = connections->findChild<QLabel*>(QStringLiteral("feedAccountName-old-id"));
+        QVERIFY(oldName);
+        QVERIFY(oldName->toolTip().contains(QStringLiteral("no longer reported")) ||
+                oldName->accessibleName().contains(QStringLiteral("no longer reported")));
+        auto* repair = connections->findChild<QComboBox*>(QStringLiteral("choice-old-id"));
+        QVERIFY(repair);
+        QVERIFY(repair->findText(QStringLiteral("Replace bank ID with"), Qt::MatchContains) >= 0);
+        QVERIFY(repair->findText(QStringLiteral("Move link to"), Qt::MatchContains) >= 0);
+        QVERIFY(repair->findText(QStringLiteral("Remove this link")) >= 0);
+        connections->close();
+        QVERIFY(window.close());
+        core::Database verify(path.toStdString(), core::Database::Mode::Inspect);
+        QCOMPARE(verify.queryInt("SELECT count(*) FROM feed_link WHERE provider='p' AND external_account_id='old-id'"), 1);
+        QCOMPARE(verify.queryInt("SELECT count(*) FROM feed_link WHERE provider='p' AND external_account_id='new-id'"), 0);
+    }
+
     void disconnectReenablesFeedActions()
     {
         QTemporaryDir dir;
@@ -4128,7 +4186,7 @@ private slots:
             core::Database db(path.toStdString());
             core::Ledger ledger(db);
             db.exec("INSERT INTO feed_connection(id,kind,credential_name,created) VALUES('p','simplefin','cred','2026-01-01T00:00:00Z');"
-                    "INSERT INTO feed_sync VALUES('p',strftime('%Y-%m-%dT%H:%M:%SZ','now'))");
+                    "INSERT INTO feed_sync(provider,last_download) VALUES('p',strftime('%Y-%m-%dT%H:%M:%SZ','now'))");
         }
         std::atomic<int> removed{0};
         MainWindow window;
@@ -4235,7 +4293,7 @@ private slots:
             core::Ledger ledger(db);
             db.exec("INSERT INTO feed_connection(id,kind,credential_name,created) "
                     "VALUES('p','simplefin','credential:p','2026-01-01T00:00:00Z');"
-                    "INSERT INTO feed_sync VALUES('p',strftime('%Y-%m-%dT%H:%M:%SZ','now'))");
+                    "INSERT INTO feed_sync(provider,last_download) VALUES('p',strftime('%Y-%m-%dT%H:%M:%SZ','now'))");
         }
         core::createLedger(QFileInfo(otherPath).filesystemAbsoluteFilePath());
         QSemaphore entered;
@@ -4274,7 +4332,7 @@ private slots:
         core::Database db(path.toStdString());
         core::Ledger ledger(db);
         db.exec("INSERT INTO feed_connection(id,kind,credential_name,created) VALUES('p','simplefin','Hasten/SimpleFIN','2026-01-01T00:00:00Z');"
-                "INSERT INTO feed_sync VALUES('p',strftime('%Y-%m-%dT%H:%M:%SZ','now'));"
+                "INSERT INTO feed_sync(provider,last_download) VALUES('p',strftime('%Y-%m-%dT%H:%M:%SZ','now'));"
                 "INSERT INTO account(id,name,kind) VALUES(1,'Home','bank');"
                 "INSERT INTO txn(id,account_id,date,payee) VALUES(1,1,date('now','localtime','-70 days'),'Shop');"
                 "INSERT INTO split(txn_id,seq,amount) VALUES(1,0,-300)");
@@ -4812,7 +4870,7 @@ private slots:
             db.exec("INSERT INTO account(id,name,kind) VALUES (1,'Checking','bank')");
             db.exec("INSERT INTO feed_connection(id,kind,credential_name,created) VALUES ('simplefin','simplefin','Hasten/SimpleFIN','2026-01-01T00:00:00Z');"
                     "INSERT INTO feed_link VALUES ('simplefin','a',1,'2026-01-01');"
-                    "INSERT INTO feed_sync VALUES ('simplefin',strftime('%Y-%m-%dT%H:%M:%SZ','now'))");
+                    "INSERT INTO feed_sync(provider,last_download) VALUES ('simplefin',strftime('%Y-%m-%dT%H:%M:%SZ','now'))");
         }
         QString unexpected;
         QTimer watch;

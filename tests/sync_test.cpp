@@ -113,7 +113,7 @@ void syncLedger(const QString& path, const QString& tool)
     CHECK(core::feedRequests(db, today).front().first == core::Date(sys_days(today)-days{89}));
     const auto checkTime = QDateTime::fromString(QStringLiteral("2026-03-01T12:00:00Z"), Qt::ISODate);
     CHECK(feedclient::staleConnections(db, checkTime) == std::vector<std::string>{connection.id});
-    db.exec("INSERT INTO feed_sync VALUES('simplefin:test','2026-02-28T12:00:01Z')");
+    db.exec("INSERT INTO feed_sync(provider,last_download) VALUES('simplefin:test','2026-02-28T12:00:01Z')");
     CHECK(feedclient::staleConnections(db, checkTime).empty());
     db.exec("UPDATE feed_sync SET last_download='2026-02-28T11:59:59Z'");
     CHECK(feedclient::staleConnections(db, checkTime) == std::vector<std::string>{connection.id});
