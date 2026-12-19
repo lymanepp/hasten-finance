@@ -3889,6 +3889,48 @@ private slots:
         QVERIFY(window.close());
     }
 
+    void downloadKeepsLedgerOpenUntilFailureRecorded()
+    {
+        QTemporaryDir dir;
+        const auto activePath = dir.filePath(QStringLiteral("SlowDownload.hasten"));
+        const auto otherPath = dir.filePath(QStringLiteral("Other.hasten"));
+        {
+            core::Database db(activePath.toStdString());
+            core::Ledger ledger(db);
+            db.exec("INSERT INTO feed_connection(id,kind,credential_name,created) "
+                    "VALUES('p','simplefin','credential:p','2026-01-01T00:00:00Z');"
+                    "INSERT INTO feed_sync VALUES('p',strftime('%Y-%m-%dT%H:%M:%SZ','now'))");
+        }
+        core::createLedger(QFileInfo(otherPath).filesystemAbsoluteFilePath());
+        QSemaphore entered;
+        QSemaphore release;
+        MainWindow window;
+        window.setFeedServices({[&](const core::FeedConnection&, core::Date, core::Date) -> feedclient::FeedDownload {
+                                    entered.release();
+                                    release.acquire();
+                                    throw core::FeedError("simulated failure");
+                                }, {}});
+        QVERIFY(window.openLedger(activePath));
+        auto* download = window.findChild<QAction*>(QStringLiteral("downloadNow"));
+        QVERIFY(download && download->isEnabled());
+        QTimer dismiss;
+        dismiss.callOnTimeout([&] {
+            if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
+                box->accept();
+        });
+        dismiss.start(5);
+        download->trigger();
+        QVERIFY(entered.tryAcquire(1, 3000));
+        QVERIFY(!window.openLedger(otherPath));
+        QVERIFY(!window.close());
+        release.release();
+        QTRY_VERIFY(download->isEnabled());
+        dismiss.stop();
+        core::Database check(activePath.toStdString(), core::Database::Mode::Inspect);
+        QCOMPARE(check.queryInt("SELECT count(*) FROM feed_sync_failure WHERE provider='p' AND failure='download_failed'"), 1);
+        QVERIFY(window.close());
+    }
+
     void firstDownload()
     {
         QTemporaryDir dir;
