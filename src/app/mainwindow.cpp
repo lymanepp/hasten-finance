@@ -1732,9 +1732,8 @@ void MainWindow::showDownloads(feedclient::Summary& summary, bool startup)
         connectionsWindow_->refresh();
     if (!staleLinks.empty()) {
         QString names;
-        for (const auto& [provider, link] : staleLinks) {
-            Q_UNUSED(provider);
-            names += (names.isEmpty() ? QString() : QStringLiteral(", ")) + QString::fromStdString(link.accountName);
+        for (const auto& stale : staleLinks) {
+            names += (names.isEmpty() ? QString() : QStringLiteral(", ")) + QString::fromStdString(stale.second.accountName);
         }
         const auto answer = QMessageBox::question(this, tr("Provider accounts changed"),
             tr("SimpleFIN no longer reports these linked accounts: %1. Review their links in Connections now?").arg(names),
