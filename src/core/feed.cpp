@@ -542,6 +542,14 @@ StoreResult storeDownload(Database& db, const FeedBatch& batch, std::chrono::sys
                "ON CONFLICT(provider) DO UPDATE SET last_download=excluded.last_download,"
                "account_generation=excluded.account_generation,account_list_complete=excluded.account_list_complete")
         .bind(1, batch.provider).bind(2, isoUtc(when)).bind(3, generation).bind(4, batch.accountListComplete).run();
+    if (batch.accountListComplete) {
+        db.prepare("DELETE FROM feed_account_snapshot WHERE provider=?1 AND account_generation<?2 "
+                   "AND NOT EXISTS(SELECT 1 FROM feed_link l WHERE l.provider=feed_account_snapshot.provider "
+                   "AND l.external_account_id=feed_account_snapshot.external_account_id) "
+                   "AND NOT EXISTS(SELECT 1 FROM feed_account_ignore i WHERE i.provider=feed_account_snapshot.provider "
+                   "AND i.external_account_id=feed_account_snapshot.external_account_id)")
+            .bind(1, batch.provider).bind(2, generation).run();
+    }
     db.prepare("DELETE FROM feed_sync_failure WHERE provider=?1").bind(1, batch.provider).run();
     result.newAccounts = newFeedAccounts(db, batch.provider, ids);
     transaction.commit();

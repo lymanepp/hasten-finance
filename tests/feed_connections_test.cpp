@@ -135,6 +135,54 @@ int main()
             CHECK(!core::feedAccountLinks(lifecycleDb, connection.id).front().stale);
         }
 
+        {
+            core::Database snapshotDb(":memory:");
+            core::Ledger snapshotLedger(snapshotDb);
+            core::FeedConnection connection{"simplefin:snapshots", "simplefin", "cred:snapshots", "Snapshots"};
+            core::addFeedConnection(snapshotLedger, connection);
+            snapshotDb.exec("INSERT INTO account(id,name,kind) VALUES(1,'Linked checking','bank')");
+            core::FeedBatch initial{connection.id, {
+                {"linked", "Linked checking x1111", {}, "Sample Bank", std::nullopt, {}},
+                {"ignored", "Ignored savings x2222", {}, "Sample Bank", std::nullopt, {}},
+                {"pending", "Pending savings x3333", {}, "Sample Bank", std::nullopt, {}},
+                {"also-pending", "Other savings x4444", {}, "Sample Bank", std::nullopt, {}}
+            }, {}, true};
+            core::storeDownload(snapshotDb, initial);
+            core::linkFeedAccounts(snapshotLedger, connection.id,
+                {{"linked", "Linked checking x1111", core::LinkChoice::Kind::Existing, 1, {}},
+                 {"ignored", "Ignored savings x2222", core::LinkChoice::Kind::Ignore, 0, {}}},
+                2026y/December/2, 2026y/September/4);
+
+            core::FeedBatch partial{connection.id, {
+                {"replacement", "Replacement savings x5555", {}, "Sample Bank", std::nullopt, {}}
+            }, {}, false};
+            core::storeDownload(snapshotDb, partial);
+            CHECK(snapshotDb.queryInt("SELECT count(*) FROM feed_account_snapshot WHERE provider='simplefin:snapshots'") == 5);
+
+            core::FeedBatch complete{connection.id, partial.accounts, {}, true};
+            core::storeDownload(snapshotDb, complete);
+            CHECK(snapshotDb.queryInt("SELECT count(*) FROM feed_account_snapshot WHERE provider='simplefin:snapshots'") == 3);
+            CHECK(snapshotDb.queryInt("SELECT count(*) FROM feed_account_snapshot WHERE provider='simplefin:snapshots' AND external_account_id IN ('linked','ignored','replacement')") == 3);
+            CHECK(core::savedFeedAccounts(snapshotDb, connection.id).size() == 3);
+
+            core::recordFeedFailure(snapshotDb, connection.id, core::FeedFailure::DownloadFailed);
+            CHECK(snapshotDb.queryInt("SELECT count(*) FROM feed_account_snapshot WHERE provider='simplefin:snapshots'") == 3);
+
+            core::FeedBatch returned{connection.id, {
+                {"linked", "Linked checking x1111", {}, "Sample Bank", std::nullopt, {}},
+                {"ignored", "Ignored savings x2222", {}, "Sample Bank", std::nullopt, {}},
+                {"replacement", "Replacement savings x5555", {}, "Sample Bank", std::nullopt, {}}
+            }, {}, true};
+            const auto reappeared = core::storeDownload(snapshotDb, returned);
+            CHECK(reappeared.newAccounts == (std::vector<std::string>{"replacement"}));
+            CHECK(snapshotDb.queryInt("SELECT count(*) FROM feed_account_snapshot WHERE provider='simplefin:snapshots'") == 3);
+
+            core::FeedBatch empty{connection.id, {}, {}, true};
+            core::storeDownload(snapshotDb, empty);
+            CHECK(snapshotDb.queryInt("SELECT count(*) FROM feed_account_snapshot WHERE provider='simplefin:snapshots'") == 2);
+            CHECK(snapshotDb.queryInt("SELECT count(*) FROM feed_account_snapshot WHERE provider='simplefin:snapshots' AND external_account_id IN ('linked','ignored')") == 2);
+        }
+
         core::Database db(":memory:");
         core::Ledger ledger(db);
         core::FeedConnection first{"simplefin:main", "simplefin", "credential:main", "Everyday"};
