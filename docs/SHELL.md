@@ -1,6 +1,6 @@
 # Application shell and account navigation
 
-[Implementation plan](PLAN.md#phase-3b-register-editing) · [System design](DESIGN.md) · [Ledger rules](DATABASE.md)
+[Implementation plan](PLAN.md#phases) · [System design](DESIGN.md) · [Ledger rules](DATABASE.md)
 
 The register supports keyboard navigation, inline edits, split lines, linked transfers, payee autofill, undo and redo, warnings before unusual changes, a date-format preference and column widths that follow display scaling. These features work offline.
 
@@ -16,7 +16,7 @@ The File menu holds:
 
 - **New…**: a name and folder (`Documents/Hasten` by default), starting from an empty ledger or from Quicken data. A Quicken start imports a QIF export, checks it and, given Quicken's reports, compares balances and holdings, all before anything is saved. An existing file is never replaced.
 - **Open…** (Ctrl+O) opens an existing ledger for editing and checks whether it needs a [daily backup](#register-editing-phase-3b).
-- **Import…**: Bank-file import (OFX, QFX and CSV) is deferred until after cutover. Converting from Quicken belongs to New.
+- **Import…**: Bank-file import (OFX, QFX and CSV) is deferred until after cutover ([#32](https://github.com/lymanepp/hasten-finance/issues/32)). Converting from Quicken belongs to New.
 - **Connect to SimpleFIN…**, **Download Now**, **Connect Accounts…** and **Disconnect…**: no shortcuts. Connecting takes a setup token and keeps what it returns in the system's credential store, never the ledger. Download Now fetches every active connection in turn, stores the posted items and gives one status-bar summary; a failed connection does not stop the others. New accounts can be linked, created or ignored from Connect Accounts. Disconnect removes that connection's local credential and stops its downloads, while keeping downloaded history, links and matches. It cannot be undone; reconnecting requires a new setup token. The confirmation explains that provider-side data remains until the connection is deleted on SimpleFIN's site and links to its privacy policy.
 - **Background downloads…** (View): optional daily fetch, off by default. Windows registers a Task Scheduler job that runs only while the current user is logged on; Linux uses a systemd user timer and does not enable lingering. Fetching never writes to the ledger: it saves private response files beside the ledger for Hasten to import when opened. On opening a ledger, Hasten imports pending files and catches up connections whose last successful download is more than 24 hours old. The preference window shows the registered schedule and the time and result of the last background run. If the OS credential store is locked, the job logs that condition without saving a response; the next open or scheduled run retries.
 - **Recent ledgers**: up to nine, newest first, numbered for Alt+F then a digit. Names show without ".hasten", with the folder added when two share a name (as much of it as tells them apart, such as `Old/Family`); the open ledger is ticked, and stays ticked when another fails to open; the full path is the tip. Choosing a missing one offers to remove it from the list.
@@ -123,9 +123,6 @@ Changes go through the [ledger write path](DATABASE.md#how-the-rules-are-enforce
 - **Splits.** Lines are added, changed and deleted in the [Split window](#split-transactions).
 - **Investments.** Investment actions stay read-only until phase 6; plain cash lines in investment accounts can be edited.
 
-### Planned editing features
-
-
 ## Preferences and fixed behavior
 
 Hasten replaces the user's own uses of Quicken, not all of Quicken. Reviewing Quicken's preferences against the user's settings, almost everything they rely on becomes how Hasten always behaves, so Preferences stays small:
@@ -153,7 +150,7 @@ Fixed behavior, with no setting:
 
 Not carried over: Quicken's display choices (classic menus, tabs, toolbar, sidebar, sounds, animation, pop-up registers, row height, fonts and colors, which follow the system), a startup password, automatic split data, the automatic decimal point, remembered register filters, Quicken's suggested payee names, calendar and address book payee lists, money market funds as cash, and investment download options (lot assignment, split detection and portfolio comparison, to reconsider in phase 6).
 
-Only [posted transactions](DATABASE.md#download-cleanup-and-renaming) appear. Open, in the [plan's open decisions](PLAN.md#open-decisions): whether to offer recategorizing past uncategorized transactions when a payee's category changes.
+Only [posted transactions](DATABASE.md#download-cleanup-and-renaming) appear. Whether to offer recategorizing past uncategorized transactions when a payee's category changes is open: [#37](https://github.com/lymanepp/hasten-finance/issues/37).
 
 ## Acceptance checks
 

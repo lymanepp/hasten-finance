@@ -1,6 +1,6 @@
 # Investments and daily prices
 
-[Phase 6](PLAN.md#phase-6-investments) is planned. The current ledger already imports investment activity and price history. The [schema snapshot](../src/core/sql/schema.sql) describes what exists. The following lot tracking, valuation changes and online pilot remain to be implemented.
+[Phase 6](PLAN.md#phases) is planned. The current ledger already imports investment activity and price history. The [schema snapshot](../src/core/sql/schema.sql) describes what exists. The following lot tracking, valuation changes and online pilot remain to be implemented.
 
 ## Lots and cost basis
 
@@ -75,21 +75,12 @@ Two questions for Marketstack, in writing, before choosing it: may a personal us
 
 Follow any index EODHD covers, such as the S&P 500, Dow Jones Industrial Average, NASDAQ Composite or Russell 2000, added and removed by the user. A price index leaves out dividends; where a total-return version exists, offer it, since that is the fair comparison with a fund that reinvests them. [FRED](https://fred.stlouisfed.org/) also publishes some indices (its S&P 500 and Dow Jones series keep only ten years) and is a fallback for history, subject to each series' rights.
 
-Comparing a benchmark with your own investments needs your rate of return: see [open decisions](PLAN.md#open-decisions).
+Comparing a benchmark with your own investments needs your rate of return, which is undecided: [#36](https://github.com/lymanepp/hasten-finance/issues/36).
 
 ## The pilot
 
 Build `hasten-tool quotes-test` to run on a disposable copy without saving prices. Report coverage by asset class, discrepancies, request count, download size, memory use and elapsed time.
 
-- [ ] Read EODHD's full terms; confirm keeping data after cancelling and use from a distributed desktop app with the user's own key.
-- [ ] Coverage of every current public holding, the exact mutual fund share class, and every chosen benchmark, on the free plan.
-- [ ] Same-day closes and fund prices against Quicken and statements; explain every difference.
-- [ ] Month end, holidays, a stock split, a late fund price, a missing price, a price of zero and a corrected close.
-- [ ] A month offline, an interrupted download, rate limiting and a bad key: retries are bounded and catch-up completes within 20 requests a day.
-- [ ] Outgoing requests carry only symbols, dates and the key.
-- [ ] Repeat downloads change nothing; hand-entered and imported prices are protected; corrections keep the old value and source.
-- [ ] Automated tests use made-up fixtures. Pilot results with real holdings stay out of the repository.
-- [ ] Check fresh and migrated ledgers for identical historical values, visible missing prices and unchanged net worth when benchmarks are added.
-- [ ] Marketstack's written answers on keeping data and mutual funds, before any paid plan.
+The pilot's checks are in [#23](https://github.com/lymanepp/hasten-finance/issues/23).
 
 If neither EODHD nor Marketstack works, look next at Alpha Vantage (free for verified open-source projects, by its own account), checking the same retention rule first.
