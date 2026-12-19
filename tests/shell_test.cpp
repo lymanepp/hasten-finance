@@ -4129,20 +4129,23 @@ private slots:
             core::Ledger ledger(db);
             core::FeedConnection connection{"p", "simplefin", "cred", "Checking link"};
             core::addFeedConnection(ledger, connection);
-            db.exec("INSERT INTO account(id,name,kind) VALUES(1,'Fictional Checking','bank'),(2,'Other Checking','bank')");
+            db.exec("INSERT INTO account(id,name,kind) VALUES(1,'Fictional Checking x1111','bank'),(2,'Other Checking x2222','bank')");
             core::FeedBatch initial{connection.id, {
-                {"old-id", "Fictional Checking x1111", {}, "Sample Bank", core::Money::fromCents(100000), "2026-12-18"}
+                {"old-id", "Fictional Checking x1111", {}, "Sample Bank", core::Money::fromCents(100000), "2026-12-18"},
+                {"old-id-2", "Other Checking x2222", {}, "Sample Bank", core::Money::fromCents(200000), "2026-12-18"}
             }, {}, true};
             core::storeDownload(db, initial);
             core::linkFeedAccounts(ledger, connection.id,
-                {{"old-id", "Fictional Checking x1111", core::LinkChoice::Kind::Existing, 1, {}}},
+                {{"old-id", "Fictional Checking x1111", core::LinkChoice::Kind::Existing, 1, {}},
+                 {"old-id-2", "Other Checking x2222", core::LinkChoice::Kind::Existing, 2, {}}},
                 feedclient::dateOf(QDate::currentDate()), feedclient::dateOf(QDate::currentDate().addDays(-89)));
             db.exec("UPDATE feed_sync SET last_download=strftime('%Y-%m-%dT%H:%M:%SZ','now')");
         }
         MainWindow window;
         window.setFeedServices({[](const auto& connection, core::Date, core::Date) {
             core::FeedBatch batch{connection.id, {
-                {"new-id", "Fictional Checking x1111", {}, "Sample Bank", core::Money::fromCents(100000), "2026-12-19"}
+                {"new-id", "Fictional Checking x1111", {}, "Sample Bank", core::Money::fromCents(100000), "2026-12-19"},
+                {"new-id-2", "Other Checking x2222", {}, "Sample Bank", core::Money::fromCents(200000), "2026-12-19"}
             }};
             batch.accountListComplete = true;
             return feedclient::FeedDownload{{}, std::move(batch)};
@@ -4171,11 +4174,17 @@ private slots:
         QVERIFY(repair->findText(QStringLiteral("Replace bank ID with"), Qt::MatchContains) >= 0);
         QVERIFY(repair->findText(QStringLiteral("Move link to"), Qt::MatchContains) >= 0);
         QVERIFY(repair->findText(QStringLiteral("Remove this link")) >= 0);
+        auto* accounts = connections->findChild<ConnectionAccountsPane*>();
+        QVERIFY(accounts);
+        accounts->setAccountFilter({});
+        auto* occupied = connections->findChild<QComboBox*>(QStringLiteral("choice-old-id-2"));
+        QVERIFY(occupied);
+        QVERIFY(occupied->findText(QStringLiteral("Replace bank ID with"), Qt::MatchContains) >= 0);
         connections->close();
         QVERIFY(window.close());
         core::Database verify(path.toStdString(), core::Database::Mode::Inspect);
-        QCOMPARE(verify.queryInt("SELECT count(*) FROM feed_link WHERE provider='p' AND external_account_id='old-id'"), 1);
-        QCOMPARE(verify.queryInt("SELECT count(*) FROM feed_link WHERE provider='p' AND external_account_id='new-id'"), 0);
+        QCOMPARE(verify.queryInt("SELECT count(*) FROM feed_link WHERE provider='p' AND external_account_id IN ('old-id','old-id-2')"), 2);
+        QCOMPARE(verify.queryInt("SELECT count(*) FROM feed_link WHERE provider='p' AND external_account_id IN ('new-id','new-id-2')"), 0);
     }
 
     void connectionsShowUnknownAccountCountBeforeFirstCompleteDownload()
