@@ -123,9 +123,6 @@ Changes go through the [ledger write path](DATABASE.md#how-the-rules-are-enforce
 - **Splits.** Lines are added, changed and deleted in the [Split window](#split-transactions).
 - **Investments.** Investment actions stay read-only until phase 6; plain cash lines in investment accounts can be edited.
 
-### Planned editing features
-
-
 ## Preferences and fixed behavior
 
 Hasten replaces the user's own uses of Quicken, not all of Quicken. Reviewing Quicken's preferences against the user's settings, almost everything they rely on becomes how Hasten always behaves, so Preferences stays small:
