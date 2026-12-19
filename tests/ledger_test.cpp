@@ -986,7 +986,8 @@ void testEarlySixUpgrade()
         // The early layout, with a record of a price and of another
         // transaction deleted after both changes: a version 6 file, before
         // migration 7's tables.
-        db.exec("DROP TRIGGER feed_link_pending_origin_match; DROP TRIGGER feed_link_pending_origin_ignore; "
+        db.exec("DROP TRIGGER IF EXISTS feed_link_pending_origin_match; "
+                "DROP TRIGGER IF EXISTS feed_link_pending_origin_ignore; "
                 "DROP TRIGGER feed_link_move_pending_insert; DROP TRIGGER feed_link_move_pending_update; "
                 "DROP TRIGGER feed_link_unlink_pending; DROP TABLE feed_link_pending_origin; "
                 "DROP TABLE feed_account_snapshot; DROP TABLE feed_sync_failure;"
