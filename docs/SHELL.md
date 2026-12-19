@@ -58,7 +58,7 @@ The **Downloaded** panel appears below the register when the account has pending
 - Undoing a link that created an account keeps the account if it has downloads. The status bar explains why. Redo restores the link.
 - Changing an accepted payee teaches a rule when you record the row. **Edit → Renaming Rules…** lists them. Select a rule, then edit its match, payee or category and save, or choose **Remove**.
 
-The register footer shows **Matches the bank** when the latest stored balance agrees with the cleared balance on its date. Otherwise it shows the difference. **Bank balance details** lists each stored balance date and likely causes of differences (pending downloads and cleared transactions without a matched download in the feed window).
+The register footer compares the latest stored bank balance with the full register balance on that date. It says **Matches the bank on [date]** when they agree, adding the count and total of entries not yet cleared as information. If five-day timing differences explain a gap, it says **Matches the bank on [date] after timing differences**. Otherwise it reports the register-to-bank difference. **Bank balance details** lists the bank, register, cleared and uncleared balances, the uncleared entries, timing differences, and likely causes (pending downloads and cleared transactions without a matched download in the feed window). The check never changes transactions or their cleared status.
 
 ## Moving between accounts
 

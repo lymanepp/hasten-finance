@@ -4079,7 +4079,7 @@ private slots:
         QTRY_VERIFY(!dialog);
         QCOMPARE(db.queryInt("SELECT cleared FROM txn WHERE id=2"),1);
         QCOMPARE(db.queryInt("SELECT count(*) FROM reconciliation"),0);
-        QCOMPARE(window.findChild<QLabel*>(QStringLiteral("bankBalanceCheck"))->text(),QStringLiteral("Matches the bank"));
+        QVERIFY(window.findChild<QLabel*>(QStringLiteral("bankBalanceCheck"))->text().contains(QStringLiteral("Matches the bank on")));
         window.activateWindow();
         QVERIFY(QTest::qWaitForWindowActive(&window));
         QTest::keyClick(focused(window.findChild<RegisterView*>()),Qt::Key_R,Qt::ControlModifier);
@@ -4129,6 +4129,45 @@ private slots:
         QVERIFY(window.openLedger(path));
         QVERIFY(!warning->isVisible());
         QVERIFY2(unexpectedMessage.isEmpty(),qPrintable(unexpectedMessage));
+    }
+
+    void bankBalanceUsesRegister()
+    {
+        QTemporaryDir dir;
+        const auto path = dir.filePath(QStringLiteral("RegisterBalance.hasten"));
+        {
+            core::Database db(path.toStdString());
+            core::Ledger ledger(db);
+            db.exec("INSERT INTO account(id,name,kind) VALUES(1,'Everyday Card','credit_card');"
+                    "INSERT INTO feed_connection(id,kind,credential_name,created) VALUES('p','simplefin','credential','2026-01-01T00:00:00Z');"
+                    "INSERT INTO feed_link(provider,external_account_id,account_id,start_date) VALUES('p','A',1,'2025-01-01');"
+                    "INSERT INTO feed_balance(provider,external_account_id,balance_date,balance) VALUES('p','A','2026-01-31',990);");
+            db.exec("INSERT INTO txn(id,account_id,date,payee,cleared) VALUES(1,1,'2025-02-01','Opening',2);"
+                    "INSERT INTO split(txn_id,seq,amount) VALUES(1,0,1100)");
+            const std::vector<std::string> dates{
+                "2025-03-01", "2025-04-01", "2025-05-01", "2025-06-01", "2025-07-01", "2025-08-01",
+                "2025-09-01", "2025-10-01", "2025-11-01", "2025-12-01", "2026-01-01"};
+            int id = 2;
+            for (const auto& date : dates) {
+                db.exec("INSERT INTO txn(id,account_id,date,payee,cleared) VALUES(" + std::to_string(id) +
+                        ",1,'" + date + "','Card payment',0); INSERT INTO split(txn_id,seq,amount) VALUES(" +
+                        std::to_string(id) + ",0,-10)");
+                ++id;
+            }
+            db.exec("INSERT INTO txn(id,account_id,date,payee,cleared,void) VALUES(13,1,'2026-01-15','Voided',2,1);"
+                    "INSERT INTO split(txn_id,seq,amount) VALUES(13,0,-990);"
+                    "INSERT INTO txn(id,account_id,date,payee,cleared) VALUES(14,1,'2026-02-01','Future payment',0);"
+                    "INSERT INTO split(txn_id,seq,amount) VALUES(14,0,-10)");
+        }
+        MainWindow window;
+        window.show();
+        QVERIFY(window.openLedger(path));
+        auto* footer = window.findChild<QLabel*>(QStringLiteral("bankBalanceCheck"));
+        QVERIFY(footer);
+        const auto footerText = footer->text();
+        QVERIFY(footerText.contains(QStringLiteral("Matches the bank on")));
+        QVERIFY(footerText.contains(QStringLiteral("11 entries not yet cleared")));
+        QVERIFY(window.close());
     }
 
     void downloadedPanel()
