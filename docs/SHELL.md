@@ -40,7 +40,7 @@ If the reconciled balance differs from the last completed statement, the account
 
 ## Connect Accounts
 
-**New accounts.** The status bar reports accounts that are neither linked nor ignored. Review opens Connect Accounts for those accounts. A Connect Accounts window lists the new feed accounts with their institution, name, last four digits and balance. Each can be linked to an existing Hasten account, linked to a new account, or ignored; until you choose, it stays new. See [linking rules](DATABASE.md#phase-4-linking-feed-accounts-and-handling-downloads).
+**New accounts.** The status bar reports accounts that are neither linked nor ignored. Review opens Connect Accounts for those accounts. A Connect Accounts window lists the new feed accounts with their institution, name, last four digits and balance, plus any suggested Hasten account and the evidence. Uncertain rows say **Decide later** with the reason. Suggestions are never preselected; each account can be linked to an existing Hasten account, linked to a new account, or ignored, and until you choose it stays new. See [linking rules](DATABASE.md#phase-4-linking-feed-accounts-and-handling-downloads).
 
 ## Reviewing downloads
 
