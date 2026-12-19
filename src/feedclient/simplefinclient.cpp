@@ -62,10 +62,12 @@ Answer send(const QUrl& url, const QByteArray& authorization, bool post, const R
 
 // Turns a refusal into a message that is safe to show. A 403 from SimpleFIN's
 // firewall looks like one from SimpleFIN, so the two are told apart.
-[[noreturn]] void refuse(const Answer& answer, const char* whenRefused)
+[[noreturn]] void refuse(const Answer& answer, const char* whenRefused, bool storedAccess = false)
 {
     if (answer.status == 403 && answer.body.contains("error code: 10"))
         throw core::FeedError("SimpleFIN's firewall turned the request away before it reached SimpleFIN. Nothing was used up.");
+    if (answer.status == 403 && storedAccess)
+        throw core::FeedError(whenRefused, core::FeedError::Category::NeedsSignIn);
     if (answer.status == 403)
         throw core::FeedError(whenRefused);
     if (answer.status == 402)
@@ -110,7 +112,7 @@ FeedDownload SimpleFinClient::download(core::Date first, core::Date last)
         url.setQuery(QStringLiteral("start-date=%1&end-date=%2").arg(range.start).arg(range.end));
         const Answer answer = send(url, authorization, false, requestUrlMapper_);
         if (answer.status != 200)
-            refuse(answer, "SimpleFIN refused the stored access: the connection was removed or revoked.");
+            refuse(answer, "SimpleFIN refused the stored access: the connection was removed or revoked.", true);
         result.responses.push_back(answer.body.toStdString());
         return core::parseSimpleFin(result.responses.back());
     });

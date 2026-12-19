@@ -187,10 +187,10 @@ void requireConnection(Database& db, const std::string& provider)
 
 std::optional<FeedConnection> latestFeedConnection(Database& db)
 {
-    auto query = db.prepare("SELECT id, kind, credential_name FROM feed_connection WHERE disconnected IS NULL ORDER BY created DESC, rowid DESC LIMIT 1");
+    auto query = db.prepare("SELECT id, kind, credential_name, name FROM feed_connection WHERE disconnected IS NULL ORDER BY created DESC, rowid DESC LIMIT 1");
     if (!query.step())
         return std::nullopt;
-    return FeedConnection{query.text(0), query.text(1), query.text(2)};
+    return FeedConnection{query.text(0), query.text(1), query.text(2), query.text(3), true};
 }
 
 std::vector<FeedRequest> feedRequests(Database& db, Date today)
@@ -199,7 +199,7 @@ std::vector<FeedRequest> feedRequests(Database& db, Date today)
     const sys_days end(today);
     const auto reach = end - days{kSimpleFinReachDays - 1};
     std::vector<FeedRequest> requests;
-    auto q = db.prepare("SELECT c.id,c.kind,c.credential_name,max(f.posted),"
+    auto q = db.prepare("SELECT c.id,c.kind,c.credential_name,c.name,max(f.posted),"
                         "min(CASE WHEN NOT EXISTS (SELECT 1 FROM feed_item gap WHERE gap.provider=l.provider "
                         "AND gap.account_id=l.account_id AND gap.posted>=l.start_date) THEN l.start_date END) "
                         "FROM feed_connection c LEFT JOIN feed_link l ON l.provider=c.id "
@@ -207,13 +207,98 @@ std::vector<FeedRequest> feedRequests(Database& db, Date today)
                         "WHERE c.disconnected IS NULL GROUP BY c.id ORDER BY c.created DESC,c.rowid DESC");
     while (q.step()) {
         auto start = end - days{kSimpleFinWindowDays - 1};
-        if (!q.isNull(3))
-            start = dayOf(q.text(3)) - days{7};
         if (!q.isNull(4))
-            start = std::min(start, dayOf(q.text(4)));
-        requests.push_back({{q.text(0), q.text(1), q.text(2)}, Date{std::clamp(start, reach, end)}, today});
+            start = dayOf(q.text(4)) - days{7};
+        if (!q.isNull(5))
+            start = std::min(start, dayOf(q.text(5)));
+        requests.push_back({{q.text(0), q.text(1), q.text(2), q.text(3), true}, Date{std::clamp(start, reach, end)}, today});
     }
     return requests;
+}
+
+std::vector<FeedConnectionInfo> feedConnections(Database& db)
+{
+    std::vector<FeedConnectionInfo> result;
+    auto query = db.prepare(
+        "SELECT c.id,c.kind,c.credential_name,c.name,c.disconnected,coalesce(s.last_download,''),coalesce(e.failure,''),"
+        "(SELECT count(*) FROM feed_link l WHERE l.provider=c.id),"
+        "(SELECT count(*) FROM feed_account_ignore i WHERE i.provider=c.id),"
+        "(SELECT count(*) FROM feed_account_snapshot a WHERE a.provider=c.id "
+        "AND NOT EXISTS(SELECT 1 FROM feed_link l WHERE l.provider=c.id AND l.external_account_id=a.external_account_id) "
+        "AND NOT EXISTS(SELECT 1 FROM feed_account_ignore i WHERE i.provider=c.id AND i.external_account_id=a.external_account_id)) "
+        "FROM feed_connection c LEFT JOIN feed_sync s ON s.provider=c.id "
+        "LEFT JOIN feed_sync_failure e ON e.provider=c.id ORDER BY c.created DESC,c.rowid DESC");
+    while (query.step()) {
+        FeedConnectionInfo info;
+        info.connection = {query.text(0), query.text(1), query.text(2), query.text(3), query.isNull(4)};
+        info.lastDownload = query.text(5);
+        const auto failure = query.text(6);
+        if (failure == "needs_sign_in") info.lastFailure = FeedFailure::NeedsSignIn;
+        else if (failure == "download_failed") info.lastFailure = FeedFailure::DownloadFailed;
+        info.linked = static_cast<std::size_t>(query.integer(7));
+        info.ignored = static_cast<std::size_t>(query.integer(8));
+        info.undecided = static_cast<std::size_t>(query.integer(9));
+        result.push_back(std::move(info));
+    }
+    return result;
+}
+
+std::vector<FeedAccount> savedFeedAccounts(Database& db, const std::string& provider)
+{
+    std::vector<FeedAccount> result;
+    auto query = db.prepare("SELECT external_account_id,name,institution,balance,balance_date FROM feed_account_snapshot "
+                            "WHERE provider=?1 ORDER BY institution COLLATE NOCASE,name COLLATE NOCASE,external_account_id");
+    query.bind(1, provider);
+    while (query.step()) {
+        FeedAccount account;
+        account.externalId = query.text(0);
+        account.name = query.text(1);
+        account.institution = query.text(2);
+        if (!query.isNull(3)) account.balance = Money::fromCents(query.integer(3));
+        account.balanceDate = query.text(4);
+        result.push_back(std::move(account));
+    }
+    return result;
+}
+
+std::vector<FeedAccountLink> feedAccountLinks(Database& db, const std::string& provider)
+{
+    std::vector<FeedAccountLink> result;
+    auto query = db.prepare("SELECT l.external_account_id,l.account_id,a.name FROM feed_link l "
+                            "JOIN account a ON a.id=l.account_id WHERE l.provider=?1 "
+                            "ORDER BY l.external_account_id");
+    query.bind(1, provider);
+    while (query.step())
+        result.push_back({query.text(0), query.integer(1), query.text(2)});
+    return result;
+}
+
+void renameFeedConnection(Ledger& ledger, const std::string& provider, const std::string& name)
+{
+    const auto first = name.find_first_not_of(" \t\r\n");
+    const auto last = name.find_last_not_of(" \t\r\n");
+    if (first == std::string::npos)
+        throw std::invalid_argument("A connection name can't be empty.");
+    const std::string trimmed = name.substr(first, last - first + 1);
+    if (trimmed.size() > 80)
+        throw std::invalid_argument("A connection name must be 80 characters or fewer.");
+    ledger.write([&](Database& db) {
+        db.prepare("UPDATE feed_connection SET name=?1 WHERE id=?2").bind(1, trimmed).bind(2, provider).run();
+        if (db.changes() != 1)
+            throw FeedError("This connection no longer exists.");
+    });
+}
+
+void recordFeedFailure(Database& db, const std::string& provider, FeedFailure failure)
+{
+    if (failure == FeedFailure::None) {
+        db.prepare("DELETE FROM feed_sync_failure WHERE provider=?1").bind(1, provider).run();
+        return;
+    }
+    const char* code = failure == FeedFailure::NeedsSignIn ? "needs_sign_in" : "download_failed";
+    db.prepare("INSERT INTO feed_sync_failure(provider,failure) VALUES(?1,?2) "
+               "ON CONFLICT(provider) DO UPDATE SET failure=excluded.failure")
+        .bind(1, provider).bind(2, code).run();
 }
 
 void disconnectFeed(Ledger& ledger, const FeedConnection& connection,
@@ -246,8 +331,9 @@ FeedConnection newFeedConnection(Database&, const std::string& kind, const std::
 void addFeedConnection(Ledger& ledger, const FeedConnection& connection, std::chrono::system_clock::time_point when)
 {
     ledger.write([&](Database& db) {
-        db.prepare("INSERT INTO feed_connection (id, kind, credential_name, created) VALUES (?1, ?2, ?3, ?4)")
-            .bind(1, connection.id).bind(2, connection.kind).bind(3, connection.credentialName).bind(4, isoUtc(when)).run();
+        db.prepare("INSERT INTO feed_connection (id, kind, credential_name, created, name) VALUES (?1, ?2, ?3, ?4, ?5)")
+            .bind(1, connection.id).bind(2, connection.kind).bind(3, connection.credentialName)
+            .bind(4, isoUtc(when)).bind(5, connection.name).run();
     });
 }
 
@@ -258,10 +344,19 @@ std::size_t storeLinked(Database& db, const FeedBatch& batch,
                         std::chrono::system_clock::time_point when = std::chrono::system_clock::now(), StoreResult* stats = nullptr)
 {
     const auto added = storeItems(db, batch, when, stats);
+    auto snapshot = db.prepare(
+        "INSERT INTO feed_account_snapshot(provider,external_account_id,institution,name,balance,balance_date,last_seen) "
+        "VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(provider,external_account_id) DO UPDATE SET "
+        "institution=excluded.institution,name=excluded.name,balance=excluded.balance,balance_date=excluded.balance_date,last_seen=excluded.last_seen");
     auto balance = db.prepare("INSERT INTO feed_balance(provider, external_account_id, balance_date, balance) VALUES (?1, ?2, ?3, ?4) "
                               "ON CONFLICT(provider, external_account_id, balance_date) DO UPDATE SET balance = excluded.balance");
     const auto linked = linkedExternalIds(db, batch.provider);
     for (const auto& account : batch.accounts) {
+        const std::optional<std::int64_t> cents = account.balance
+            ? std::optional<std::int64_t>(account.balance->cents()) : std::nullopt;
+        const std::string balanceDate = account.balance && validIso(account.balanceDate) ? account.balanceDate : "";
+        snapshot.bind(1, batch.provider).bind(2, account.externalId).bind(3, account.institution)
+            .bind(4, account.name).bind(5, cents).bind(6, balanceDate).bind(7, isoUtc(when)).run();
         if (account.balance && validIso(account.balanceDate) && linked.count(account.externalId))
             balance.bind(1, batch.provider).bind(2, account.externalId).bind(3, account.balanceDate).bind(4, account.balance->cents()).run();
     }
@@ -281,6 +376,7 @@ StoreResult storeDownload(Database& db, const FeedBatch& batch, std::chrono::sys
     db.prepare("INSERT INTO feed_sync(provider, last_download) VALUES (?1, ?2) "
                "ON CONFLICT(provider) DO UPDATE SET last_download = excluded.last_download")
         .bind(1, batch.provider).bind(2, isoUtc(when)).run();
+    db.prepare("DELETE FROM feed_sync_failure WHERE provider=?1").bind(1, batch.provider).run();
     result.newAccounts = newFeedAccounts(db, batch.provider, ids);
     transaction.commit();
     return result;

@@ -4,6 +4,7 @@
 #include "reconciledialog.h"
 #include "core/reconcile.h"
 #include "connectdialog.h"
+#include "connectionsdialog.h"
 #include "newledgerdialog.h"
 #include "product.h"
 #include "dateedit.h"
@@ -128,15 +129,12 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
                                   "To start from Quicken data, use File → New."));
     importAction->setObjectName(QStringLiteral("importTransactions"));
     file->addSeparator();
-    // SimpleFIN. Rare, so no shortcuts.
-    connectFeed_ = file->addAction(tr("Connect to &SimpleFIN…"), this, &MainWindow::connectSimpleFin);
-    connectFeed_->setObjectName(QStringLiteral("connectSimpleFin"));
-    downloadFeed_ = file->addAction(tr("&Download Now"), this, [this] { downloadNow(false); });
+    auto* online = menuBar()->addMenu(tr("&Online"));
+    downloadFeed_ = online->addAction(tr("&Download Now"), this, [this] { downloadNow(false); });
     downloadFeed_->setObjectName(QStringLiteral("downloadNow"));
-    reviewFeed_ = file->addAction(tr("Connect &Accounts…"), this, [this] { reviewNewAccounts(); });
-    reviewFeed_->setObjectName(QStringLiteral("connectAccounts"));
-    disconnect_ = file->addAction(tr("&Disconnect…"), this, &MainWindow::disconnectFeed);
-    disconnect_->setObjectName(QStringLiteral("disconnectFeed"));
+    downloadFeed_->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_D));
+    connectionsAction_ = online->addAction(tr("&Connections…"), this, [this] { openConnections(); });
+    connectionsAction_->setObjectName(QStringLiteral("connections"));
     recentStart_ = file->addSeparator();
     recentEnd_ = file->addSeparator();
     auto* exit = file->addAction(tr("E&xit"), this, &QWidget::close);
@@ -327,6 +325,22 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
         feed_.forget = [](const core::FeedConnection& connection) {
             feedclient::platformCredentialStore(connection.credentialName)->remove();
         };
+        feed_.credentialState = [](const core::FeedConnection& connection) {
+            try {
+                return feedclient::platformCredentialStore(connection.credentialName)->read()
+                    ? FeedCredentialState::Present : FeedCredentialState::Missing;
+            } catch (const core::CredentialError&) {
+                return FeedCredentialState::Unavailable;
+            }
+        };
+        feed_.replaceCredential = [](const core::FeedConnection& connection, const core::FeedConnection& temporary) {
+            const auto staged = feedclient::platformCredentialStore(temporary.credentialName);
+            const auto replacement = staged->read();
+            if (!replacement)
+                throw core::FeedError("The new credential wasn't stored.");
+            feedclient::platformCredentialStore(connection.credentialName)->write(*replacement);
+            staged->remove(); // The existing credential is replaced only after the new one was stored.
+        };
     }
     updateFeed();
     connect(findText_, &QLineEdit::textEdited, this, [this] { find(1, true); });
@@ -403,8 +417,6 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
     table_->addAction(split_);
     table_->addAction(transfer_);
     table_->addAction(remove_);
-    schedule_ = view->addAction(tr("Background downloads…"), this, &MainWindow::backgroundPreference);
-    schedule_->setObjectName(QStringLiteral("backgroundDownloads"));
     auto* keys = view->addMenu(tr("Keyboard shortcuts"));
     auto* group = new QActionGroup(this);
     const auto configure = [this](bool windows) {
@@ -665,6 +677,12 @@ bool MainWindow::openLedger(const QString& path)
             if (last.isValid() && std::any_of(rows.begin(), rows.end(),
                                               [&](const AccountRow& row) { return row.id == last.toLongLong(); }))
                 start = last.toLongLong();
+        }
+        // The manager keeps references to this ledger and database. Destroy
+        // it before replacing either handle, including when reopening a file.
+        if (connectionsWindow_) {
+            delete connectionsWindow_.data();
+            connectionsWindow_ = nullptr;
         }
         model_->load(*ledger, start);
         if (reconcile_)
@@ -1309,20 +1327,15 @@ void MainWindow::updateFeed()
     const bool ready = ledger_ && !path_.isEmpty();
     downloads_->setEnabled(!feedBusy_);
     feedReview_->setEnabled(!feedBusy_);
-    connectFeed_->setEnabled(ready && !feedBusy_);
+    if (connectionsAction_)
+        connectionsAction_->setEnabled(ready && !feedBusy_);
     if (downloadFeed_)
         downloadFeed_->setEnabled(ready && !feedBusy_);
-    if (reviewFeed_)
-        reviewFeed_->setEnabled(ready && !feedBusy_);
-    if (schedule_)
-        schedule_->setEnabled(ready && !feedBusy_);
     std::size_t fresh = 0;
     std::size_t skipped = 0;
     std::size_t recoverable = 0;
-    bool active = false;
     if (ready) {
         try {
-            active = core::latestFeedConnection(*db_).has_value();
             for (const auto& [id, entry] : cached_)
                 fresh += ConnectAccountsDialog::newCount(*ledger_, entry.batch);
             for (const auto& [id, entry] : cached_)
@@ -1336,7 +1349,8 @@ void MainWindow::updateFeed()
             fresh = 0;
         }
     }
-    disconnect_->setEnabled(active && !feedBusy_);
+    if (connectionsWindow_)
+        connectionsWindow_->setBusy(feedBusy_);
     feedNotice_->setVisible(fresh > 0 || skipped > 0 || recoverable > 0);
     feedNoticeText_->setText(recoverable > 0
         ? tr("%n account(s) can include earlier downloads.", nullptr, static_cast<int>(recoverable))
@@ -1350,6 +1364,10 @@ void MainWindow::connectSimpleFin()
     if (blockedByFeed())
         return;
     bool ok = false;
+    const QString name = QInputDialog::getText(this, tr("Add connection"), tr("Name this connection"),
+                                               QLineEdit::Normal, tr("SimpleFIN"), &ok).trimmed();
+    if (!ok || name.isEmpty())
+        return;
     const QString token = QInputDialog::getText(this, tr("Connect to SimpleFIN"),
                                                 tr("Paste the setup token from your SimpleFIN account. It works once, "
                                                    "and what it returns is kept in the system's credential store, "
@@ -1361,6 +1379,7 @@ void MainWindow::connectSimpleFin()
     core::FeedConnection connection;
     try {
         connection = core::newFeedConnection(*db_, core::kSimpleFinProvider, QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString());
+        connection.name = name.toStdString();
     } catch (const std::exception& failure) {
         QMessageBox::warning(this, tr("Connect to SimpleFIN"), QString::fromUtf8(failure.what()));
         return;
@@ -1414,8 +1433,118 @@ void MainWindow::connectSimpleFin()
             QMessageBox::warning(this, tr("Connect to SimpleFIN"), *error);
             return;
         }
+        if (connectionsWindow_)
+            connectionsWindow_->refresh();
         statusBar()->showMessage(tr("Connected to SimpleFIN."), 5000);
         downloadNow(true, false, {connection.id}); // Then the person chooses what each account is
+    });
+    thread->setParent(this);
+    thread->start();
+}
+
+void MainWindow::openConnections(const std::string& provider, bool newAccountsOnly)
+{
+    if (!ledger_ || path_.isEmpty())
+        return;
+    if (!connectionsWindow_) {
+        auto* dialog = new ConnectionsDialog(*db_, *ledger_, cached_, feed_.credentialState, this);
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        connectionsWindow_ = dialog;
+        connect(dialog, &ConnectionsDialog::addRequested, this, &MainWindow::connectSimpleFin);
+        connect(dialog, &ConnectionsDialog::downloadRequested, this, [this](const QString& id) {
+            downloadNow(false, false, {id.toStdString()});
+        });
+        connect(dialog, &ConnectionsDialog::replaceTokenRequested, this, [this](const QString& id) {
+            replaceFeedToken(id.toStdString());
+        });
+        connect(dialog, &ConnectionsDialog::disconnectRequested, this, [this](const QString& id) {
+            disconnectFeed(id.toStdString());
+        });
+        connect(dialog, &ConnectionsDialog::backgroundPreferenceRequested, this, &MainWindow::backgroundPreference);
+        connect(dialog, &ConnectionsDialog::historyChanged, this, &MainWindow::updateHistory);
+        connect(dialog, &ConnectionsDialog::accountChoicesSaved, this,
+                [this](const QString& connectionId, bool linked, const QString& recovery) {
+            try {
+                accountRows_ = accountRowsOf(*db_);
+                fillAccounts();
+                if (!active_ && !accountRows_.empty()) showVisit({accountRows_.front().id});
+                refreshDownloads();
+                updateHistory();
+                const auto id = connectionId.toStdString();
+                if (!recovery.isEmpty()) {
+                    const auto picked = QDate::fromString(recovery, Qt::ISODate);
+                    downloadNow(false, false, {id}, feedclient::dateOf(picked));
+                } else if (linked) {
+                    downloadNow(false, true, {id});
+                }
+            } catch (const std::exception& error) {
+                statusBar()->showMessage(QString::fromUtf8(error.what()));
+            }
+        });
+        connect(dialog, &ConnectionsDialog::recoveryIncluded, this, [this](const QString& connectionId, const QString& date) {
+            const auto picked = QDate::fromString(date, Qt::ISODate);
+            if (picked.isValid()) downloadNow(false, false, {connectionId.toStdString()}, feedclient::dateOf(picked));
+        });
+    }
+    connectionsWindow_->refresh();
+    if (newAccountsOnly && !provider.empty())
+        connectionsWindow_->showNewAccounts(provider);
+    connectionsWindow_->show();
+    connectionsWindow_->raise();
+    connectionsWindow_->activateWindow();
+}
+
+void MainWindow::replaceFeedToken(const std::string& provider)
+{
+    if (blockedByFeed() || !ledger_ || path_.isEmpty()) return;
+    const auto entries = core::feedConnections(*db_);
+    const auto found = std::find_if(entries.begin(), entries.end(), [&](const auto& item) {
+        return item.connection.id == provider && item.connection.active;
+    });
+    if (found == entries.end()) return;
+    bool accepted = false;
+    const auto token = QInputDialog::getText(this, tr("Replace SimpleFIN token"),
+        tr("Paste a new setup token. The connection and its account links will be kept."),
+        QLineEdit::Password, {}, &accepted).trimmed();
+    if (!accepted || token.isEmpty()) return;
+    core::FeedConnection temporary = found->connection;
+    temporary.credentialName += "/replace-" + QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString();
+    feedBusy_ = true;
+    updateFeed();
+    statusBar()->showMessage(tr("Replacing connection token…"));
+    auto error = std::make_shared<QString>();
+    const auto claim = feed_.claim;
+    const auto replace = feed_.replaceCredential;
+    const auto forget = feed_.forget;
+    const auto secret = token.toStdString();
+    auto* thread = QThread::create([error, claim, replace, forget, connection = found->connection, temporary, secret] {
+        bool claimed = false;
+        try {
+            if (!claim || !replace)
+                throw core::FeedError("Token replacement isn't available.");
+            claim(temporary, secret);
+            claimed = true;
+            replace(connection, temporary);
+        } catch (const std::exception& failure) {
+            *error = QString::fromUtf8(failure.what());
+            if (claimed && forget) {
+                try { forget(temporary); }
+                catch (const std::exception&) { *error += tr(" The temporary credential could not be removed."); }
+            }
+        }
+    });
+    connect(thread, &QThread::finished, thread, &QObject::deleteLater);
+    connect(thread, &QThread::finished, this, [this, error, provider] {
+        feedBusy_ = false;
+        statusBar()->clearMessage();
+        if (error->isEmpty()) {
+            core::recordFeedFailure(*db_, provider, core::FeedFailure::None);
+            statusBar()->showMessage(tr("Connection token replaced. Links and history were kept."), 8000);
+        } else {
+            QMessageBox::warning(this, tr("Can't replace token"), *error);
+        }
+        if (connectionsWindow_) connectionsWindow_->refresh();
+        updateFeed();
     });
     thread->setParent(this);
     thread->start();
@@ -1436,7 +1565,7 @@ void MainWindow::downloadNow(bool thenReview, bool older, const std::vector<std:
                 return std::find(only.begin(), only.end(), r.connection.id) == only.end();
             });
         if (requests.empty()) {
-            QMessageBox::information(this, tr("Download"), tr("Connect to SimpleFIN first (File → Connect to SimpleFIN)."));
+            QMessageBox::information(this, tr("Download"), tr("Add a connection first (Online → Connections)."));
             return;
         }
         if (older) {
@@ -1469,11 +1598,15 @@ void MainWindow::downloadNow(bool thenReview, bool older, const std::vector<std:
     auto* thread = QThread::create([result, requests, fetch = feed_.download] {
         result->errors = feedclient::fetchEach(requests, fetch, [&](const auto& request, auto download) {
             result->deliveries.push_back({std::move(download.batch), request.first, {}});
+        }, [&](const auto& request, auto failure) {
+            result->failures.emplace_back(request.connection.id, failure);
         });
     });
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
     connect(thread, &QThread::finished, this, [this, result, thenReview, older, only] {
         feedBusy_ = false;
+        for (const auto& [provider, failure] : result->failures)
+            core::recordFeedFailure(*db_, provider, failure);
         std::erase_if(result->deliveries, [&](auto& delivery) {
             try {
                 auto& batch = delivery.batch;
@@ -1483,6 +1616,7 @@ void MainWindow::downloadNow(bool thenReview, bool older, const std::vector<std:
                 return false;
             } catch (const std::exception&) {
                 result->errors << tr("A download could not be stored.");
+                core::recordFeedFailure(*db_, delivery.batch.provider, core::FeedFailure::DownloadFailed);
                 return true;
             }
         });
@@ -1511,6 +1645,8 @@ void MainWindow::showDownloads(feedclient::Summary& summary, bool startup)
     }
     refreshDownloads();
     updateFeed();
+    if (connectionsWindow_)
+        connectionsWindow_->refresh();
     if (!startup && summary.deliveries.empty() && !summary.errors.empty()) {
         statusBar()->clearMessage();
         QMessageBox::warning(this, tr("Download from SimpleFIN"), message);
@@ -1526,62 +1662,33 @@ void MainWindow::reviewNewAccounts(const std::string& only)
 {
     if (!ledger_ || path_.isEmpty() || feedBusy_)
         return;
-    const auto today = feedclient::dateOf(QDate::currentDate());
-    const auto reach = feedclient::dateOf(QDate::currentDate().addDays(1 - core::kSimpleFinReachDays));
-    for (const auto& request : core::feedRequests(*db_, today)) {
-        const auto& provider = request.connection.id;
-        if ((!only.empty() && provider != only) || cached_.contains(provider))
-            continue;
-        const auto recoveries = core::feedLinksNeedingRecovery(*db_, provider, today, reach);
-        if (!recoveries.empty()) {
-            core::FeedBatch batch{provider, {}};
-            for (const auto& recovery : recoveries)
-                batch.accounts.push_back({recovery.externalId, recovery.accountName, {}, {}, std::nullopt, {}});
-            cached_[provider] = {std::move(batch), today, {}};
-        }
-    }
     if (cached_.empty()) {
-        downloadNow(true);
-        return;
-    }
-    QStringList names;
-    for (const auto& [id, entry] : cached_) {
-        if (!entry.batch.accounts.empty() && (only.empty() || id == only))
-            names << QString::fromStdString(id);
-    }
-    if (names.empty()) {
-        const bool hasNotice = std::any_of(cached_.begin(), cached_.end(), [](const auto& item) {
-            return !item.second.batch.messages.empty();
+        const auto today = feedclient::dateOf(QDate::currentDate());
+        const auto reach = feedclient::dateOf(QDate::currentDate().addDays(1 - core::kSimpleFinReachDays));
+        const auto requests = core::feedRequests(*db_, today);
+        const bool recoverable = std::any_of(requests.begin(), requests.end(), [&](const auto& request) {
+            return !core::feedLinksNeedingRecovery(*db_, request.connection.id, today, reach).empty();
         });
-        if (!hasNotice)
-            statusBar()->showMessage(tr("No accounts to link. Use Download Now to check again."), 8000);
+        if (requests.empty() || recoverable)
+            openConnections();
+        else
+            downloadNow(true);
         return;
     }
-    const auto choice = names.size() == 1 ? names.front() :
-        QInputDialog::getItem(this, tr("Connect Accounts"), tr("Connection"), names, 0, false);
-    if (choice.isEmpty())
-        return;
-    const auto id = choice.toStdString();
-    auto* dialog = new ConnectAccountsDialog(*ledger_, cached_.at(id).batch, this);
-    dialog->setAttribute(Qt::WA_DeleteOnClose);
-    connect(dialog, &QDialog::accepted, this, [this, dialog, id] {
-        try {
-            accountRows_ = accountRowsOf(*db_);
-            fillAccounts();
-            if (!active_ && !accountRows_.empty())
-                showVisit({accountRows_.front().id});
-            else
-                refreshDownloads();
-            updateHistory();
-            if (dialog->recoveryStartDate())
-                downloadNow(false, false, {id}, dialog->recoveryStartDate());
-            else if (dialog->linkedAccounts())
-                downloadNow(false, true, {id});
-        } catch (const std::exception& error) {
-            statusBar()->showMessage(QString::fromUtf8(error.what()));
+    std::string provider = only;
+    bool hasNew = false;
+    if (provider.empty()) {
+        for (const auto& [id, entry] : cached_) {
+            if (ConnectAccountsDialog::newCount(*ledger_, entry.batch) > 0) {
+                if (hasNew) { provider.clear(); break; }
+                provider = id;
+                hasNew = true;
+            }
         }
-    });
-    dialog->open();
+    } else if (const auto found = cached_.find(provider); found != cached_.end()) {
+        hasNew = ConnectAccountsDialog::newCount(*ledger_, found->second.batch) > 0;
+    }
+    openConnections(provider, hasNew);
 }
 
 void MainWindow::backgroundPreference()
@@ -1635,26 +1742,23 @@ void MainWindow::backgroundPreference()
     }
 }
 
-void MainWindow::disconnectFeed()
+void MainWindow::disconnectFeed(const std::string& provider)
 {
     if (blockedByFeed() || path_.isEmpty() || !table_->settle())
         return;
-    const auto active = core::feedRequests(*db_, feedclient::dateOf(QDate::currentDate()));
-    QStringList names;
-    for (const auto& r : active)
-        names << QString::fromStdString(r.connection.id);
-    if (names.isEmpty())
-        return;
-    const auto choice = QInputDialog::getItem(this, tr("Disconnect"), tr("SimpleFIN connection"), names, 0, false);
-    if (choice.isEmpty())
-        return;
-    const auto connection = active.at(static_cast<std::size_t>(names.indexOf(choice))).connection;
+    const auto all = core::feedConnections(*db_);
+    const auto selected = std::find_if(all.begin(), all.end(), [&](const auto& info) {
+        return info.connection.id == provider && info.connection.active;
+    });
+    if (selected == all.end()) return;
+    const auto connection = selected->connection;
+    const auto displayName = QString::fromStdString(connection.name);
     QMessageBox confirm(QMessageBox::Question, tr("Disconnect"),
         tr("Disconnect %1? This removes the local credential and stops downloads. Your history, links and matches stay. "
            "This cannot be undone. Reconnecting requires a new setup token.<br><br>"
            "The provider keeps data until you delete the connection on its site. MX removes associated data within "
            "two weeks of deletion. <a href=\"https://beta-bridge.simplefin.org/info/privacy\">SimpleFIN privacy policy</a>")
-           .arg(choice.toHtmlEscaped()), QMessageBox::Yes | QMessageBox::No, this);
+           .arg(displayName.toHtmlEscaped()), QMessageBox::Yes | QMessageBox::No, this);
     confirm.setTextFormat(Qt::RichText);
     confirm.setDefaultButton(QMessageBox::No);
     if (confirm.exec() != QMessageBox::Yes)
@@ -1681,6 +1785,7 @@ void MainWindow::disconnectFeed()
             cached_.erase(connection.id);
             statusBar()->showMessage(tr("Disconnected. Local history was kept."), 8000);
         }
+        if (connectionsWindow_) connectionsWindow_->refresh();
         updateFeed();
         updateHistory();
     });

@@ -81,17 +81,20 @@ void continuesAfterFailure()
         { {"three", "simplefin", "cred3"}, first, first }
     };
     std::vector<std::string> fetched, received;
+    std::vector<std::pair<std::string, core::FeedFailure>> failures;
     const auto errors = feedclient::fetchEach(requests, [&](const auto& connection, auto, auto) {
         fetched.push_back(connection.id);
         if (connection.id == "two")
-            throw core::FeedError("fake provider failure");
+            throw core::FeedError("fake provider failure", core::FeedError::Category::NeedsSignIn);
         feedclient::FeedDownload download;
         download.batch.provider = connection.id;
         return download;
-    }, [&](const auto& request, auto) { received.push_back(request.connection.id); });
+    }, [&](const auto& request, auto) { received.push_back(request.connection.id); },
+    [&](const auto& request, auto failure) { failures.emplace_back(request.connection.id, failure); });
     CHECK(fetched == (std::vector<std::string>{"one", "two", "three"}));
     CHECK(received == (std::vector<std::string>{"one", "three"}));
     CHECK(errors.size() == 1 && !errors.front().contains("fake provider failure"));
+    CHECK(failures == (std::vector<std::pair<std::string, core::FeedFailure>>{{"two", core::FeedFailure::NeedsSignIn}}));
 }
 
 void syncLedger(const QString& path, const QString& tool)

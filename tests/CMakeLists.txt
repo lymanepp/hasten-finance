@@ -50,6 +50,11 @@ add_test(NAME tool_files COMMAND ${CMAKE_COMMAND} -DTOOL=$<TARGET_FILE:hasten-to
 add_executable(feed_test feed_test.cpp)
 target_link_libraries(feed_test PRIVATE core project_options)
 add_test(NAME feed COMMAND feed_test)
+
+add_executable(feed_connections_test feed_connections_test.cpp)
+target_link_libraries(feed_connections_test PRIVATE core project_options)
+add_test(NAME feed_connections COMMAND feed_connections_test)
+
 add_executable(description_test description_test.cpp)
 target_link_libraries(description_test PRIVATE core project_options)
 add_test(NAME description COMMAND description_test)

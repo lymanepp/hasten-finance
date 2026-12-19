@@ -11,17 +11,41 @@
 #include <QDate>
 #include <QDialogButtonBox>
 #include <QDateEdit>
-#include <QGridLayout>
+#include <QGroupBox>
 #include <QLabel>
 #include <QMessageBox>
+#include <QPainter>
 #include <QPushButton>
+#include <QResizeEvent>
 #include <QScrollArea>
+#include <QHBoxLayout>
 #include <QVBoxLayout>
 
 #include <algorithm>
 
 namespace {
 QString text(const std::string& value) { return QString::fromStdString(value); }
+
+class ElidingLabel final : public QLabel {
+public:
+    explicit ElidingLabel(QString value, QWidget* parent = nullptr) : QLabel(parent), full_(std::move(value))
+    {
+        setToolTip(full_);
+        setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        updateText();
+    }
+
+protected:
+    void resizeEvent(QResizeEvent* event) override
+    {
+        QLabel::resizeEvent(event);
+        updateText();
+    }
+
+private:
+    void updateText() { QLabel::setText(fontMetrics().elidedText(full_, Qt::ElideRight, std::max(1, width()))); }
+    QString full_;
+};
 
 core::Date todayDate()
 {
@@ -36,7 +60,7 @@ core::Date reachDate()
 }
 } // namespace
 
-std::size_t ConnectAccountsDialog::newCount(core::Ledger& ledger, const core::FeedBatch& batch)
+std::size_t ConnectionAccountsPane::newCount(core::Ledger& ledger, const core::FeedBatch& batch)
 {
     std::vector<std::string> ids;
     for (const auto& account : batch.accounts)
@@ -44,12 +68,11 @@ std::size_t ConnectAccountsDialog::newCount(core::Ledger& ledger, const core::Fe
     return core::newFeedAccounts(ledger.database(), batch.provider, ids).size();
 }
 
-ConnectAccountsDialog::ConnectAccountsDialog(core::Ledger& ledger, core::FeedBatch batch, QWidget* parent)
-    : QDialog(parent), ledger_(ledger), batch_(std::move(batch))
+ConnectionAccountsPane::ConnectionAccountsPane(core::Ledger& ledger, core::FeedBatch batch, QWidget* parent,
+                                               bool showIgnoredByDefault)
+    : QWidget(parent), ledger_(ledger), batch_(std::move(batch))
 {
-    setWindowTitle(tr("Connect Accounts"));
-    setObjectName(QStringLiteral("connectAccounts"));
-    resize(900, 420);
+    setObjectName(QStringLiteral("connectionAccountsPane"));
     auto* layout = new QVBoxLayout(this);
     auto* intro = new QLabel(tr("Choose what each account the bank reports should do. Nothing is downloaded for an "
                                 "account until you choose, and suggestions are only suggestions."));
@@ -67,32 +90,41 @@ ConnectAccountsDialog::ConnectAccountsDialog(core::Ledger& ledger, core::FeedBat
     layout->addWidget(empty_);
     showIgnored_ = new QCheckBox(tr("Show &ignored accounts"));
     showIgnored_->setObjectName(QStringLiteral("showIgnored"));
+    showIgnored_->setChecked(showIgnoredByDefault);
     connect(showIgnored_, &QCheckBox::toggled, this, [this] {
         remember();
         fill();
     });
     layout->addWidget(showIgnored_);
-    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel);
-    buttons->button(QDialogButtonBox::Save)->setObjectName(QStringLiteral("saveLinks"));
-    buttons->button(QDialogButtonBox::Cancel)->setObjectName(QStringLiteral("cancelLinks"));
-    connect(buttons, &QDialogButtonBox::accepted, this, &ConnectAccountsDialog::accept);
-    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
-    layout->addWidget(buttons);
+    fill();
+}
+
+void ConnectionAccountsPane::setBatch(core::FeedBatch batch)
+{
+    remember();
+    if (batch_.provider != batch.provider)
+        choices_.clear();
+    batch_ = std::move(batch);
+    fill();
+}
+
+void ConnectionAccountsPane::setAccountFilter(std::set<std::string> ids)
+{
+    remember();
+    accountFilter_ = std::move(ids);
     fill();
 }
 
 // The combo boxes' current choices, kept while the list is rebuilt.
-void ConnectAccountsDialog::remember()
+void ConnectionAccountsPane::remember()
 {
-    if (!grid_)
-        return;
     for (auto* combo : rows_->findChildren<QComboBox*>()) {
         const auto id = combo->property("feedId").toString().toStdString();
         choices_[id] = {combo->currentData().toList().value(0).toInt(), combo->currentData().toList().value(1).toLongLong()};
     }
 }
 
-void ConnectAccountsDialog::fill()
+void ConnectionAccountsPane::fill()
 {
     auto& db = ledger_.database();
     const auto today = todayDate();
@@ -108,17 +140,14 @@ void ConnectAccountsDialog::fill()
     const auto linked = core::linkedExternalIds(db, batch_.provider);
     const auto ignored = core::ignoredExternalIds(db, batch_.provider);
     const auto taken = core::linkedAccountIds(db, batch_.provider);
+    std::map<std::string, core::FeedAccountLink> linksByExternalId;
+    for (const auto& link : core::feedAccountLinks(db, batch_.provider))
+        linksByExternalId.emplace(link.externalId, link);
 
     delete rows_->layout();
     qDeleteAll(rows_->children());
-    grid_ = new QGridLayout(rows_);
-    int row = 0;
-    const QStringList headings{tr("Bank"), tr("Account"), tr("Last four"), tr("Balance"), tr("Suggestion"), tr("What to do"), tr("Recovery")};
-    for (int column = 0; column < headings.size(); ++column) {
-        auto* heading = new QLabel(QStringLiteral("<b>%1</b>").arg(headings[column].toHtmlEscaped()));
-        heading->setTextFormat(Qt::RichText);
-        grid_->addWidget(heading, row, column);
-    }
+    auto* groups = new QVBoxLayout(rows_);
+    groups->setContentsMargins(0, 0, 0, 0);
     auto accounts = db.prepare("SELECT id, name FROM account WHERE closed = 0 ORDER BY name COLLATE NOCASE");
     std::vector<std::pair<std::int64_t, QString>> open;
     while (accounts.step())
@@ -133,74 +162,96 @@ void ConnectAccountsDialog::fill()
     for (const auto& suggestion : suggestionRows)
         suggestionsById.emplace(suggestion.externalId, suggestion);
 
+    std::map<QString, QVBoxLayout*> institutionGroups;
     int shown = 0;
     for (const auto& feed : batch_.accounts) {
+        if (!accountFilter_.empty() && !accountFilter_.count(feed.externalId))
+            continue;
+        const QString institution = text(feed.institution).trimmed().isEmpty()
+            ? tr("Other accounts") : text(feed.institution).trimmed();
+        auto group = institutionGroups.find(institution);
+        if (group == institutionGroups.end()) {
+            auto* box = new QGroupBox(institution, rows_);
+            auto* layout = new QVBoxLayout(box);
+            groups->addWidget(box);
+            group = institutionGroups.emplace(institution, layout).first;
+        }
+        auto* row = new QWidget(rows_);
+        auto* line = new QHBoxLayout(row);
+        line->setContentsMargins(2, 2, 2, 2);
+        auto* name = new ElidingLabel(text(feed.name), row);
+        name->setObjectName(QStringLiteral("feedAccountName-%1").arg(text(feed.externalId)));
+        name->setAccessibleName(tr("Bank account: %1").arg(text(feed.name)));
+        line->addWidget(name, 2);
+        auto* balance = new QLabel(feed.balance ? text(feed.balance->toString()) : QString(), row);
+        balance->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        balance->setMinimumWidth(64);
+        line->addWidget(balance);
+
         if (linked.count(feed.externalId)) {
+            const auto linkedRow = linksByExternalId.find(feed.externalId);
+            auto* association = new QLabel(linkedRow == linksByExternalId.end()
+                ? tr("Linked") : tr("Linked to %1").arg(text(linkedRow->second.accountName)), row);
+            association->setAccessibleName(association->text());
+            association->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+            line->addWidget(association, 2);
             const auto recovery = std::find_if(recoveries.begin(), recoveries.end(), [&](const auto& item) {
                 return item.externalId == feed.externalId;
             });
-            if (recovery == recoveries.end())
-                continue;
-            ++row;
+            if (recovery != recoveries.end()) {
+                const auto defaultDate = QDate::fromString(text(recovery->defaultStartDate), Qt::ISODate);
+                const auto currentDate = QDate::fromString(text(recovery->startDate), Qt::ISODate);
+                auto* date = new QDateEdit(defaultDate, row);
+                date->setCalendarPopup(true);
+                date->setDateRange(reachQDate, currentDate.addDays(-1));
+                date->setAccessibleName(tr("Start date for earlier downloads from %1").arg(text(feed.name)));
+                line->addWidget(date);
+                auto* include = new QPushButton(tr("Include earlier"), row);
+                include->setObjectName(QStringLiteral("includeEarlier-%1").arg(text(feed.externalId)));
+                line->addWidget(include);
+                connect(include, &QPushButton::clicked, this, [this, feed, date, providerReach] {
+                    try {
+                        const auto picked = date->date();
+                        core::includeEarlierFeedItems(ledger_, batch_.provider, feed.externalId,
+                                                      std::chrono::year{picked.year()} / picked.month() / picked.day(),
+                                                      providerReach);
+                        recoveryStart_ = std::chrono::year{picked.year()} / picked.month() / picked.day();
+                        linked_ = true;
+                        emit changed();
+                        emit recoveryIncluded();
+                    } catch (const std::exception& error) {
+                        QMessageBox::warning(this, tr("Can't include earlier downloads"), QString::fromUtf8(error.what()));
+                    }
+                });
+            }
+            group->second->addWidget(row);
             ++shown;
-            grid_->addWidget(new QLabel(text(feed.institution)), row, 0);
-            grid_->addWidget(new QLabel(text(feed.name)), row, 1);
-            grid_->addWidget(new QLabel(text(core::lastFourDigits(feed.name))), row, 2);
-            grid_->addWidget(new QLabel(feed.balance ? text(feed.balance->toString()) : QString()), row, 3);
-            grid_->addWidget(new QLabel(tr("Earlier items are available")), row, 4);
-            const auto defaultDate = QDate::fromString(text(recovery->defaultStartDate), Qt::ISODate);
-            const auto currentDate = QDate::fromString(text(recovery->startDate), Qt::ISODate);
-            auto* date = new QDateEdit(defaultDate);
-            date->setCalendarPopup(true);
-            date->setDateRange(reachQDate, currentDate.addDays(-1));
-            grid_->addWidget(date, row, 5);
-            auto* include = new QPushButton(tr("Include earlier downloads"));
-            include->setObjectName(QStringLiteral("includeEarlier-%1").arg(text(feed.externalId)));
-            grid_->addWidget(include, row, 6);
-            connect(include, &QPushButton::clicked, this, [this, feed, date, providerReach] {
-                try {
-                    const auto picked = date->date();
-                    core::includeEarlierFeedItems(ledger_, batch_.provider, feed.externalId,
-                                                  std::chrono::year{picked.year()} / picked.month() / picked.day(),
-                                                  providerReach);
-                    recoveryStart_ = std::chrono::year{picked.year()} / picked.month() / picked.day();
-                    linked_ = true;
-                    QDialog::accept();
-                } catch (const std::exception& error) {
-                    QMessageBox::warning(this, tr("Can't include earlier downloads"), QString::fromUtf8(error.what()));
-                }
-            });
             continue;
         }
         const bool wasIgnored = ignored.count(feed.externalId) > 0;
         if (wasIgnored && !showIgnored_->isChecked())
             continue;
-        ++row;
         ++shown;
         const auto foundSuggestion = suggestionsById.find(feed.externalId);
         const auto suggestion = wasIgnored || foundSuggestion == suggestionsById.end()
             ? std::optional<core::LinkSuggestion>{} : foundSuggestion->second;
-        grid_->addWidget(new QLabel(text(feed.institution)), row, 0);
-        grid_->addWidget(new QLabel(text(feed.name)), row, 1);
-        grid_->addWidget(new QLabel(text(core::lastFourDigits(feed.name))), row, 2);
-        auto* balance = new QLabel(feed.balance ? text(feed.balance->toString()) : QString());
-        balance->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-        grid_->addWidget(balance, row, 3);
         QString why;
         QString suggestedName;
         if (suggestion) {
             for (const auto& reason : suggestion->reasons)
                 why += (why.isEmpty() ? QString() : QStringLiteral(", ")) + text(reason);
             if (suggestion->accountId)
-                for (const auto& [id, name] : open)
+                for (const auto& [id, accountName] : open)
                     if (id == *suggestion->accountId)
-                        suggestedName = name;
+                        suggestedName = accountName;
         }
         const QString evidence = !suggestion ? QString() : suggestion->accountId
             ? tr("%1 (%2)").arg(suggestedName, why) : tr("Decide later (%1)").arg(why);
         auto* suggestionLabel = new QLabel(evidence);
         suggestionLabel->setObjectName(QStringLiteral("suggestion-%1").arg(text(feed.externalId)));
-        grid_->addWidget(suggestionLabel, row, 4);
+        suggestionLabel->setToolTip(evidence);
+        suggestionLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        line->addWidget(suggestionLabel, 2);
 
         auto* combo = new QComboBox;
         combo->setObjectName(QStringLiteral("choice-%1").arg(text(feed.externalId)));
@@ -215,9 +266,9 @@ void ConnectAccountsDialog::fill()
         add(tr("Create new account “%1”").arg(text(feed.name)), 2, 0);
         if (suggestion && suggestion->accountId)
             add(tr("Link to %1 (suggested)").arg(suggestedName), 3, *suggestion->accountId);
-        for (const auto& [id, name] : open)
+        for (const auto& [id, accountName] : open)
             if (!suggestion || !suggestion->accountId || id != *suggestion->accountId)
-                add(tr("Link to %1").arg(name), 3, id);
+                add(tr("Link to %1").arg(accountName), 3, id);
         // Back to what was chosen before a refill. A suggestion is never chosen for the person.
         if (const auto chosen = choices_.find(feed.externalId); chosen != choices_.end()) {
             for (int i = 0; i < combo->count(); ++i) {
@@ -226,17 +277,19 @@ void ConnectAccountsDialog::fill()
                     combo->setCurrentIndex(i);
             }
         }
-        grid_->addWidget(combo, row, 5);
+        combo->setMinimumContentsLength(16);
+        combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        line->addWidget(combo, 2);
+        group->second->addWidget(row);
     }
-    grid_->setColumnStretch(1, 1);
-    grid_->setRowStretch(row + 1, 1);
+    groups->addStretch(1);
     empty_->setVisible(shown == 0);
     rows_->show();
     if (auto* first = rows_->findChild<QComboBox*>())
         first->setFocus();
 }
 
-void ConnectAccountsDialog::accept()
+bool ConnectionAccountsPane::saveChoices()
 {
     remember();
     std::vector<core::LinkChoice> choices;
@@ -254,12 +307,40 @@ void ConnectAccountsDialog::accept()
         choices.push_back(std::move(choice));
     }
     try {
-        linked_ = core::linkFeedAccounts(ledger_, batch_.provider, choices, todayDate(), reachDate(), &batch_) != 0;
+        const auto linked = core::linkFeedAccounts(ledger_, batch_.provider, choices, todayDate(), reachDate(), &batch_) != 0;
+        linked_ = linked_ || linked;
     } catch (const std::exception& error) {
         QMessageBox box(QMessageBox::Warning, tr("Can't link these accounts"), QString::fromUtf8(error.what()), QMessageBox::Ok, this);
         box.setObjectName(QStringLiteral("linkRefused"));
         box.exec();
-        return; // Nothing was changed; the window stays for another choice.
+        return false; // Nothing was changed; the pane stays for another choice.
     }
-    QDialog::accept();
+    emit changed();
+    return true;
+}
+
+ConnectAccountsDialog::ConnectAccountsDialog(core::Ledger& ledger, core::FeedBatch batch, QWidget* parent)
+    : QDialog(parent), pane_(new ConnectionAccountsPane(ledger, std::move(batch), this, false))
+{
+    setWindowTitle(tr("Connect Accounts"));
+    setObjectName(QStringLiteral("connectAccounts"));
+    resize(900, 420);
+    auto* layout = new QVBoxLayout(this);
+    layout->addWidget(pane_);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel);
+    buttons->button(QDialogButtonBox::Save)->setObjectName(QStringLiteral("saveLinks"));
+    buttons->button(QDialogButtonBox::Cancel)->setObjectName(QStringLiteral("cancelLinks"));
+    connect(buttons, &QDialogButtonBox::accepted, this, &ConnectAccountsDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    layout->addWidget(buttons);
+    connect(pane_, &ConnectionAccountsPane::changed, this, [this] {
+        if (pane_->recoveryStartDate())
+            QDialog::accept();
+    });
+}
+
+void ConnectAccountsDialog::accept()
+{
+    if (pane_->saveChoices())
+        QDialog::accept();
 }

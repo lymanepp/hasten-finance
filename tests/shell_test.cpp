@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "accountdialog.h"
 #include "connectdialog.h"
+#include "connectionsdialog.h"
 #include "dateedit.h"
 #include "mainwindow.h"
 #include "newledgerdialog.h"
@@ -117,8 +118,17 @@ private slots:
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
         MainWindow window;
         window.show();
-        QCOMPARE(menuItems(window), (QStringList{"&New…", "&Open…", "|", "&Import…", "|", "Connect to &SimpleFIN…", "&Download Now",
-                                              "Connect &Accounts…", "&Disconnect…", "|", "E&xit"}));
+        QCOMPARE(menuItems(window), (QStringList{"&New…", "&Open…", "|", "&Import…", "|", "|", "E&xit"}));
+        QMenu* online = nullptr;
+        for (auto* menu : window.menuBar()->findChildren<QMenu*>(Qt::FindDirectChildrenOnly))
+            if (menu->title() == QStringLiteral("&Online")) online = menu;
+        QVERIFY(online);
+        QStringList onlineItems;
+        for (auto* action : online->actions()) onlineItems << action->text();
+        QCOMPARE(onlineItems, (QStringList{"&Download Now", "&Connections…"}));
+        QCOMPARE(window.findChild<QAction*>(QStringLiteral("downloadNow"))->shortcut(),
+                 QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_D));
+        QVERIFY(window.findChild<QAction*>(QStringLiteral("connections")));
         QVERIFY(!window.findChild<QAction*>(QStringLiteral("importTransactions"))->isEnabled());
         QVERIFY(window.findChild<QAction*>(QStringLiteral("newLedger"))->shortcut().isEmpty());
         QCOMPARE(window.findChild<QAction*>(QStringLiteral("openLedger"))->shortcut(), QKeySequence(QKeySequence::Open));
@@ -140,7 +150,7 @@ private slots:
         // Recent ledgers appear without ".hasten", the open one ticked, the
         // full path as a tip.
         QCOMPARE(menuItems(window),
-                 (QStringList{"&New…", "&Open…", "|", "&Import…", "|", "Connect to &SimpleFIN…", "&Download Now", "Connect &Accounts…", "&Disconnect…", "|", "&1 Fresh start ✓", "|", "E&xit"}));
+                 (QStringList{"&New…", "&Open…", "|", "&Import…", "|", "|", "&1 Fresh start ✓", "|", "E&xit"}));
         QCOMPARE(recent(window, 0)->toolTip(), QDir::toNativeSeparators(QFileInfo(fresh).canonicalFilePath()));
 
         // A name already used in that folder is refused; the file is untouched.
@@ -156,18 +166,18 @@ private slots:
         // Two files with one name show their folders. "&" shows as itself.
         QVERIFY(create(window, QStringLiteral("Mom & Dad"), folder));
         QVERIFY(create(window, QStringLiteral("Mom & Dad"), dir.filePath(QStringLiteral("Archive"))));
-        QCOMPARE(menuItems(window).mid(10, 3), (QStringList{"&1 Mom && Dad (Archive) ✓", "&2 Mom && Dad (Family)",
+        QCOMPARE(menuItems(window).mid(6, 3), (QStringList{"&1 Mom && Dad (Archive) ✓", "&2 Mom && Dad (Family)",
                                                            "&3 Fresh start"}));
         // Choosing one opens it and moves it to the top.
         recent(window, 2)->trigger();
         QVERIFY(window.windowTitle().contains(QStringLiteral("Fresh start.hasten")));
-        QCOMPARE(menuItems(window).mid(10, 3), (QStringList{"&1 Fresh start ✓", "&2 Mom && Dad (Archive)",
+        QCOMPARE(menuItems(window).mid(6, 3), (QStringList{"&1 Fresh start ✓", "&2 Mom && Dad (Archive)",
                                                            "&3 Mom && Dad (Family)"}));
         // Two with one name in folders that share a name too show as much
         // of the folder as tells them apart.
         QVERIFY(create(window, QStringLiteral("Mom & Dad"), dir.filePath(QStringLiteral("Old/Family"))));
         const auto native = [](const char* text) { return QDir::toNativeSeparators(QString::fromUtf8(text)); };
-        QCOMPARE(menuItems(window).mid(10, 4),
+        QCOMPARE(menuItems(window).mid(6, 4),
                  (QStringList{"&1 Mom && Dad (" + native("Old/Family") + ") ✓", "&2 Fresh start",
                               "&3 Mom && Dad (Archive)", "&4 Mom && Dad (" + native("Ledgers/Family") + ")"}));
         // A ledger that can't be opened isn't ticked: the open one stays ticked.
@@ -185,16 +195,16 @@ private slots:
         });
         recent(window, 2)->trigger();
         QVERIFY(!warning.isEmpty());
-        QCOMPARE(menuItems(window).mid(10, 4),
+        QCOMPARE(menuItems(window).mid(6, 4),
                  (QStringList{"&1 Mom && Dad (" + native("Old/Family") + ") ✓", "&2 Fresh start",
                               "&3 Mom && Dad (Archive)", "&4 Mom && Dad (" + native("Ledgers/Family") + ")"}));
         QVERIFY(!recent(window, 2)->isChecked() && recent(window, 0)->isChecked());
         // At most nine.
         for (int i = 0; i < 10; ++i)
             QVERIFY(create(window, QStringLiteral("Year %1").arg(2015 + i), folder));
-        QCOMPARE(menuItems(window).mid(10, 10).filter(QRegularExpression(QStringLiteral("^&\\d "))).size(), 9);
-        QCOMPARE(menuItems(window)[10], QStringLiteral("&1 Year 2024 ✓"));
-        QCOMPARE(menuItems(window)[18], QStringLiteral("&9 Year 2016"));
+        QCOMPARE(menuItems(window).mid(6, 10).filter(QRegularExpression(QStringLiteral("^&\\d "))).size(), 9);
+        QCOMPARE(menuItems(window)[6], QStringLiteral("&1 Year 2024 ✓"));
+        QCOMPARE(menuItems(window)[14], QStringLiteral("&9 Year 2016"));
 
         // A missing ledger offers to leave the list.
         QVERIFY(QFile::remove(QDir(folder).filePath(QStringLiteral("Year 2020.hasten"))));
@@ -209,7 +219,7 @@ private slots:
         QVERIFY2(question.contains(QStringLiteral("Year 2020.hasten")), qPrintable(question));
         QVERIFY(window.windowTitle().contains(QStringLiteral("Year 2024.hasten")));
         QVERIFY(!menuItems(window).join(u'\n').contains(QStringLiteral("Year 2020")));
-        QCOMPARE(menuItems(window)[10], QStringLiteral("&1 Year 2024 ✓"));
+        QCOMPARE(menuItems(window)[6], QStringLiteral("&1 Year 2024 ✓"));
 
         // The next launch reopens the most recent ledger. This window lets it
         // go first, as quitting would.
@@ -3525,7 +3535,10 @@ private slots:
                                [&](const auto& c) { removed = c.credentialName; }});
         window.show();
         QVERIFY(window.openLedger(path));
-        window.findChild<QAction*>(QStringLiteral("connectSimpleFin"))->trigger();
+        window.findChild<QAction*>(QStringLiteral("connections"))->trigger();
+        auto* manager = window.findChild<ConnectionsDialog*>();
+        QVERIFY(manager);
+        manager->findChild<QPushButton*>(QStringLiteral("addConnection"))->click();
         QTRY_VERIFY(message.contains(QStringLiteral("cannot save")));
         QVERIFY(!saved.empty());
         QCOMPARE(removed, saved);
@@ -3573,7 +3586,10 @@ private slots:
             }
         });
         poll.start(5);
-        window.findChild<QAction*>(QStringLiteral("connectSimpleFin"))->trigger();
+        window.findChild<QAction*>(QStringLiteral("connections"))->trigger();
+        auto* manager = window.findChild<ConnectionsDialog*>();
+        QVERIFY(manager);
+        manager->findChild<QPushButton*>(QStringLiteral("addConnection"))->click();
         const bool switched = window.openLedger(b);
         const bool closed = window.close();
         release.release();
@@ -3584,7 +3600,7 @@ private slots:
         QVERIFY(!switched && !closed);
         QCOMPARE(downloads.load(), 1);
         QVERIFY2(error.isEmpty(), qPrintable(error));
-        auto* dialog = window.findChild<ConnectAccountsDialog*>();
+        auto* dialog = window.findChild<ConnectionsDialog*>();
         QVERIFY(dialog);
         dialog->reject();
         QVERIFY(window.openLedger(b));
@@ -3628,13 +3644,13 @@ private slots:
         poll.start(5);
         window.show();
         QVERIFY(window.openLedger(path));
-        window.findChild<QAction*>(QStringLiteral("connectAccounts"))->trigger();
+        window.findChild<QAction*>(QStringLiteral("connections"))->trigger();
         auto* download = window.findChild<QAction*>(QStringLiteral("downloadNow"));
         download->trigger();
         QTRY_VERIFY(download->isEnabled());
         QCOMPARE(calls.load(), 1);
         QVERIFY(window.statusBar()->currentMessage().contains(message));
-        window.findChild<QAction*>(QStringLiteral("connectAccounts"))->trigger();
+        window.findChild<QAction*>(QStringLiteral("connections"))->trigger();
         QVERIFY(download->isEnabled());
         QCOMPARE(calls.load(), 1);
         QVERIFY(error.isEmpty());
@@ -3670,13 +3686,13 @@ private slots:
         }, {}});
         window.show();
         QVERIFY(window.openLedger(path));
-        auto* review = window.findChild<QAction*>(QStringLiteral("connectAccounts"));
+        auto* review = window.findChild<QAction*>(QStringLiteral("connections"));
         auto* notice = window.findChild<QWidget*>(QStringLiteral("feedNotice"));
         QVERIFY(notice && notice->isVisible());
         auto* noticeButton = window.findChild<QPushButton*>(QStringLiteral("feedReview"));
         QVERIFY(noticeButton && noticeButton->text().contains(QStringLiteral("Include earlier")));
         review->trigger();
-        auto* dialog = window.findChild<ConnectAccountsDialog*>();
+        auto* dialog = window.findChild<ConnectionsDialog*>();
         QVERIFY(dialog);
         auto* include = dialog->findChild<QPushButton*>(QStringLiteral("includeEarlier-A"));
         QVERIFY(include);
@@ -3787,24 +3803,89 @@ private slots:
         }, {}, [&](const auto&) { ++removed; }, {}});
         QVERIFY(window.openLedger(path));
         auto* download = window.findChild<QAction*>(QStringLiteral("downloadNow"));
-        auto* disconnect = window.findChild<QAction*>(QStringLiteral("disconnectFeed"));
-        QVERIFY(download->isEnabled() && disconnect->isEnabled());
+        QVERIFY(download->isEnabled());
+        window.findChild<QAction*>(QStringLiteral("connections"))->trigger();
+        auto* manager = window.findChild<ConnectionsDialog*>();
+        QVERIFY(manager);
+        auto* disconnect = manager->findChild<QPushButton*>(QStringLiteral("disconnectConnection"));
+        QVERIFY(disconnect && disconnect->isEnabled());
         QTimer answer;
         answer.callOnTimeout([&] {
-            if (auto* input = qobject_cast<QInputDialog*>(QApplication::activeModalWidget())) {
-                input->setTextValue(QStringLiteral("p"));
-                input->accept();
-            } else if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
-                       box && box->text().contains(QStringLiteral("Disconnect p?"))) {
+            if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+                       box && box->text().contains(QStringLiteral("Disconnect SimpleFIN?"))) {
                 box->button(QMessageBox::Yes)->click();
             }
         });
         answer.start(5);
-        disconnect->trigger();
+        disconnect->click();
         QTRY_COMPARE(removed.load(), 1);
         QTRY_VERIFY(download->isEnabled());
         answer.stop();
-        QVERIFY(!disconnect->isEnabled());
+        QTRY_VERIFY(!disconnect->isEnabled());
+        manager->reject();
+        QVERIFY(window.close());
+    }
+
+    void replacingTokenKeepsConnectionLinks()
+    {
+        QTemporaryDir dir;
+        const auto path = dir.filePath(QStringLiteral("ReplaceToken.hasten"));
+        {
+            core::Database db(path.toStdString());
+            core::Ledger ledger(db);
+            db.exec("INSERT INTO account(id,name,kind) VALUES(1,'Everyday','bank');"
+                    "INSERT INTO feed_connection(id,kind,credential_name,created,name) "
+                    "VALUES('p','simplefin','credential:p','2026-01-01T00:00:00Z','Daily');"
+                    "INSERT INTO feed_link(provider,external_account_id,account_id,start_date) "
+                    "VALUES('p','A',1,'2026-01-01')");
+        }
+        std::atomic<bool> replaced{false};
+        std::string claimedToken;
+        std::string originalId;
+        std::string temporaryId;
+        std::string originalCredential;
+        std::string temporaryCredential;
+        MainWindow window;
+        window.setFeedServices({[](const core::FeedConnection& connection, core::Date, core::Date) {
+                                    return feedclient::FeedDownload{{}, {connection.id, {}}};
+                                },
+                                [&](const core::FeedConnection& connection, const std::string& token) {
+                                    temporaryId = connection.id;
+                                    claimedToken = token;
+                                },
+                                [](const core::FeedConnection&) {},
+                                [](const core::FeedConnection&) { return FeedCredentialState::Present; },
+                                [&](const core::FeedConnection& original, const core::FeedConnection& temporary) {
+                                    originalId = original.id;
+                                    temporaryId = temporary.id;
+                                    originalCredential = original.credentialName;
+                                    temporaryCredential = temporary.credentialName;
+                                    replaced.store(true, std::memory_order_release);
+                                }});
+        QVERIFY(window.openLedger(path));
+        window.findChild<QAction*>(QStringLiteral("connections"))->trigger();
+        auto* manager = window.findChild<ConnectionsDialog*>();
+        QVERIFY(manager);
+        QTimer answer;
+        answer.callOnTimeout([&] {
+            if (auto* input = qobject_cast<QInputDialog*>(QApplication::activeModalWidget())) {
+                input->setTextValue(QStringLiteral("fresh-token"));
+                input->accept();
+            }
+        });
+        answer.start(5);
+        manager->findChild<QPushButton*>(QStringLiteral("replaceConnectionToken"))->click();
+        QTRY_VERIFY(replaced.load(std::memory_order_acquire));
+        answer.stop();
+        QCOMPARE(claimedToken, std::string("fresh-token"));
+        QCOMPARE(originalId, std::string("p"));
+        QCOMPARE(temporaryId, originalId);
+        QVERIFY(temporaryCredential != originalCredential);
+        core::Database check(path.toStdString(), core::Database::Mode::Inspect);
+        QCOMPARE(check.queryInt("SELECT count(*) FROM feed_connection WHERE id='p'"), 1);
+        QCOMPARE(check.queryInt("SELECT count(*) FROM feed_link WHERE provider='p' AND external_account_id='A'"), 1);
+        QTRY_VERIFY(manager->findChild<QPushButton*>(QStringLiteral("replaceConnectionToken"))->isEnabled());
+        manager->reject();
         QVERIFY(window.close());
     }
 
@@ -3848,21 +3929,25 @@ private slots:
         poll.start(5);
         window.show();
         QVERIFY(window.openLedger(path));
-        auto* review = window.findChild<QAction*>(QStringLiteral("connectAccounts"));
+        auto* review = window.findChild<QAction*>(QStringLiteral("connections"));
         review->trigger();
-        QPointer<ConnectAccountsDialog> dialog;
-        QTRY_VERIFY((dialog = window.findChild<ConnectAccountsDialog*>()));
+        QPointer<ConnectionsDialog> dialog;
+        QTRY_VERIFY((dialog = window.findChild<ConnectionsDialog*>()));
         dialog->reject();
         QTRY_VERIFY(dialog.isNull());
         QCOMPARE(db.queryInt("SELECT count(*) FROM feed_item"), 0);
         QCOMPARE(db.queryInt("SELECT count(*) FROM feed_link"), 0);
+        auto* downloadNow = window.findChild<QAction*>(QStringLiteral("downloadNow"));
+        downloadNow->trigger();
+        QTRY_COMPARE(calls.load(), 1);
+        QTRY_VERIFY(downloadNow->isEnabled());
         review->trigger();
-        QTRY_VERIFY((dialog = window.findChild<ConnectAccountsDialog*>()));
+        QTRY_VERIFY((dialog = window.findChild<ConnectionsDialog*>()));
         auto* choice = dialog->findChild<QComboBox*>(QStringLiteral("choice-x"));
         QVERIFY(choice);
         choice->setCurrentIndex(choice->findText(QStringLiteral("Link to Home"), Qt::MatchStartsWith));
         dialog->findChild<QComboBox*>(QStringLiteral("choice-y"))->setCurrentIndex(1);
-        dialog->accept();
+        dialog->findChild<QPushButton*>(QStringLiteral("saveConnectionAccounts"))->click();
         QCOMPARE(db.queryInt("SELECT count(*) FROM feed_item WHERE provider_txn_id='recent'"), 1);
         QCOMPARE(db.queryInt("SELECT count(*) FROM feed_balance WHERE external_account_id='x' AND balance=500"), 1);
         auto* panel = window.findChild<QTableWidget*>(QStringLiteral("downloads"));
@@ -4324,17 +4409,17 @@ private slots:
                  qPrintable(window.findChild<QLabel*>(QStringLiteral("feedNoticeText"))->text()));
         QVERIFY(!QApplication::activeModalWidget()); // A notice, not a box
 
-        // Review opens Connect Accounts on the one new account; ignoring it clears the notice.
+        // Review opens Connections filtered to the one new account; ignoring it clears the notice.
         window.findChild<QPushButton*>(QStringLiteral("feedReview"))->click();
-        QPointer<ConnectAccountsDialog> dialog;
-        QTRY_VERIFY((dialog = window.findChild<ConnectAccountsDialog*>()));
+        QPointer<ConnectionsDialog> dialog;
+        QTRY_VERIFY((dialog = window.findChild<ConnectionsDialog*>()));
         QVERIFY(!dialog->findChild<QComboBox*>(QStringLiteral("choice-a"))); // Linked ones aren't offered
         auto* combo = dialog->findChild<QComboBox*>(QStringLiteral("choice-b"));
         QVERIFY(combo);
         QTest::keyClick(combo, Qt::Key_Down); // Ignore
         QCOMPARE(combo->currentText(), QStringLiteral("Ignore this account"));
-        dialog->findChild<QPushButton*>(QStringLiteral("saveLinks"))->click();
-        QTRY_VERIFY(dialog.isNull());
+        dialog->findChild<QPushButton*>(QStringLiteral("saveConnectionAccounts"))->click();
+        QVERIFY(dialog);
         QVERIFY(!notice->isVisible());
         // Another download doesn't bring it back.
         download->trigger();
@@ -4362,13 +4447,15 @@ private slots:
         failed.start(5);
         download->trigger();
         QTRY_VERIFY(failure.contains(QStringLiteral("couldn't be reached")));
+        dialog->reject();
+        QTRY_VERIFY(dialog.isNull());
         QVERIFY(window.openLedger({}));
         core::Database check(path.toStdString(), core::Database::Mode::Inspect);
         QCOMPARE(check.queryInt("SELECT count(*) FROM feed_item"), 1); // Only the linked account's item
         QCOMPARE(check.queryInt("SELECT count(*) FROM feed_account_ignore"), 1);
     }
 
-    // File → Connect to SimpleFIN: the secret goes to the credential store (a fake here) and the connection to
+    // Online → Connections → Add: the secret goes to the credential store (a fake here) and the connection to
     // the ledger; Download Now reads it from there. The app's settings hold none of it.
     void connectToSimpleFin()
     {
@@ -4393,23 +4480,24 @@ private slots:
         window.show();
         QVERIFY(window.openLedger(path));
         QString failure;
-        const auto answerInput = [](const QString& text) {
-            QTimer::singleShot(10, [text] {
-                if (auto* input = qobject_cast<QInputDialog*>(QApplication::activeModalWidget())) {
-                    input->setTextValue(text);
-                    input->accept();
-                }
-            });
-        };
+        QStringList inputAnswers;
         QTimer failed;
         failed.callOnTimeout([&] {
-            if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+            if (auto* input = qobject_cast<QInputDialog*>(QApplication::activeModalWidget())) {
+                if (!inputAnswers.isEmpty()) {
+                    input->setTextValue(inputAnswers.takeFirst());
+                    input->accept();
+                }
+            } else if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
                 failure = box->text();
                 box->accept();
             }
         });
         failed.start(5);
-        auto* connect = window.findChild<QAction*>(QStringLiteral("connectSimpleFin"));
+        window.findChild<QAction*>(QStringLiteral("connections"))->trigger();
+        auto* manager = window.findChild<ConnectionsDialog*>();
+        QVERIFY(manager);
+        auto* connect = manager->findChild<QPushButton*>(QStringLiteral("addConnection"));
         auto* download = window.findChild<QAction*>(QStringLiteral("downloadNow"));
         QVERIFY(connect && download);
         const auto rows = [&] {
@@ -4418,15 +4506,15 @@ private slots:
         };
         // Nothing to download through yet.
         download->trigger();
-        QTRY_VERIFY(failure.contains(QStringLiteral("Connect to SimpleFIN first")));
+        QTRY_VERIFY(failure.contains(QStringLiteral("Add a connection first")));
         failure.clear();
-        answerInput(QStringLiteral("bad"));
-        connect->trigger();
+        inputAnswers = {QStringLiteral("Travel"), QStringLiteral("bad")};
+        connect->click();
         QTRY_VERIFY(failure.contains(QStringLiteral("setup token")));
         QVERIFY(claimed.empty());
         QCOMPARE(rows(), qint64(0));
-        answerInput(QStringLiteral("  good-token \n"));
-        connect->trigger();
+        inputAnswers = {QStringLiteral("Everyday"), QStringLiteral("  good-token \n")};
+        connect->click();
         QTRY_COMPARE(claimed, std::string("good-token"));
         QTRY_COMPARE(rows(), qint64(1));
         QTRY_VERIFY(!downloadedVia.empty()); // The claim goes on to download through the new connection
@@ -4439,13 +4527,15 @@ private slots:
         }
         QTRY_VERIFY(download->isEnabled());
         // A second claim gets a credential name of its own.
-        answerInput(QStringLiteral("again"));
-        connect->trigger();
+        inputAnswers = {QStringLiteral("Second connection"), QStringLiteral("again")};
+        connect->click();
         QTRY_COMPARE(rows(), qint64(2));
         QCOMPARE(names.size(), std::size_t(2));
         QVERIFY(names[1].rfind("Hasten/SimpleFIN/simplefin:", 0) == 0);
         QTRY_VERIFY(download->isEnabled());
         QVERIFY(!QSettings().allKeys().filter(QStringLiteral("simplefin"), Qt::CaseInsensitive).size());
+        manager->reject();
+        QTRY_VERIFY(!window.findChild<ConnectionsDialog*>());
         QVERIFY(window.openLedger({}));
     }
 
