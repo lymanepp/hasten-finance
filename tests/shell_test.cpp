@@ -3375,7 +3375,8 @@ private slots:
         QTimer watch;
         watch.callOnTimeout([&] {
             if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
-                box && box->objectName() != QStringLiteral("linkRefused")) {
+                box && box->objectName() != QStringLiteral("linkRefused") &&
+                box->windowTitle() != QStringLiteral("Review link changes")) {
                 unexpected = box->text();
                 box->reject();
             }
@@ -3404,10 +3405,11 @@ private slots:
             QVERIFY(a && b && comboFor(dialog, "c"));
             QCOMPARE(a->currentIndex(), 0); // Nothing is chosen for the person
             QCOMPARE(a->itemText(0), QStringLiteral("Decide later"));
-            QVERIFY2(dialog.findChild<QLabel*>(QStringLiteral("suggestion-a"))->text().startsWith(QStringLiteral("Everyday Checking (")),
-                     qPrintable(dialog.findChild<QLabel*>(QStringLiteral("suggestion-a"))->text()));
+            const int suggested = a->findText(QStringLiteral("Suggested: Everyday Checking"), Qt::MatchContains);
+            QVERIFY(suggested >= 0);
+            QVERIFY(a->itemData(suggested, Qt::ToolTipRole).toString().startsWith(QStringLiteral("Evidence:")));
             QCOMPARE(b->currentIndex(), 0);
-            QVERIFY(dialog.findChild<QLabel*>(QStringLiteral("suggestion-b"))->text().contains(QStringLiteral("kind unknown")));
+            QVERIFY(b->itemText(0).contains(QStringLiteral("kind unknown")));
             QCOMPARE(QApplication::focusWidget(), a);
             QTest::keyClick(a, Qt::Key_Down); // Ignore
             QTest::keyClick(a, Qt::Key_Down); // Create new account
@@ -3495,10 +3497,10 @@ private slots:
             QVERIFY(show->isChecked());
             QVERIFY(comboFor(dialog, "b"));
             QCOMPARE(comboFor(dialog, "b")->itemText(0), QStringLiteral("Keep ignored"));
-            QVERIFY(pick(comboFor(dialog, "a"), QStringLiteral("Link to Everyday Checking"))); // Kept across the refill
+            QVERIFY(pick(comboFor(dialog, "a"), QStringLiteral("Suggested: Everyday Checking"))); // Kept across the refill
             show->setChecked(false);
             show->setChecked(true);
-            QVERIFY(comboFor(dialog, "a")->currentText().startsWith(QStringLiteral("Link to Everyday Checking")));
+            QVERIFY(comboFor(dialog, "a")->currentText().startsWith(QStringLiteral("Suggested: Everyday Checking")));
             QVERIFY(pick(comboFor(dialog, "b"), QStringLiteral("Link to Savings")));
             dialog.findChild<QPushButton*>(QStringLiteral("saveLinks"))->click();
             QCOMPARE(db.queryInt("SELECT count(*) FROM feed_account_ignore"), 0);
@@ -3506,6 +3508,66 @@ private slots:
             core::undo(ledger); // Both the links and the un-ignore
             QCOMPARE(links(), 0);
             QCOMPARE(db.queryInt("SELECT count(*) FROM feed_account_ignore"), 1);
+        }
+
+        // Existing links can be repaired in the same pane, with a preview
+        // before pending downloads follow the new destination.
+        {
+            core::linkFeedAccounts(ledger, "simplefin", {{"a", "Everyday Checking x1111", core::LinkChoice::Kind::Existing, 1, {}}},
+                                   std::chrono::year{2026} / 3 / 31, std::chrono::year{2026} / 1 / 2);
+            auto maintenanceBatch = batch;
+            maintenanceBatch.accounts.front().items.push_back(
+                {"pending-repair", "2026-03-30", core::Money::fromCents(-1200), "Market", "{}"});
+            QCOMPARE(core::storeFeed(db, maintenanceBatch), std::size_t{1});
+            ConnectAccountsDialog dialog(ledger, maintenanceBatch, nullptr);
+            dialog.show();
+            QVERIFY(pick(comboFor(dialog, "a"), QStringLiteral("Move link to Savings")));
+            QString preview;
+            QTimer answer;
+            answer.callOnTimeout([&] {
+                if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+                    box && box->windowTitle() == QStringLiteral("Review link changes")) {
+                    preview = box->informativeText();
+                    box->button(QMessageBox::Save)->click();
+                }
+            });
+            answer.start(5);
+            dialog.findChild<QPushButton*>(QStringLiteral("saveLinks"))->click();
+            QTRY_VERIFY(!dialog.isVisible());
+            QVERIFY2(preview.contains(QStringLiteral("1 pending downloads move")), qPrintable(preview));
+            QCOMPARE(db.queryInt("SELECT account_id FROM feed_link WHERE external_account_id='a'"), 2);
+            QCOMPARE(db.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='pending-repair'"), 2);
+            core::undo(ledger);
+            QCOMPARE(db.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='pending-repair'"), 1);
+        }
+        {
+            core::FeedBatch replacementBatch{"simplefin", {
+                {"new-a", "Everyday Checking x1111", {
+                    {"replacement-download", "2026-03-30", core::Money::fromCents(-300), "Market", "{}"}
+                }, "Some Bank", core::Money::fromCents(1000), "2026-03-30"}
+            }};
+            ConnectAccountsDialog dialog(ledger, replacementBatch, nullptr);
+            dialog.show();
+            auto* oldLink = comboFor(dialog, "a");
+            QVERIFY(oldLink && pick(oldLink, QStringLiteral("Replace bank ID with Everyday Checking")));
+            QString preview;
+            QTimer answer;
+            answer.callOnTimeout([&] {
+                if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+                    box && box->windowTitle() == QStringLiteral("Review link changes")) {
+                    preview = box->informativeText();
+                    box->button(QMessageBox::Save)->click();
+                }
+            });
+            answer.start(5);
+            dialog.findChild<QPushButton*>(QStringLiteral("saveLinks"))->click();
+            QTRY_VERIFY(!dialog.isVisible());
+            QVERIFY(preview.contains(QStringLiteral("new-a")));
+            QCOMPARE(db.queryInt("SELECT count(*) FROM feed_link WHERE provider='simplefin' AND external_account_id='new-a' AND account_id=1"), 1);
+            QCOMPARE(db.queryInt("SELECT count(*) FROM feed_item WHERE provider_txn_id='replacement-download'"), 1);
+            core::undo(ledger);
+            QCOMPARE(db.queryInt("SELECT count(*) FROM feed_link WHERE provider='simplefin' AND external_account_id='a'"), 1);
+            core::redo(ledger);
         }
         QVERIFY2(unexpected.isEmpty(), qPrintable(unexpected));
     }

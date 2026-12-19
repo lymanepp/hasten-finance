@@ -112,6 +112,28 @@ std::vector<FeedRequest> feedRequests(Database& db, Date today);
 std::vector<FeedConnectionInfo> feedConnections(Database& db);
 std::vector<FeedAccount> savedFeedAccounts(Database& db, const std::string& provider);
 std::vector<FeedAccountLink> feedAccountLinks(Database& db, const std::string& provider);
+
+struct FeedLinkPreview {
+    std::string externalId;
+    std::string fromAccount;
+    std::string toAccount;
+    std::size_t pending = 0;
+    std::size_t matched = 0;
+    std::size_t conflicts = 0;
+    bool unlink = false;
+    bool destinationClosed = false;
+    std::vector<std::string> otherConnections;
+};
+
+// Preview and apply a repair to an existing link. A null destination unlinks it.
+// A replacement ID changes the provider key while retaining its start date.
+FeedLinkPreview previewFeedLinkChange(Database& db, const std::string& provider,
+                                      const std::string& externalId,
+                                      std::optional<std::int64_t> destinationAccountId,
+                                      std::optional<std::string> replacementExternalId = std::nullopt);
+void changeFeedLink(Ledger& ledger, const std::string& provider, const std::string& externalId,
+                    std::optional<std::int64_t> destinationAccountId,
+                    std::optional<std::string> replacementExternalId = std::nullopt);
 void renameFeedConnection(Ledger& ledger, const std::string& provider, const std::string& name);
 // A safe operational status, deliberately kept outside the edit history.
 void recordFeedFailure(Database& db, const std::string& provider, FeedFailure failure);
@@ -216,6 +238,18 @@ std::vector<LinkSuggestion> suggestLinks(Database& db, const std::string& provid
                                          const std::vector<FeedAccount>& accounts, Date today);
 std::optional<LinkSuggestion> suggestLink(Database& db, const std::string& provider, const FeedAccount& account,
                                           Date today);
+
+struct FeedLinkReplacement {
+    std::string oldExternalId;
+    std::string newExternalId;
+    std::int64_t accountId = 0;
+    std::string accountName;
+    std::vector<std::string> reasons;
+};
+// Explicit, unambiguous replacement candidates for linked IDs absent from
+// the current batch. Candidates are offered for review and never applied.
+std::vector<FeedLinkReplacement> suggestFeedLinkReplacements(
+    Database& db, const std::string& provider, const std::vector<FeedAccount>& currentAccounts);
 
 // The last four digits in an account's name, or "" if it has none: the last
 // run of four or more digits, its final four.

@@ -41,6 +41,7 @@ private:
     struct Choice {
         int kind = 0; // 0 later, 1 ignore, 2 new, 3 existing
         std::int64_t account = 0;
+        std::string replacementExternalId;
     };
     void fill();
     void remember();
@@ -54,6 +55,7 @@ private:
     QLabel* empty_;
     std::map<std::string, Choice> choices_; // By feed account ID, kept across a refill
     std::set<std::string> accountFilter_;
+    std::set<std::string> observedFeedIds_; // IDs in the latest provider response, excluding synthetic maintenance rows
 };
 
 // Kept as a small wrapper for existing standalone callers; the product flow

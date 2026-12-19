@@ -78,12 +78,152 @@ int main()
         CHECK(linked != accounts.end() && linked->institution == "Harbor Credit Union" &&
               linked->balance == core::Money::fromCents(12345));
 
+        // Repairing a link previews its effect, moves only pending rows, and
+        // remains one undoable change, even when the destination is closed.
+        db.exec("INSERT INTO account(id,name,kind,closed) VALUES(2,'Closed reserve','bank',1),(3,'Shared travel','bank',0)");
+        CHECK(core::linkFeedAccounts(ledger, second.id,
+            {{"travel-link", "Travel checking", core::LinkChoice::Kind::Existing, 3, {}}}, today, reach) == 1);
+        core::FeedAccount withItem{"linked", "Everyday Checking", {
+            {"move-1", "2026-12-01", core::Money::fromCents(-500), "Market", "{}"},
+            {"matched-1", "2026-12-01", core::Money::fromCents(-700), "Rent", "{}"}
+        }};
+        CHECK(core::storeFeed(db, {first.id, {withItem}}) == 2);
+        db.exec("INSERT INTO category(id,name,kind) VALUES(1,'Housing','expense');"
+                "INSERT INTO txn(id,account_id,date,payee,cleared) VALUES(999,1,'2026-12-01','Rent',2);"
+                "INSERT INTO split(id,txn_id,seq,category_id,amount) VALUES(999,999,0,1,-700);"
+                "INSERT INTO reconciliation(id,account_id,statement_date,ending_balance) VALUES(1,1,'2026-12-01',-700);"
+                "INSERT INTO feed_match(feed_item_id,txn_id) SELECT id,999 FROM feed_item WHERE provider_txn_id='matched-1'");
+        const auto crossConnection = core::previewFeedLinkChange(db, first.id, "linked", 3);
+        CHECK(crossConnection.otherConnections == (std::vector<std::string>{"Travel"}));
+        core::changeFeedLink(ledger, first.id, "linked", 3);
+        CHECK(db.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='move-1'") == 3);
+        CHECK(db.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='matched-1'") == 1);
+        CHECK(db.queryInt("SELECT account_id FROM txn WHERE id=999 AND cleared=2") == 1);
+        CHECK(db.queryInt("SELECT account_id FROM reconciliation WHERE id=1") == 1);
+        CHECK(core::storeFeed(db, {first.id, {withItem}}) == 0);
+        CHECK(db.queryInt("SELECT count(*) FROM feed_item WHERE provider='simplefin:main'") == 2);
+        core::undo(ledger);
+        CHECK(db.queryInt("SELECT account_id FROM feed_link WHERE provider='simplefin:main' AND external_account_id='linked'") == 1);
+        const auto preview = core::previewFeedLinkChange(db, first.id, "linked", 2);
+        CHECK(preview.fromAccount == "Fictional checking" && preview.toAccount == "Closed reserve");
+        CHECK(preview.pending == 1 && preview.matched == 1 && preview.destinationClosed);
+        core::changeFeedLink(ledger, first.id, "linked", 2);
+        CHECK(db.queryInt("SELECT account_id FROM feed_link WHERE provider='simplefin:main' AND external_account_id='linked'") == 2);
+        CHECK(db.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='move-1'") == 2);
+        CHECK(core::storeFeed(db, {first.id, {withItem}}) == 0);
+        CHECK(db.queryInt("SELECT count(*) FROM feed_item WHERE provider='simplefin:main'") == 2);
+        core::undo(ledger);
+        CHECK(db.queryInt("SELECT account_id FROM feed_link WHERE provider='simplefin:main' AND external_account_id='linked'") == 1);
+        CHECK(db.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='move-1'") == 1);
+        core::redo(ledger);
+        CHECK(db.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='move-1'") == 2);
+        CHECK(db.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='matched-1'") == 1);
+
+        core::changeFeedLink(ledger, first.id, "linked", 2, std::string("replacement-id"));
+        CHECK(db.queryInt("SELECT count(*) FROM feed_link WHERE provider='simplefin:main' AND external_account_id='replacement-id' AND account_id=2") == 1);
+        CHECK(db.queryInt("SELECT count(*) FROM feed_item WHERE provider_txn_id='move-1' AND external_account_id='linked'") == 1);
+        core::undo(ledger);
+        CHECK(db.queryInt("SELECT count(*) FROM feed_link WHERE provider='simplefin:main' AND external_account_id='linked'") == 1);
+        core::redo(ledger);
+        core::changeFeedLink(ledger, first.id, "replacement-id", 3);
+        CHECK(db.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='move-1'") == 3);
+        core::undo(ledger);
+        CHECK(db.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='move-1'") == 2);
+
+        bool refusedConflict = false;
+        db.exec("INSERT INTO feed_conflict(feed_item_id,external_account_id,posted,amount,description,raw,received) "
+                "SELECT id,'other-id','2026-12-01',-500,'Market','{}','2026-12-02T00:00:00Z' "
+                "FROM feed_item WHERE provider_txn_id='move-1'");
+        try { core::changeFeedLink(ledger, first.id, "replacement-id", 1); }
+        catch (const std::invalid_argument&) { refusedConflict = true; }
+        CHECK(refusedConflict);
+        core::changeFeedLink(ledger, first.id, "replacement-id", std::nullopt);
+        CHECK(db.queryInt("SELECT count(*) FROM feed_link WHERE provider='simplefin:main' AND external_account_id='replacement-id'") == 0);
+        CHECK(db.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='move-1'") == 2);
+        core::undo(ledger);
+        CHECK(db.queryInt("SELECT count(*) FROM feed_link WHERE provider='simplefin:main' AND external_account_id='replacement-id'") == 1);
+        core::redo(ledger);
+        CHECK(db.queryInt("SELECT count(*) FROM feed_link WHERE provider='simplefin:main' AND external_account_id='replacement-id'") == 0);
+        core::undo(ledger);
+        CHECK(db.queryInt("SELECT count(*) FROM feed_link WHERE provider='simplefin:main' AND external_account_id='replacement-id'") == 1);
+
+        // Pending rows survive unlinking, then follow a later link to a new
+        // local account. Undoing and redoing that relink restores their owner.
+        CHECK(core::linkFeedAccounts(ledger, first.id,
+            {{"cycle-link", "Everyday Checking", core::LinkChoice::Kind::Existing, 1, {}}}, today, reach) == 1);
+        const core::FeedBatch cycleBatch{first.id, {{"cycle-link", "Everyday Checking", {
+            {"cycle-transaction", "2026-12-02", core::Money::fromCents(-25), "Cafe", "{}"}
+        }}}};
+        CHECK(core::storeFeed(db, cycleBatch) == 1);
+        core::changeFeedLink(ledger, first.id, "cycle-link", std::nullopt);
+        CHECK(db.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='cycle-transaction'") == 1);
+        CHECK(core::linkFeedAccounts(ledger, first.id,
+            {{"cycle-link", "Everyday Checking", core::LinkChoice::Kind::Existing, 3, {}}}, today, reach) == 1);
+        CHECK(db.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='cycle-transaction'") == 3);
+        CHECK(core::storeFeed(db, cycleBatch) == 0);
+        CHECK(db.queryInt("SELECT count(*) FROM feed_item WHERE provider_txn_id='cycle-transaction'") == 1);
+        core::undo(ledger);
+        CHECK(db.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='cycle-transaction'") == 1);
+        core::redo(ledger);
+        CHECK(db.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='cycle-transaction'") == 3);
+        CHECK(core::storeFeed(db, cycleBatch) == 0);
+
+        core::FeedConnection health{"simplefin:health", "simplefin", "credential:health", "Health"};
+        core::FeedConnection ambiguousHealth{"simplefin:ambiguous-health", "simplefin", "credential:ambiguous-health", "Other health"};
+        core::addFeedConnection(ledger, health, when + hours{2});
+        core::addFeedConnection(ledger, ambiguousHealth, when + hours{3});
+        db.exec("INSERT INTO account(id,name,kind,tax_treatment) VALUES"
+                "(4,'Family HSA primary','investment','tax_free'),(5,'Family HSA backup','investment','tax_free'),"
+                "(6,'Family HSA account one','investment','tax_free'),(7,'Family HSA account two','investment','tax_free')");
+        CHECK(core::linkFeedAccounts(ledger, health.id,
+            {{"old-hsa-primary", "Family HSA primary x1111", core::LinkChoice::Kind::Existing, 4, {}},
+             {"old-hsa-backup", "Family HSA backup x2222", core::LinkChoice::Kind::Existing, 5, {}}}, today, reach) == 2);
+        CHECK(core::linkFeedAccounts(ledger, ambiguousHealth.id,
+            {{"old-hsa-one", "Family HSA account one", core::LinkChoice::Kind::Existing, 6, {}},
+             {"old-hsa-two", "Family HSA account two", core::LinkChoice::Kind::Existing, 7, {}}}, today, reach) == 2);
+        core::storeDownload(db, {health.id, {
+            {"old-hsa-primary", "Family HSA primary x1111", {
+                {"hsa-duplicate", "2026-12-01", core::Money::fromCents(-100), "Contribution", "{}"}
+            }, "Fictional Trust", core::Money::fromCents(100000), "2026-12-01"},
+            {"old-hsa-backup", "Family HSA backup x2222", {}, "Fictional Trust", core::Money::fromCents(200000), "2026-12-01"}
+        }});
+        core::storeDownload(db, {ambiguousHealth.id, {
+            {"old-hsa-one", "Family HSA account one", {}, "Fictional Trust", core::Money::fromCents(100000), "2026-12-01"},
+            {"old-hsa-two", "Family HSA account two", {}, "Fictional Trust", core::Money::fromCents(100000), "2026-12-01"}
+        }});
+        const auto replacements = core::suggestFeedLinkReplacements(db, health.id, {
+            {"new-hsa-primary", "Family HSA primary x9999", {}, "Fictional Trust", core::Money::fromCents(100000), "2026-12-02"},
+            {"old-hsa-backup", "Family HSA backup x2222", {}, "Fictional Trust", core::Money::fromCents(200000), "2026-12-02"}
+        });
+        CHECK(replacements.size() == 1 && replacements.front().oldExternalId == "old-hsa-primary" &&
+              replacements.front().newExternalId == "new-hsa-primary" && replacements.front().accountId == 4);
+        core::changeFeedLink(ledger, health.id, replacements.front().oldExternalId,
+                             replacements.front().accountId, replacements.front().newExternalId);
+        const core::FeedBatch replacementBatch{health.id, {
+            {"new-hsa-primary", "Family HSA primary x9999", {
+                {"hsa-duplicate", "2026-12-01", core::Money::fromCents(-100), "Contribution", "{}"}
+            }, "Fictional Trust", core::Money::fromCents(100000), "2026-12-02"}
+        }};
+        core::storeDownload(db, replacementBatch);
+        core::storeDownload(db, replacementBatch);
+        CHECK(db.queryInt("SELECT count(*) FROM feed_item WHERE provider='simplefin:health' AND provider_txn_id='hsa-duplicate'") == 1);
+        CHECK(db.queryInt("SELECT count(*) FROM feed_conflict c JOIN feed_item f ON f.id=c.feed_item_id "
+                          "WHERE f.provider='simplefin:health' AND f.provider_txn_id='hsa-duplicate'") == 1);
+        core::undo(ledger);
+        CHECK(db.queryInt("SELECT count(*) FROM feed_link WHERE provider='simplefin:health' AND external_account_id='old-hsa-primary'") == 1);
+        core::redo(ledger);
+        CHECK(db.queryInt("SELECT count(*) FROM feed_link WHERE provider='simplefin:health' AND external_account_id='new-hsa-primary'") == 1);
+        const auto ambiguous = core::suggestFeedLinkReplacements(db, ambiguousHealth.id, {
+            {"new-hsa", "Family HSA account new", {}, "Fictional Trust", core::Money::fromCents(100000), "2026-12-02"}
+        });
+        CHECK(ambiguous.empty());
+
         core::recordFeedFailure(db, first.id, core::FeedFailure::DownloadFailed);
         CHECK(info(db, first.id).lastFailure == core::FeedFailure::DownloadFailed);
         CHECK(info(db, second.id).connection.name == "Travel" && info(db, second.id).connection.active);
         core::disconnectFeed(ledger, second, [](const auto&) {});
         CHECK(!info(db, second.id).connection.active);
-        CHECK(core::feedConnections(db).size() == 2);
+        CHECK(core::feedConnections(db).size() == 4);
         CHECK(ledger.violations().empty());
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

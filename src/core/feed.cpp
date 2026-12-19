@@ -104,6 +104,8 @@ std::size_t storeItems(Database& db, const FeedBatch& batch, std::chrono::system
     const std::string reach = isoDate(std::chrono::year_month_day{
         dayOf(today) - std::chrono::days{kSimpleFinReachDays - 1}});
     auto link = db.prepare("SELECT account_id, start_date FROM feed_link WHERE provider = ?1 AND external_account_id = ?2");
+    auto elsewhere = db.prepare("SELECT 1 FROM feed_item WHERE provider=?1 AND provider_txn_id=?2 "
+                                "AND external_account_id=?3 AND account_id<>?4 LIMIT 1");
     std::map<std::int64_t, std::optional<std::string>> reconciled;
     std::size_t added = 0;
     for (const auto& account : batch.accounts) {
@@ -140,6 +142,12 @@ std::size_t storeItems(Database& db, const FeedBatch& batch, std::chrono::system
                     continue;
                 }
             }
+            // A corrected local link must not re-import an already matched
+            // transaction from the same provider account under its new
+            // local account. Other accounts' IDs stay independent.
+            elsewhere.reset();
+            elsewhere.bind(1, batch.provider).bind(2, item.transactionId).bind(3, account.externalId).bind(4, accountId);
+            if (elsewhere.step()) continue;
             const auto bindItem = [&](Statement& q) {
                 q.bind(1, accountId).bind(2, batch.provider).bind(3, item.transactionId)
                     .bind(4, item.posted).bind(5, item.amount.cents()).bind(6, item.description)
@@ -271,6 +279,86 @@ std::vector<FeedAccountLink> feedAccountLinks(Database& db, const std::string& p
     while (query.step())
         result.push_back({query.text(0), query.integer(1), query.text(2)});
     return result;
+}
+
+FeedLinkPreview previewFeedLinkChange(Database& db, const std::string& provider,
+                                      const std::string& externalId,
+                                      std::optional<std::int64_t> destinationAccountId,
+                                      std::optional<std::string> replacementExternalId)
+{
+    FeedLinkPreview preview;
+    preview.externalId = externalId;
+    preview.unlink = !destinationAccountId;
+    auto source = db.prepare("SELECT l.account_id,a.name FROM feed_link l JOIN account a ON a.id=l.account_id "
+                             "WHERE l.provider=?1 AND l.external_account_id=?2");
+    source.bind(1, provider).bind(2, externalId);
+    if (!source.step())
+        throw std::invalid_argument("This feed account is no longer linked.");
+    const auto sourceId = source.integer(0);
+    preview.fromAccount = source.text(1);
+    if (destinationAccountId) {
+        auto destination = db.prepare("SELECT name,closed FROM account WHERE id=?1");
+        destination.bind(1, *destinationAccountId);
+        if (!destination.step())
+            throw std::invalid_argument("The chosen account no longer exists.");
+        preview.toAccount = destination.text(0);
+        preview.destinationClosed = destination.integer(1) != 0;
+        if (*destinationAccountId != sourceId) {
+            auto occupied = db.prepare("SELECT 1 FROM feed_link WHERE provider=?1 AND account_id=?2 AND external_account_id<>?3");
+            occupied.bind(1, provider).bind(2, *destinationAccountId).bind(3, externalId);
+            if (occupied.step())
+                throw std::invalid_argument("That account already receives another feed account from this connection.");
+        }
+        auto other = db.prepare("SELECT c.name FROM feed_link l JOIN feed_connection c ON c.id=l.provider "
+                                "WHERE l.account_id=?1 AND l.provider<>?2 ORDER BY c.name COLLATE NOCASE");
+        other.bind(1, *destinationAccountId).bind(2, provider);
+        while (other.step()) preview.otherConnections.push_back(other.text(0));
+    }
+    if (replacementExternalId) {
+        if (replacementExternalId->empty())
+            throw std::invalid_argument("A replacement feed account has no ID.");
+        auto collision = db.prepare("SELECT 1 FROM feed_link WHERE provider=?1 AND external_account_id=?2 AND external_account_id<>?3");
+        collision.bind(1, provider).bind(2, *replacementExternalId).bind(3, externalId);
+        if (collision.step())
+            throw std::invalid_argument("The replacement feed account is already linked.");
+    }
+    auto counts = db.prepare("SELECT sum(CASE WHEN m.feed_item_id IS NULL THEN 1 ELSE 0 END), "
+                             "sum(CASE WHEN m.feed_item_id IS NOT NULL THEN 1 ELSE 0 END), "
+                             "sum(CASE WHEN EXISTS(SELECT 1 FROM feed_conflict c WHERE c.feed_item_id=f.id) THEN 1 ELSE 0 END) "
+                             "FROM feed_item f LEFT JOIN feed_match m ON m.feed_item_id=f.id "
+                             "WHERE f.provider=?1 AND f.account_id=?2");
+    // A replacement ID may leave earlier downloads tagged with the old ID;
+    // they still belong to the link's local account for the preview.
+    counts.bind(1, provider).bind(2, sourceId);
+    if (counts.step()) {
+        preview.pending = counts.isNull(0) ? 0 : static_cast<std::size_t>(counts.integer(0));
+        preview.matched = counts.isNull(1) ? 0 : static_cast<std::size_t>(counts.integer(1));
+        preview.conflicts = counts.isNull(2) ? 0 : static_cast<std::size_t>(counts.integer(2));
+    }
+    if (destinationAccountId && *destinationAccountId != sourceId && preview.conflicts)
+        throw std::invalid_argument("Resolve this feed account's unaccepted conflicts before moving its link.");
+    return preview;
+}
+
+void changeFeedLink(Ledger& ledger, const std::string& provider, const std::string& externalId,
+                    std::optional<std::int64_t> destinationAccountId,
+                    std::optional<std::string> replacementExternalId)
+{
+    ledger.write([&](Database& db) {
+        previewFeedLinkChange(db, provider, externalId, destinationAccountId, replacementExternalId);
+        if (!destinationAccountId) {
+            db.prepare("DELETE FROM feed_link WHERE provider=?1 AND external_account_id=?2")
+                .bind(1, provider).bind(2, externalId).run();
+            if (db.changes() != 1) throw std::invalid_argument("This feed account is no longer linked.");
+            return;
+        }
+        const auto newId = replacementExternalId.value_or(externalId);
+        db.prepare("UPDATE feed_link SET external_account_id=?1,account_id=?2 WHERE provider=?3 AND external_account_id=?4")
+            .bind(1, newId).bind(2, *destinationAccountId).bind(3, provider).bind(4, externalId).run();
+        if (db.changes() != 1) throw std::invalid_argument("This feed account is no longer linked.");
+        db.prepare("DELETE FROM feed_account_ignore WHERE provider=?1 AND external_account_id=?2")
+            .bind(1, provider).bind(2, newId).run();
+    });
 }
 
 void renameFeedConnection(Ledger& ledger, const std::string& provider, const std::string& name)
@@ -903,6 +991,104 @@ std::optional<LinkSuggestion> suggestLink(Database& db, const std::string& provi
     auto results = suggestLinks(db, provider, {feed}, today);
     if (results.empty() || !results.front().accountId) return std::nullopt;
     return std::move(results.front());
+}
+
+std::vector<FeedLinkReplacement> suggestFeedLinkReplacements(
+    Database& db, const std::string& provider, const std::vector<FeedAccount>& currentAccounts)
+{
+    const auto links = feedAccountLinks(db, provider);
+    const auto snapshots = savedFeedAccounts(db, provider);
+    const auto ignored = ignoredExternalIds(db, provider);
+    std::set<std::string> present;
+    for (const auto& feed : currentAccounts) present.insert(feed.externalId);
+    std::vector<FeedAccountLink> stale;
+    for (const auto& link : links)
+        if (!present.count(link.externalId)) stale.push_back(link);
+    std::vector<const FeedAccount*> fresh;
+    const auto linked = linkedExternalIds(db, provider);
+    for (const auto& feed : currentAccounts)
+        if (!linked.count(feed.externalId) && !ignored.count(feed.externalId)) fresh.push_back(&feed);
+
+    struct Candidate {
+        std::size_t oldIndex;
+        std::size_t newIndex;
+        int evidence;
+        double nameScore;
+        std::vector<std::string> reasons;
+    };
+    std::vector<Candidate> candidates;
+    auto detail = db.prepare("SELECT description,kind FROM account WHERE id=?1");
+    for (std::size_t oi = 0; oi < stale.size(); ++oi) {
+        const auto& old = stale[oi];
+        const auto snapshot = std::find_if(snapshots.begin(), snapshots.end(), [&](const auto& item) {
+            return item.externalId == old.externalId;
+        });
+        detail.reset();
+        detail.bind(1, old.accountId);
+        if (!detail.step()) continue;
+        const auto oldName = snapshot == snapshots.end() ? old.accountName : snapshot->name;
+        const AccountProfile local = profile(old.accountName, detail.text(0), detail.text(1));
+        const AccountProfile former = profile(oldName);
+        const auto oldInstitution = snapshot == snapshots.end() ? std::string{} : snapshot->institution;
+        for (std::size_t ni = 0; ni < fresh.size(); ++ni) {
+            const auto& next = *fresh[ni];
+            const auto current = profile(next.name);
+            if (current.kind == FeedAccountKind::Unknown || !sameKnownKind(current.kind, detail.text(1))) continue;
+            if (current.kind == FeedAccountKind::Investment && !current.subtype.empty() &&
+                !local.subtype.empty() && current.subtype != local.subtype) continue;
+            if (former.kind != FeedAccountKind::Unknown && current.kind != FeedAccountKind::Unknown &&
+                former.kind != current.kind) continue;
+            if (!former.subtype.empty() && !current.subtype.empty() && former.subtype != current.subtype) continue;
+
+            Candidate candidate{oi, ni, 0, tokenSimilarity(current.words, wordsIn(old.accountName)), {}};
+            const auto nextFour = lastFourDigits(next.name);
+            const bool suffix = !nextFour.empty() &&
+                (nextFour == lastFourDigits(old.accountName) || nextFour == lastFourDigits(detail.text(0)) ||
+                 nextFour == lastFourDigits(oldName));
+            if (suffix) { ++candidate.evidence; candidate.reasons.push_back("matching last four digits"); }
+            const double feedNameScore = tokenSimilarity(current.words, wordsIn(oldName));
+            candidate.nameScore = std::max(candidate.nameScore, feedNameScore);
+            const bool name = candidate.nameScore >= 0.65;
+            if (name) { ++candidate.evidence; candidate.reasons.push_back("matching account name"); }
+            const bool institution = !oldInstitution.empty() && !next.institution.empty() &&
+                tokenSimilarity(wordsIn(oldInstitution), wordsIn(next.institution)) >= 0.5;
+            if (institution) { ++candidate.evidence; candidate.reasons.push_back("matching institution"); }
+            bool balance = false;
+            if (snapshot != snapshots.end() && snapshot->balance && next.balance) {
+                const auto before = static_cast<long double>(snapshot->balance->cents());
+                const auto after = static_cast<long double>(next.balance->cents());
+                balance = std::abs(before - after) <= std::max(10000.0L, std::abs(before) * 0.02L);
+            }
+            if (balance) { ++candidate.evidence; candidate.reasons.push_back("similar balance"); }
+            // Kind alone is never enough. Require distinct support from the
+            // account identity and another reliable provider detail.
+            if ((suffix || name) && candidate.evidence >= 2)
+                candidates.push_back(std::move(candidate));
+        }
+    }
+    const auto bestFor = [&](bool byOld, std::size_t index) -> std::optional<Candidate> {
+        std::vector<Candidate> matches;
+        for (const auto& candidate : candidates)
+            if ((byOld ? candidate.oldIndex : candidate.newIndex) == index) matches.push_back(candidate);
+        if (matches.empty()) return std::nullopt;
+        std::sort(matches.begin(), matches.end(), [](const Candidate& a, const Candidate& b) {
+            return std::tie(a.evidence, a.nameScore) > std::tie(b.evidence, b.nameScore);
+        });
+        if (matches.size() > 1 && matches[0].evidence == matches[1].evidence && matches[0].nameScore == matches[1].nameScore)
+            return std::nullopt;
+        return matches.front();
+    };
+    std::vector<FeedLinkReplacement> result;
+    for (const auto& candidate : candidates) {
+        const auto oldBest = bestFor(true, candidate.oldIndex);
+        const auto newBest = bestFor(false, candidate.newIndex);
+        if (!oldBest || !newBest || oldBest->newIndex != candidate.newIndex || newBest->oldIndex != candidate.oldIndex)
+            continue;
+        const auto& old = stale[candidate.oldIndex];
+        result.push_back({old.externalId, fresh[candidate.newIndex]->externalId,
+                          old.accountId, old.accountName, candidate.reasons});
+    }
+    return result;
 }
 
 void includeEarlierFeedItems(Ledger& ledger, const std::string& provider,
