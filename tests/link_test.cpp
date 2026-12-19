@@ -53,12 +53,12 @@ void entry(core::Database& db, int account, const char* date, int cents)
 // The connections the tests download through.
 void connections(core::Database& db)
 {
-    db.exec("INSERT INTO feed_connection (id, kind, credential_name, created) VALUES "
-            "('simplefin','simplefin','Hasten/SimpleFIN','2026-01-01T00:00:00Z'),"
-            "('other','simplefin','Hasten/SimpleFIN/other','2026-01-01T00:00:00Z'),"
-            "('simplefin:test','simplefin','Hasten/SimpleFIN/t','2026-01-01T00:00:00Z'),"
-            "('simplefin:1111-aaaa','simplefin','Hasten/SimpleFIN/1','2026-01-01T00:00:00Z'),"
-            "('simplefin:2222-bbbb','simplefin','Hasten/SimpleFIN/2','2026-01-01T00:00:00Z')");
+    db.exec("INSERT INTO feed_connection (id, kind, credential_name, created, name) VALUES "
+            "('simplefin','simplefin','Hasten/SimpleFIN','2026-01-01T00:00:00Z','SimpleFIN'),"
+            "('other','simplefin','Hasten/SimpleFIN/other','2026-01-01T00:00:00Z','Other'),"
+            "('simplefin:test','simplefin','Hasten/SimpleFIN/t','2026-01-01T00:00:00Z','Test'),"
+            "('simplefin:1111-aaaa','simplefin','Hasten/SimpleFIN/1','2026-01-01T00:00:00Z','First'),"
+            "('simplefin:2222-bbbb','simplefin','Hasten/SimpleFIN/2','2026-01-01T00:00:00Z','Second')");
 }
 } // namespace
 
@@ -76,7 +76,19 @@ int main()
     CHECK(core::suggestedFeedAccountName("Checking:1234") == "Checking");
     CHECK(core::suggestedFeedAccountName("Checking – 1234") == "Checking");
     CHECK(core::suggestedFeedAccountName("Checking — 1234") == "Checking");
+    CHECK(core::suggestedFeedAccountName("Checking #2024") == "Checking");
     CHECK(core::suggestedFeedAccountName("Everyday Checking x1234") == "Everyday Checking");
+    CHECK(core::suggestedFeedAccountName("Everyday Checking x2024") == "Everyday Checking");
+    CHECK(core::suggestedFeedAccountName("Everyday Checking 2024") == "Everyday Checking 2024");
+    CHECK(core::suggestedFeedAccountName("Everyday Checking 1888") == "Everyday Checking");
+    CHECK(core::suggestedFeedAccountName("Everyday Checking 2200") == "Everyday Checking");
+    CHECK(core::suggestedFeedAccountName("Everyday Checking 1234") == "Everyday Checking");
+    CHECK(core::suggestedFeedAccountName("Retirement Fund – 2055") == "Retirement Fund – 2055");
+    CHECK(core::suggestedFeedAccountName("Retirement Plan - 2040") == "Retirement Plan - 2040");
+    CHECK(core::suggestedFeedAccountName("Retirement Fund - 1234") == "Retirement Fund");
+    // The target-date exception recognizes exactly the whole words "fund" and "plan".
+    CHECK(core::suggestedFeedAccountName("Pension Fund - 2040") == "Pension Fund - 2040");
+    CHECK(core::suggestedFeedAccountName("Fundamental Portfolio - 2040") == "Fundamental Portfolio");
     CHECK(core::suggestedFeedAccountName("Personal Brokerage 5678") == "Personal Brokerage");
     CHECK(core::suggestedFeedAccountName("Home Value Asset 9012") == "Home Value Asset");
     CHECK(core::suggestedFeedAccountName("Plan 2026") == "Plan 2026");

@@ -938,6 +938,8 @@ std::string suggestedFeedAccountName(const std::string& providerName)
     else if (normalizedPrefix.ends_with("\xE2\x80\x93") || normalizedPrefix.ends_with("\xE2\x80\x94"))
         markerLength = 3; // en dash or em dash
     const bool explicitMarker = markerLength != 0;
+    const bool dashMarker = normalizedPrefix.ends_with('-') || normalizedPrefix.ends_with("\xE2\x80\x93") ||
+                            normalizedPrefix.ends_with("\xE2\x80\x94");
     bool accountTypeInName = false;
     for (const auto& word : wordsIn(prefix))
         if (word == "checking" || word == "savings" || word == "share" || word == "draft" || word == "hsa" ||
@@ -949,7 +951,14 @@ std::string suggestedFeedAccountName(const std::string& providerName)
             accountTypeInName = true;
     const bool terminalYear = name.size() - digits == 4 && std::stoi(name.substr(digits)) >= 1900 &&
                               std::stoi(name.substr(digits)) <= 2199;
-    if (!explicitMarker && terminalYear)
+    // The provider's fund/plan labels use a dash before target-date years.
+    // Keep the exception deliberately limited to these exact whole words.
+    const auto prefixWords = wordsIn(prefix);
+    const bool targetDateName = std::find(prefixWords.begin(), prefixWords.end(), "fund") != prefixWords.end() ||
+                                std::find(prefixWords.begin(), prefixWords.end(), "plan") != prefixWords.end();
+    if (terminalYear && dashMarker && targetDateName)
+        return name;
+    if (!explicitMarker && terminalYear && accountTypeInName)
         return name;
     if (!explicitMarker && !accountTypeInName)
         return name; // A terminal year or other meaningful number stays put.
