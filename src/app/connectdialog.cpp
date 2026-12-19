@@ -18,6 +18,7 @@
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QScrollArea>
+#include <QStandardItemModel>
 #include <QHBoxLayout>
 #include <QVBoxLayout>
 
@@ -73,6 +74,7 @@ ConnectionAccountsPane::ConnectionAccountsPane(core::Ledger& ledger, core::FeedB
     : QWidget(parent), ledger_(ledger), batch_(std::move(batch))
 {
     setObjectName(QStringLiteral("connectionAccountsPane"));
+    for (const auto& account : batch_.accounts) observedFeedIds_.insert(account.externalId);
     auto* layout = new QVBoxLayout(this);
     auto* intro = new QLabel(tr("Choose what each account the bank reports should do. Nothing is downloaded for an "
                                 "account until you choose, and suggestions are only suggestions."));
@@ -104,6 +106,8 @@ void ConnectionAccountsPane::setBatch(core::FeedBatch batch)
     remember();
     if (batch_.provider != batch.provider)
         choices_.clear();
+    observedFeedIds_.clear();
+    for (const auto& account : batch.accounts) observedFeedIds_.insert(account.externalId);
     batch_ = std::move(batch);
     fill();
 }
@@ -120,7 +124,8 @@ void ConnectionAccountsPane::remember()
 {
     for (auto* combo : rows_->findChildren<QComboBox*>()) {
         const auto id = combo->property("feedId").toString().toStdString();
-        choices_[id] = {combo->currentData().toList().value(0).toInt(), combo->currentData().toList().value(1).toLongLong()};
+        choices_[id] = {combo->currentData().toList().value(0).toInt(), combo->currentData().toList().value(1).toLongLong(),
+                        combo->currentData(Qt::UserRole + 1).toString().toStdString()};
     }
 }
 
@@ -137,6 +142,25 @@ void ConnectionAccountsPane::fill()
                 return account.externalId == recovery.externalId;
             }))
             batch_.accounts.push_back({recovery.externalId, recovery.accountName, {}, {}, std::nullopt, {}});
+    const auto existingLinksForRows = core::feedAccountLinks(db, batch_.provider);
+    const auto savedAccounts = core::savedFeedAccounts(db, batch_.provider);
+    for (const auto& link : existingLinksForRows)
+        if (std::none_of(batch_.accounts.begin(), batch_.accounts.end(), [&](const auto& account) {
+                return account.externalId == link.externalId;
+            })) {
+            const auto snapshot = std::find_if(savedAccounts.begin(), savedAccounts.end(), [&](const auto& account) {
+                return account.externalId == link.externalId;
+            });
+            batch_.accounts.push_back(snapshot == savedAccounts.end()
+                ? core::FeedAccount{link.externalId, link.accountName, {}, {}, std::nullopt, {}}
+                : *snapshot);
+        }
+    std::vector<core::FeedAccount> observedAccounts;
+    for (const auto& account : batch_.accounts)
+        if (observedFeedIds_.count(account.externalId)) observedAccounts.push_back(account);
+    std::map<std::string, core::FeedLinkReplacement> replacementsByOldId;
+    for (const auto& replacement : core::suggestFeedLinkReplacements(db, batch_.provider, observedAccounts))
+        replacementsByOldId.emplace(replacement.oldExternalId, replacement);
     const auto linked = core::linkedExternalIds(db, batch_.provider);
     const auto ignored = core::ignoredExternalIds(db, batch_.provider);
     const auto taken = core::linkedAccountIds(db, batch_.provider);
@@ -148,11 +172,18 @@ void ConnectionAccountsPane::fill()
     qDeleteAll(rows_->children());
     auto* groups = new QVBoxLayout(rows_);
     groups->setContentsMargins(0, 0, 0, 0);
-    auto accounts = db.prepare("SELECT id, name FROM account WHERE closed = 0 ORDER BY name COLLATE NOCASE");
+    auto accounts = db.prepare("SELECT id, name, closed FROM account ORDER BY name COLLATE NOCASE");
+    struct AccountOption { std::int64_t id; QString name; bool closed; bool usedHere; };
+    std::vector<AccountOption> allAccounts;
     std::vector<std::pair<std::int64_t, QString>> open;
     while (accounts.step())
-        if (!taken.count(accounts.integer(0)))
-            open.emplace_back(accounts.integer(0), text(accounts.text(1)));
+    {
+        const auto id = accounts.integer(0);
+        const bool closed = accounts.integer(2) != 0;
+        const bool used = taken.count(id) > 0;
+        allAccounts.push_back({id, text(accounts.text(1)), closed, used});
+        if (!closed && !used) open.emplace_back(id, text(accounts.text(1)));
+    }
     std::vector<core::FeedAccount> suggestible;
     for (const auto& feed : batch_.accounts)
         if (!linked.count(feed.externalId) && (!ignored.count(feed.externalId) || showIgnored_->isChecked()))
@@ -190,11 +221,52 @@ void ConnectionAccountsPane::fill()
 
         if (linked.count(feed.externalId)) {
             const auto linkedRow = linksByExternalId.find(feed.externalId);
-            auto* association = new QLabel(linkedRow == linksByExternalId.end()
-                ? tr("Linked") : tr("Linked to %1").arg(text(linkedRow->second.accountName)), row);
-            association->setAccessibleName(association->text());
-            association->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-            line->addWidget(association, 2);
+            auto* combo = new QComboBox(row);
+            combo->setObjectName(QStringLiteral("choice-%1").arg(text(feed.externalId)));
+            combo->setProperty("feedId", text(feed.externalId));
+            combo->setAccessibleName(tr("Change link for %1").arg(text(feed.name)));
+            const auto currentId = linkedRow == linksByExternalId.end() ? std::int64_t{0} : linkedRow->second.accountId;
+            const auto currentName = linkedRow == linksByExternalId.end() ? tr("Unknown account") : text(linkedRow->second.accountName);
+            combo->addItem(tr("Currently linked to %1").arg(currentName), QVariantList{0, static_cast<qint64>(currentId)});
+            combo->addItem(tr("Remove this link"), QVariantList{4, -1});
+            for (const auto& option : allAccounts) {
+                if (option.id == currentId) continue;
+                QString label = tr("Move link to %1").arg(option.name);
+                if (option.closed) label += tr(" (closed)");
+                const QString reason = option.usedHere ? tr("This connection already uses this account.") : QString();
+                combo->addItem(label + (reason.isEmpty() ? QString() : tr(" — unavailable: %1").arg(reason)),
+                               QVariantList{reason.isEmpty() ? 6 : 5, static_cast<qint64>(option.id)});
+                if (!reason.isEmpty()) {
+                    auto* model = qobject_cast<QStandardItemModel*>(combo->model());
+                    if (model && model->item(combo->count() - 1)) {
+                        model->item(combo->count() - 1)->setEnabled(false);
+                        model->item(combo->count() - 1)->setToolTip(reason);
+                    }
+                }
+            }
+            if (const auto replacement = replacementsByOldId.find(feed.externalId); replacement != replacementsByOldId.end()) {
+                QString evidence;
+                for (const auto& reason : replacement->second.reasons)
+                    evidence += (evidence.isEmpty() ? QString() : QStringLiteral(", ")) + text(reason);
+                const auto newFeed = std::find_if(observedAccounts.begin(), observedAccounts.end(), [&](const auto& item) {
+                    return item.externalId == replacement->second.newExternalId;
+                });
+                const QString replacementName = newFeed == observedAccounts.end()
+                    ? text(replacement->second.newExternalId) : text(newFeed->name);
+                combo->addItem(tr("Replace bank ID with %1 (ID %2; %3)")
+                                   .arg(replacementName, text(replacement->second.newExternalId), evidence),
+                               QVariantList{7, static_cast<qint64>(currentId)});
+                combo->setItemData(combo->count() - 1, text(replacement->second.newExternalId), Qt::UserRole + 1);
+                combo->setItemData(combo->count() - 1, tr("Suggested replacement: %1").arg(evidence), Qt::ToolTipRole);
+            }
+            if (const auto chosen = choices_.find(feed.externalId); chosen != choices_.end())
+                for (int i = 0; i < combo->count(); ++i) {
+                    const auto entry = combo->itemData(i).toList();
+                    if (entry[0].toInt() == chosen->second.kind && entry[1].toLongLong() == chosen->second.account &&
+                        combo->itemData(i, Qt::UserRole + 1).toString().toStdString() == chosen->second.replacementExternalId)
+                        combo->setCurrentIndex(i);
+                }
+            line->addWidget(combo, 3);
             const auto recovery = std::find_if(recoveries.begin(), recoveries.end(), [&](const auto& item) {
                 return item.externalId == feed.externalId;
             });
@@ -245,14 +317,6 @@ void ConnectionAccountsPane::fill()
                     if (id == *suggestion->accountId)
                         suggestedName = accountName;
         }
-        const QString evidence = !suggestion ? QString() : suggestion->accountId
-            ? tr("%1 (%2)").arg(suggestedName, why) : tr("Decide later (%1)").arg(why);
-        auto* suggestionLabel = new QLabel(evidence);
-        suggestionLabel->setObjectName(QStringLiteral("suggestion-%1").arg(text(feed.externalId)));
-        suggestionLabel->setToolTip(evidence);
-        suggestionLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-        line->addWidget(suggestionLabel, 2);
-
         auto* combo = new QComboBox;
         combo->setObjectName(QStringLiteral("choice-%1").arg(text(feed.externalId)));
         combo->setProperty("feedId", text(feed.externalId));
@@ -264,8 +328,19 @@ void ConnectionAccountsPane::fill()
         if (!wasIgnored)
             add(tr("Ignore this account"), 1, 0);
         add(tr("Create new account “%1”").arg(text(feed.name)), 2, 0);
-        if (suggestion && suggestion->accountId)
-            add(tr("Link to %1 (suggested)").arg(suggestedName), 3, *suggestion->accountId);
+        if (suggestion && suggestion->accountId) {
+            QString evidence;
+            for (const auto& reason : suggestion->reasons)
+                evidence += (evidence.isEmpty() ? QString() : QStringLiteral(", ")) + text(reason);
+            combo->addItem(tr("Suggested: %1 (%2)").arg(suggestedName, evidence),
+                           QVariantList{3, static_cast<qint64>(*suggestion->accountId)});
+            combo->setItemData(combo->count() - 1, tr("Evidence: %1").arg(evidence), Qt::ToolTipRole);
+        } else if (suggestion) {
+            QString evidence;
+            for (const auto& reason : suggestion->reasons)
+                evidence += (evidence.isEmpty() ? QString() : QStringLiteral(", ")) + text(reason);
+            combo->setItemText(0, tr("Decide later (%1)").arg(evidence));
+        }
         for (const auto& [id, accountName] : open)
             if (!suggestion || !suggestion->accountId || id != *suggestion->accountId)
                 add(tr("Link to %1").arg(accountName), 3, id);
@@ -293,8 +368,52 @@ bool ConnectionAccountsPane::saveChoices()
 {
     remember();
     std::vector<core::LinkChoice> choices;
+    struct Edit {
+        std::string id;
+        std::optional<std::int64_t> destination;
+        std::optional<std::string> replacementId;
+        core::FeedLinkPreview preview;
+    };
+    std::vector<Edit> edits;
+    const auto currentlyLinked = core::linkedExternalIds(ledger_.database(), batch_.provider);
+    const auto existingLinks = core::feedAccountLinks(ledger_.database(), batch_.provider);
+    QStringList previewLines;
     for (const auto& feed : batch_.accounts) {
         const auto chosen = choices_.find(feed.externalId);
+        if (currentlyLinked.count(feed.externalId)) {
+            // Keep the current target if this row has not been changed.
+            if (chosen == choices_.end() || chosen->second.kind == 0 || chosen->second.kind == 5 ||
+                std::none_of(existingLinks.begin(), existingLinks.end(), [&](const auto& item) { return item.externalId == feed.externalId; }))
+                continue;
+            const auto destination = chosen->second.kind == 4
+                ? std::optional<std::int64_t>{}
+                : std::optional<std::int64_t>{chosen->second.account};
+            try {
+                const auto replacementId = chosen->second.kind == 7
+                    ? std::optional<std::string>{chosen->second.replacementExternalId} : std::nullopt;
+                auto preview = core::previewFeedLinkChange(ledger_.database(), batch_.provider, feed.externalId, destination, replacementId);
+                QString line = replacementId
+                    ? tr("Replace %1 with the bank's new ID %2; future downloads keep going to %3. Existing downloads, matches and reconciliations stay with their transactions.")
+                          .arg(text(feed.name), text(*replacementId), text(preview.toAccount))
+                    : preview.unlink
+                    ? tr("Remove %1 → %2. Future downloads stop; existing downloaded rows remain with %2.")
+                          .arg(text(feed.name), text(preview.fromAccount))
+                    : tr("Move %1 from %2 to %3. Future downloads use %3; %4 pending downloads move. Stored downloads, matches and reconciliations stay with their transactions.")
+                          .arg(text(feed.name), text(preview.fromAccount), text(preview.toAccount)).arg(preview.pending);
+                if (!preview.otherConnections.empty()) {
+                    QString names;
+                    for (const auto& name : preview.otherConnections)
+                        names += (names.isEmpty() ? QString() : QStringLiteral(", ")) + text(name);
+                    line += tr(" This account also receives downloads through %1.").arg(names);
+                }
+                previewLines.push_back(line);
+                edits.push_back({feed.externalId, destination, replacementId, std::move(preview)});
+            } catch (const std::exception& error) {
+                QMessageBox::warning(this, tr("Can't change this link"), QString::fromUtf8(error.what()));
+                return false;
+            }
+            continue;
+        }
         if (chosen == choices_.end() || chosen->second.kind == 0)
             continue;
         core::LinkChoice choice;
@@ -306,15 +425,54 @@ bool ConnectionAccountsPane::saveChoices()
         choice.accountId = chosen->second.account;
         choices.push_back(std::move(choice));
     }
+    if (!edits.empty()) {
+        QMessageBox confirm(this);
+        confirm.setWindowTitle(tr("Review link changes"));
+        confirm.setIcon(QMessageBox::Question);
+        confirm.setText(tr("Save these link changes?") );
+        confirm.setInformativeText(previewLines.join(QLatin1Char('\n')));
+        confirm.setStandardButtons(QMessageBox::Save | QMessageBox::Cancel);
+        if (confirm.exec() != QMessageBox::Save)
+            return false;
+    }
+    std::set<std::int64_t> destinations;
+    const auto refuseDuplicateDestination = [&](std::int64_t id) {
+        auto account = ledger_.database().prepare("SELECT name FROM account WHERE id=?1");
+        account.bind(1, id);
+        const auto name = account.step() ? text(account.text(0)) : tr("that account");
+        QMessageBox box(QMessageBox::Warning, tr("Can't change these links"),
+                        tr("Two feed accounts can't use %1; an account takes only one feed account.").arg(name),
+                        QMessageBox::Ok, this);
+        box.setObjectName(QStringLiteral("linkRefused"));
+        box.exec();
+    };
+    for (const auto& edit : edits)
+        if (edit.destination && !destinations.insert(*edit.destination).second) {
+            refuseDuplicateDestination(*edit.destination);
+            return false;
+        }
+    for (const auto& choice : choices)
+        if (choice.kind == core::LinkChoice::Kind::Existing && !destinations.insert(choice.accountId).second) {
+            refuseDuplicateDestination(choice.accountId);
+            return false;
+        }
     try {
         const auto linked = core::linkFeedAccounts(ledger_, batch_.provider, choices, todayDate(), reachDate(), &batch_) != 0;
-        linked_ = linked_ || linked;
+        for (const auto& edit : edits)
+            core::changeFeedLink(ledger_, batch_.provider, edit.id, edit.destination, edit.replacementId);
+        if (!edits.empty()) core::storeFeed(ledger_.database(), batch_);
+        linked_ = linked_ || linked || !edits.empty();
     } catch (const std::exception& error) {
         QMessageBox box(QMessageBox::Warning, tr("Can't link these accounts"), QString::fromUtf8(error.what()), QMessageBox::Ok, this);
         box.setObjectName(QStringLiteral("linkRefused"));
         box.exec();
         return false; // Nothing was changed; the pane stays for another choice.
     }
+    batch_.accounts.erase(std::remove_if(batch_.accounts.begin(), batch_.accounts.end(), [&](const auto& account) {
+        return !observedFeedIds_.count(account.externalId);
+    }), batch_.accounts.end());
+    choices_.clear();
+    fill();
     emit changed();
     return true;
 }
