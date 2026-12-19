@@ -469,106 +469,332 @@ std::string lastFourDigits(const std::string& name)
 
 namespace {
 
-// The first word of the institution's name worth comparing, lower case.
-std::string institutionWord(const std::string& institution)
+enum class FeedAccountKind { Unknown, Bank, CreditCard, Investment };
+struct AccountProfile {
+    FeedAccountKind kind = FeedAccountKind::Unknown;
+    std::string subtype;
+    std::vector<std::string> words;
+};
+
+std::vector<std::string> wordsIn(const std::string& value)
 {
-    static const std::set<std::string> generic = {"the", "bank", "banks", "credit", "union", "financial", "federal", "national", "trust",
-                                                  "savings", "first", "of", "and", "card", "cards", "services", "online", "www"};
+    std::vector<std::string> result;
     std::string word;
-    for (std::size_t i = 0; i <= institution.size(); ++i) {
-        if (i < institution.size() && std::isalnum(static_cast<unsigned char>(institution[i]))) {
-            word += static_cast<char>(std::tolower(static_cast<unsigned char>(institution[i])));
+    const auto flush = [&] {
+        if (!word.empty()) {
+            result.push_back(std::move(word));
+            word.clear();
+        }
+    };
+    for (unsigned char c : value) {
+        if (std::isalnum(c)) {
+            word += static_cast<char>(std::tolower(c));
             continue;
         }
-        if (word.size() >= 3 && !generic.count(word))
-            return word;
-        word.clear();
+        flush();
     }
-    return {};
+    flush();
+    for (std::size_t i = 0; i + 1 < result.size();) {
+        if ((result[i] == "401" || result[i] == "403") && result[i + 1] == "k") {
+            result[i] += "k";
+            result.erase(result.begin() + static_cast<std::ptrdiff_t>(i + 1));
+        } else {
+            ++i;
+        }
+    }
+    return result;
+}
+
+AccountProfile profile(const std::string& name)
+{
+    AccountProfile result;
+    result.words = wordsIn(name);
+    const std::set<std::string> terms(result.words.begin(), result.words.end());
+    if (terms.count("hsa") || (terms.count("health") && terms.count("savings")) ||
+        terms.count("ira") || terms.count("roth") || terms.count("401k") ||
+        terms.count("403b") || terms.count("brokerage") || terms.count("investment") || terms.count("individual")) {
+        result.kind = FeedAccountKind::Investment;
+        if (terms.count("hsa") || (terms.count("health") && terms.count("savings"))) result.subtype = "hsa";
+        else if (terms.count("ira") || terms.count("roth")) result.subtype = "ira";
+        else if (terms.count("401k")) result.subtype = "401k";
+        else if (terms.count("403b")) result.subtype = "403b";
+    } else if (terms.count("card") || terms.count("cards") || terms.count("visa") || terms.count("mastercard") ||
+               terms.count("amex") || terms.count("credit")) {
+        result.kind = FeedAccountKind::CreditCard;
+    } else if (terms.count("checking") || terms.count("savings") || terms.count("money") || terms.count("market")) {
+        result.kind = FeedAccountKind::Bank;
+    }
+    return result;
+}
+
+AccountProfile profile(const std::string& name, const std::string& description, const std::string& kind)
+{
+    AccountProfile result = profile(name + " " + description);
+    if (kind == "investment") result.kind = FeedAccountKind::Investment;
+    else if (kind == "credit_card") result.kind = FeedAccountKind::CreditCard;
+    else if (kind == "bank" || kind == "cash") result.kind = FeedAccountKind::Bank;
+    else result.kind = FeedAccountKind::Unknown;
+    return result;
+}
+
+double editSimilarity(const std::string& a, const std::string& b)
+{
+    if (a.empty() || b.empty()) return 0;
+    std::vector<std::size_t> previous(b.size() + 1), current(b.size() + 1);
+    for (std::size_t j = 0; j <= b.size(); ++j) previous[j] = j;
+    for (std::size_t i = 1; i <= a.size(); ++i) {
+        current[0] = i;
+        for (std::size_t j = 1; j <= b.size(); ++j)
+            current[j] = std::min({current[j - 1] + 1, previous[j] + 1, previous[j - 1] + (a[i - 1] == b[j - 1] ? 0U : 1U)});
+        previous.swap(current);
+    }
+    return 1.0 - static_cast<double>(previous.back()) / static_cast<double>(std::max(a.size(), b.size()));
+}
+
+double tokenSimilarity(const std::vector<std::string>& a, const std::vector<std::string>& b)
+{
+    static const std::set<std::string> generic{"account", "the", "and", "of", "joint", "individual", "x"};
+    const auto useful = [&](const std::string& word) {
+        if (generic.count(word)) return false;
+        const auto firstDigit = std::find_if(word.begin(), word.end(), [](unsigned char c) { return std::isdigit(c); });
+        if (firstDigit == word.end()) return true;
+        if (std::all_of(firstDigit, word.end(), [](unsigned char c) { return std::isdigit(c); })) return false;
+        const std::string prefix(word.begin(), firstDigit);
+        return prefix != "x";
+    };
+    std::set<std::string> left, right;
+    for (const auto& word : a) if (useful(word)) left.insert(word);
+    for (const auto& word : b) if (useful(word)) right.insert(word);
+    if (left.empty() || right.empty()) return 0;
+    std::size_t common = 0;
+    std::set<std::string> used;
+    for (const auto& word : left) {
+        std::string match;
+        double best = 0;
+        for (const auto& other : right) {
+            if (used.count(other)) continue;
+            const double score = word == other ? 1.0
+                : (std::min(word.size(), other.size()) >= 5 ? editSimilarity(word, other) : 0.0);
+            if (score > best) { best = score; match = other; }
+        }
+        if (!match.empty() && best >= 0.8) {
+            used.insert(match);
+            ++common;
+        }
+    }
+    return static_cast<double>(common) / static_cast<double>(left.size() + right.size() - common);
+}
+
+bool sameKnownKind(FeedAccountKind feed, const std::string& accountKind)
+{
+    if (feed == FeedAccountKind::Unknown) return true;
+    if (feed == FeedAccountKind::Investment) return accountKind == "investment";
+    if (feed == FeedAccountKind::CreditCard) return accountKind == "credit_card";
+    return accountKind == "bank";
+}
+
+bool sharesTypeWord(const AccountProfile& a, const AccountProfile& b)
+{
+    static const std::set<std::string> typeWords{
+        "hsa", "ira", "roth", "401k", "403b", "brokerage", "investment", "individual",
+        "checking", "savings", "money", "market", "card", "cards", "visa", "mastercard", "amex", "credit"};
+    for (const auto& word : a.words)
+        if (typeWords.count(word) && std::find(b.words.begin(), b.words.end(), word) != b.words.end()) return true;
+    return false;
 }
 
 } // namespace
 
-std::optional<LinkSuggestion> suggestLink(Database& db, const std::string& provider, const FeedAccount& feed, Date today)
+std::vector<LinkSuggestion> suggestLinks(Database& db, const std::string& provider,
+                                         const std::vector<FeedAccount>& feeds, Date today)
 {
     constexpr int kNearDays = 5;
     const auto taken = linkedAccountIds(db, provider);
-    const std::string four = lastFourDigits(feed.name);
-    const std::string word = institutionWord(feed.institution);
-    Date balanceDay = today;
-    if (validIso(feed.balanceDate))
-        balanceDay = std::chrono::year_month_day{dayOf(feed.balanceDate)};
-
+    const auto alreadyLinked = linkedExternalIds(db, provider);
     struct Candidate {
         std::int64_t id;
+        std::string name;
         int recent;
-        bool four, balance, institution;
-        bool operator<(const Candidate& o) const
-        {
-            return std::tie(recent, four, balance, institution) < std::tie(o.recent, o.four, o.balance, o.institution);
-        }
-        bool sameEvidence(const Candidate& o) const { return !(*this < o) && !(o < *this); }
+        bool suffix, typeWord, balance, institution;
+        bool eligible;
+        double nameScore;
+        auto rank() const { return std::tie(suffix, typeWord, nameScore, recent, balance, institution); }
+        bool operator<(const Candidate& o) const { return rank() < o.rank(); }
+        bool sameEvidence(const Candidate& o) const { return rank() == o.rank(); }
     };
-    std::vector<Candidate> found;
-    auto accounts = db.prepare("SELECT id, name FROM account WHERE closed = 0 AND kind IN ('bank', 'cash', 'credit_card') ORDER BY id");
+    struct FeedCandidates {
+        AccountProfile profile;
+        std::string suffix;
+        std::vector<Candidate> candidates;
+        LinkSuggestion result;
+    };
+
+    std::vector<FeedCandidates> rows;
+    rows.reserve(feeds.size());
+    auto accounts = db.prepare("SELECT id, name, kind, description FROM account WHERE closed = 0 "
+                               "AND kind IN ('bank', 'cash', 'credit_card', 'investment') ORDER BY id");
     auto entries = db.prepare("SELECT t.date, sum(s.amount) FROM txn t JOIN split s ON s.txn_id = t.id "
                               "WHERE t.account_id = ?1 AND " + kContributes + " AND t.date >= ?2 GROUP BY t.id");
-    std::string earliest;
-    for (const auto& item : feed.items)
-        if (validIso(item.posted) && (earliest.empty() || item.posted < earliest))
-            earliest = item.posted;
-    while (accounts.step()) {
-        const std::int64_t id = accounts.integer(0);
-        if (taken.count(id))
+    for (const auto& feed : feeds) {
+        FeedCandidates row;
+        row.profile = profile(feed.name);
+        row.suffix = lastFourDigits(feed.name);
+        row.result.externalId = feed.externalId;
+        if (row.profile.kind == FeedAccountKind::Unknown) row.result.reasons.push_back("kind unknown");
+        if (alreadyLinked.count(feed.externalId)) {
+            rows.push_back(std::move(row));
             continue;
-        const std::string name = lower(accounts.text(1));
-        Candidate candidate{id, 0, false, false, false};
-        if (!earliest.empty()) {
-            // Each entry pairs with one item at most: the same amount, nearby in time.
-            std::vector<std::pair<std::chrono::sys_days, std::int64_t>> open;
-            entries.reset();
-            entries.bind(1, id).bind(2, isoDate(std::chrono::year_month_day{dayOf(earliest) - std::chrono::days{kNearDays}}));
-            while (entries.step())
-                open.emplace_back(dayOf(entries.text(0)), entries.integer(1));
-            entries.reset();
-            for (const auto& item : feed.items) {
-                if (!validIso(item.posted))
-                    continue;
-                const auto day = dayOf(item.posted);
-                const auto hit = std::find_if(open.begin(), open.end(), [&](const auto& e) {
-                    return e.second == item.amount.cents() && std::chrono::abs(e.first - day) <= std::chrono::days{kNearDays};
-                });
-                if (hit != open.end()) {
-                    ++candidate.recent;
-                    open.erase(hit);
+        }
+        Date balanceDay = today;
+        if (validIso(feed.balanceDate)) balanceDay = std::chrono::year_month_day{dayOf(feed.balanceDate)};
+
+        std::string earliest;
+        for (const auto& item : feed.items)
+            if (validIso(item.posted) && (earliest.empty() || item.posted < earliest)) earliest = item.posted;
+
+        accounts.reset();
+        while (accounts.step()) {
+            const std::int64_t id = accounts.integer(0);
+            if (taken.count(id)) continue;
+            const std::string name = accounts.text(1), accountKind = accounts.text(2), description = accounts.text(3);
+            if (!sameKnownKind(row.profile.kind, accountKind)) continue;
+            const AccountProfile accountProfile = profile(name, description, accountKind);
+            if (row.profile.kind == FeedAccountKind::Investment && !row.profile.subtype.empty() &&
+                !accountProfile.subtype.empty() && row.profile.subtype != accountProfile.subtype) continue;
+
+            Candidate candidate{id, name, 0, false, sharesTypeWord(row.profile, accountProfile), false, false, false, 0};
+            const auto accountNameFour = lastFourDigits(name);
+            const auto descriptionFour = lastFourDigits(description);
+            candidate.suffix = !row.suffix.empty() && (accountNameFour == row.suffix || descriptionFour == row.suffix);
+            const auto nameWords = wordsIn(name + " " + description);
+            candidate.nameScore = tokenSimilarity(row.profile.words, nameWords);
+            candidate.balance = feed.balance && accountBalance(db, id, balanceDay) == feed.balance->cents();
+            const auto institutionWords = wordsIn(feed.institution);
+            candidate.institution = !institutionWords.empty() && tokenSimilarity(institutionWords, nameWords) >= 0.5;
+
+            if (!earliest.empty()) {
+                std::vector<std::pair<std::chrono::sys_days, std::int64_t>> open;
+                entries.reset();
+                entries.bind(1, id).bind(2, isoDate(std::chrono::year_month_day{dayOf(earliest) - std::chrono::days{kNearDays}}));
+                while (entries.step()) open.emplace_back(dayOf(entries.text(0)), entries.integer(1));
+                entries.reset();
+                for (const auto& item : feed.items) {
+                    if (!validIso(item.posted)) continue;
+                    const auto day = dayOf(item.posted);
+                    const auto hit = std::find_if(open.begin(), open.end(), [&](const auto& entry) {
+                        return entry.second == item.amount.cents() && std::chrono::abs(entry.first - day) <= std::chrono::days{kNearDays};
+                    });
+                    if (hit != open.end()) { ++candidate.recent; open.erase(hit); }
                 }
             }
+            const bool nameMatch = candidate.typeWord || candidate.nameScore >= 0.5;
+            const bool strongNameMatch = candidate.typeWord && candidate.nameScore >= 0.8;
+            const bool supporting = candidate.recent > 0 || candidate.balance || candidate.institution;
+            candidate.eligible = candidate.suffix || strongNameMatch || (nameMatch && supporting);
+            if (candidate.eligible || nameMatch || supporting) row.candidates.push_back(std::move(candidate));
         }
-        candidate.four = !four.empty() && name.find(four) != std::string::npos;
-        candidate.balance = feed.balance && cashBalance(db, id, balanceDay) == feed.balance->cents();
-        candidate.institution = !word.empty() && name.find(word) != std::string::npos;
-        const bool enough = candidate.recent >= 2 || (candidate.four && (candidate.institution || candidate.balance)) ||
-                            (candidate.balance && candidate.institution);
-        if (enough)
-            found.push_back(candidate);
+        std::sort(row.candidates.begin(), row.candidates.end(), [](const Candidate& a, const Candidate& b) { return b < a; });
+        std::vector<const Candidate*> eligible;
+        for (const auto& candidate : row.candidates)
+            if (candidate.eligible) eligible.push_back(&candidate);
+        std::sort(eligible.begin(), eligible.end(), [](const Candidate* a, const Candidate* b) { return *b < *a; });
+        if (eligible.size() > 1 && eligible[0]->sameEvidence(*eligible[1])) {
+            row.result.reasons.push_back("two candidates");
+        } else if (!eligible.empty()) {
+            const auto& best = *eligible.front();
+            row.result.accountId = best.id;
+            if (best.suffix) row.result.reasons.push_back("last four " + row.suffix + " matches '" + best.name + "'");
+            if (best.typeWord) row.result.reasons.push_back("matching account type words");
+            else if (best.nameScore >= 0.5) row.result.reasons.push_back("similar account name words");
+            if (best.recent > 0)
+                row.result.reasons.push_back(std::to_string(best.recent) + (best.recent == 1 ? " recent amount matches" : " recent amounts match"));
+            if (best.balance) row.result.reasons.push_back("balance matches");
+            if (best.institution) row.result.reasons.push_back("same institution");
+        } else if (!row.candidates.empty()) {
+            row.result.reasons.push_back("recent amount overlap alone is not enough");
+        } else if (row.profile.kind != FeedAccountKind::Unknown) {
+            row.result.reasons.push_back("no compatible account evidence");
+        }
+        rows.push_back(std::move(row));
     }
-    if (found.empty())
-        return std::nullopt;
-    std::sort(found.begin(), found.end(), [](const Candidate& a, const Candidate& b) { return b < a; });
-    if (found.size() > 1 && found[0].sameEvidence(found[1]))
-        return std::nullopt; // Can't tell them apart: ask, don't guess.
-    const Candidate& best = found.front();
-    LinkSuggestion suggestion;
-    suggestion.accountId = best.id;
-    if (best.recent > 0)
-        suggestion.reasons.push_back(std::to_string(best.recent) + (best.recent == 1 ? " recent amount matches" : " recent amounts match"));
-    if (best.four)
-        suggestion.reasons.push_back("last four digits " + four);
-    if (best.balance)
-        suggestion.reasons.push_back("balance matches");
-    if (best.institution)
-        suggestion.reasons.push_back("same institution");
-    return suggestion;
+
+    // Resolve direct matches first. Stronger evidence wins; an exact tie stays
+    // undecided until other, clearer feed rows eliminate a candidate.
+    std::map<std::int64_t, std::vector<std::size_t>> proposals;
+    for (std::size_t i = 0; i < rows.size(); ++i)
+        if (rows[i].result.accountId) proposals[*rows[i].result.accountId].push_back(i);
+    for (const auto& [accountId, competitors] : proposals) {
+        (void)accountId;
+        if (competitors.size() < 2) continue;
+        const auto proposed = [&](std::size_t index) -> const Candidate& {
+            const auto& candidates = rows[index].candidates;
+            return *std::find_if(candidates.begin(), candidates.end(), [&](const Candidate& item) {
+                return item.id == *rows[index].result.accountId;
+            });
+        };
+        std::size_t winner = competitors.front();
+        for (const auto i : competitors)
+            if (proposed(winner) < proposed(i)) winner = i;
+        const bool tied = std::count_if(competitors.begin(), competitors.end(), [&](std::size_t i) {
+            return proposed(winner).sameEvidence(proposed(i));
+        }) > 1;
+        for (const auto i : competitors) {
+            if (i == winner && !tied) continue;
+            rows[i].result.accountId.reset();
+            rows[i].result.reasons.push_back(tied ? "two feed accounts compete for one account"
+                                                  : "another feed account has stronger evidence for this account");
+        }
+    }
+
+    std::set<std::int64_t> assigned;
+    for (const auto& row : rows)
+        if (row.result.accountId) assigned.insert(*row.result.accountId);
+    bool changed = true;
+    while (changed) {
+        changed = false;
+        std::map<std::int64_t, std::vector<std::size_t>> remainingClaims;
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            auto& row = rows[i];
+            if (row.result.accountId || alreadyLinked.count(row.result.externalId) || row.profile.kind == FeedAccountKind::Unknown)
+                continue;
+            std::vector<const Candidate*> available;
+            for (const auto& candidate : row.candidates)
+                if (!assigned.count(candidate.id) && (candidate.eligible || candidate.recent || candidate.balance || candidate.institution))
+                    available.push_back(&candidate);
+            if (available.size() == 1) remainingClaims[available.front()->id].push_back(i);
+        }
+        for (const auto& [id, claimants] : remainingClaims) {
+            if (claimants.size() != 1) continue;
+            const auto index = claimants.front();
+            const auto& candidate = *std::find_if(rows[index].candidates.begin(), rows[index].candidates.end(),
+                [&](const Candidate& item) { return item.id == id; });
+            rows[index].result.accountId = id;
+            if (std::find(rows[index].result.reasons.begin(), rows[index].result.reasons.end(), "two candidates") != rows[index].result.reasons.end())
+                rows[index].result.reasons.erase(std::remove(rows[index].result.reasons.begin(), rows[index].result.reasons.end(), "two candidates"),
+                                                 rows[index].result.reasons.end());
+            rows[index].result.reasons.push_back("only remaining compatible account");
+            if (candidate.suffix) rows[index].result.reasons.push_back("last four " + rows[index].suffix + " matches '" + candidate.name + "'");
+            if (candidate.typeWord) rows[index].result.reasons.push_back("matching account type words");
+            else if (candidate.nameScore >= 0.5) rows[index].result.reasons.push_back("similar account name words");
+            if (candidate.recent > 0)
+                rows[index].result.reasons.push_back(std::to_string(candidate.recent) + (candidate.recent == 1 ? " recent amount matches" : " recent amounts match"));
+            if (candidate.balance) rows[index].result.reasons.push_back("balance matches");
+            if (candidate.institution) rows[index].result.reasons.push_back("same institution");
+            assigned.insert(id);
+            changed = true;
+        }
+    }
+    std::vector<LinkSuggestion> results;
+    results.reserve(rows.size());
+    for (auto& row : rows) results.push_back(std::move(row.result));
+    return results;
+}
+
+std::optional<LinkSuggestion> suggestLink(Database& db, const std::string& provider, const FeedAccount& feed, Date today)
+{
+    auto results = suggestLinks(db, provider, {feed}, today);
+    if (results.empty() || !results.front().accountId) return std::nullopt;
+    return std::move(results.front());
 }
 
 void includeEarlierFeedItems(Ledger& ledger, const std::string& provider,

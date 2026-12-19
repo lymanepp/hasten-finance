@@ -10,6 +10,7 @@
 #include "core/simplefin.h"
 #include "core/sql_files.h"
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <iostream>
@@ -296,7 +297,7 @@ int main()
         core::Database db(":memory:");
         core::Ledger ledger(db);
         connections(db);
-        db.exec("INSERT INTO account(id,name,kind) VALUES (1,'Everyday','bank'),(2,'Reserve','bank'),(3,'Example Bank Savings 4242','bank'),"
+        db.exec("INSERT INTO account(id,name,kind) VALUES (1,'Everyday Checking','bank'),(2,'Reserve','bank'),(3,'Example Bank Savings 4242','bank'),"
                 "(4,'Old','bank'),(5,'Brokerage','investment')");
         db.exec("UPDATE account SET closed = 1 WHERE id = 4");
         entry(db, 1, "2026-03-10", -1250);
@@ -309,7 +310,7 @@ int main()
                                 {"3", "2026-03-18", core::Money::fromCents(-1), "c", ""}},
                                "Some Bank", core::Money::fromCents(5), "2026-03-31"};
         auto s = core::suggestLink(db, "simplefin", feed, today);
-        CHECK(s && s->accountId == 1 && s->reasons.size() == 1 && s->reasons[0] == "2 recent amounts match");
+        CHECK(s && s->accountId == 1 && std::find(s->reasons.begin(), s->reasons.end(), "2 recent amounts match") != s->reasons.end());
 
         // An amount is used once: two items with one entry is one match.
         core::FeedAccount repeated{"g", "Plain", {{"1", "2026-03-10", core::Money::fromCents(-1250), "", ""}, {"2", "2026-03-10", core::Money::fromCents(-1250), "", ""}}};
@@ -319,23 +320,23 @@ int main()
         core::FeedAccount saving{"s", "Savings x4242", {}, "Example Bank, N.A.", std::nullopt, ""};
         s = core::suggestLink(db, "simplefin", saving, today);
         CHECK(s && s->accountId == 3 && s->reasons.size() == 2);
-        // Last four alone is not enough, nor is the institution alone.
+        // An exact suffix is strong evidence even without other clues.
         saving.institution = "Other";
-        CHECK(!core::suggestLink(db, "simplefin", saving, today));
+        CHECK(core::suggestLink(db, "simplefin", saving, today)->accountId == 3);
         saving.institution = "Example Bank";
         saving.name = "Savings";
-        CHECK(!core::suggestLink(db, "simplefin", saving, today));
-        // Balance and institution together suffice; the balance is as of its date.
+        CHECK(core::suggestLink(db, "simplefin", saving, today)->accountId == 3);
+        // The bank balance is compared on its own date.
         saving.balance = core::Money::fromCents(0);
         saving.balanceDate = "2026-03-30";
         s = core::suggestLink(db, "simplefin", saving, today);
         CHECK(s && s->accountId == 3);
         saving.balance = core::Money::fromCents(1);
-        CHECK(!core::suggestLink(db, "simplefin", saving, today));
-        // Two accounts that fit equally well are not told apart.
+        CHECK(core::suggestLink(db, "simplefin", saving, today)->accountId == 3);
+        // A better name and institution match remains ahead of a weaker suffix duplicate.
         db.exec("INSERT INTO account(id,name,kind) VALUES (6,'Example Bank Savings 4242 copy','bank')");
         saving = {"s", "Savings x4242", {}, "Example Bank", std::nullopt, ""};
-        CHECK(!core::suggestLink(db, "simplefin", saving, today));
+        CHECK(core::suggestLink(db, "simplefin", saving, today)->accountId == 3);
         // Linked accounts are not offered again for the same provider.
         db.exec("DELETE FROM account WHERE id = 6");
         core::linkFeedAccounts(ledger, "simplefin", {existing("q", 3)}, today, reach);
@@ -345,6 +346,78 @@ int main()
         saving.balanceDate = "garbage";
         saving.items.push_back({"1", "nope", core::Money::fromCents(1), "", ""});
         (void)core::suggestLink(db, "other", saving, today);
+    }
+
+    // Account kind and suffix must dominate incidental balance and amount matches.
+    {
+        core::Database db(":memory:");
+        core::Ledger ledger(db);
+        connections(db);
+        db.exec("INSERT INTO account(id,name,kind,tax_treatment) VALUES "
+                "(1,'Spouse Pre-tax IRA','investment','tax_deferred'),"
+                "(2,'Partner HSA (1234)','investment','tax_free'),"
+                "(3,'Joint Checking','bank','taxable'),"
+                "(4,'Joint Brokerage','investment','taxable'),"
+                "(5,'Everyday Checking','bank','taxable'),"
+                "(6,'Savings (9999)','bank','taxable'),"
+                "(7,'Cedar Grove Checking','bank','taxable')");
+        entry(db, 1, "2026-03-20", 5000);
+        entry(db, 2, "2026-03-20", 5000); // The IRA's matching balance must not beat the HSA suffix.
+        entry(db, 3, "2026-03-10", -1250);
+        entry(db, 3, "2026-03-12", -999); // Amount overlap must not make Checking a brokerage.
+        entry(db, 5, "2026-03-10", -200);
+        entry(db, 5, "2026-03-12", -300);
+
+        core::FeedAccount hsa{"hsa", "Health Savings Account (1234)", {}, "Fidelity", core::Money::fromCents(5000), "2026-03-31"};
+        auto suggestion = core::suggestLink(db, "simplefin", hsa, today);
+        CHECK(suggestion && suggestion->accountId == 2);
+
+        core::FeedAccount brokerage{"brokerage", "Joint Brokerage (5678)",
+            {{"a", "2026-03-10", core::Money::fromCents(-1250), "", ""},
+             {"b", "2026-03-12", core::Money::fromCents(-999), "", ""}}};
+        suggestion = core::suggestLink(db, "simplefin", brokerage, today);
+        CHECK(suggestion && suggestion->accountId == 4);
+
+        core::FeedAccount investment{"investment", "Retirement Brokerage",
+            {{"a", "2026-03-10", core::Money::fromCents(-200), "", ""},
+             {"b", "2026-03-12", core::Money::fromCents(-300), "", ""}}};
+        CHECK(!core::suggestLink(db, "simplefin", investment, today));
+
+        core::FeedAccount suffix{"suffix", "Checking (9999)",
+            {{"a", "2026-03-10", core::Money::fromCents(-200), "", ""},
+             {"b", "2026-03-12", core::Money::fromCents(-300), "", ""}}};
+        suggestion = core::suggestLink(db, "simplefin", suffix, today);
+        CHECK(suggestion && suggestion->accountId == 6);
+
+        core::FeedAccount sameName{"same", "Everyday Checking x1111", {}};
+        suggestion = core::suggestLink(db, "simplefin", sameName, today);
+        CHECK(suggestion && suggestion->accountId == 5);
+
+        core::FeedAccount typo{"typo", "Cedar Groves Checking", {}};
+        suggestion = core::suggestLink(db, "simplefin", typo, today);
+        CHECK(suggestion && suggestion->accountId == 7);
+    }
+
+    // Ambiguity can resolve by elimination after clearer feed accounts claim their matches.
+    {
+        core::Database db(":memory:");
+        core::Ledger ledger(db);
+        connections(db);
+        db.exec("INSERT INTO account(id,name,kind) VALUES "
+                "(1,'Checking (1111)','bank'),(2,'Savings (2222)','bank'),(3,'Savings (3333)','bank')");
+        entry(db, 2, "2026-03-10", -100);
+        entry(db, 3, "2026-03-10", -100);
+        core::FeedAccount ambiguous{"ambiguous", "Savings", {{"x", "2026-03-10", core::Money::fromCents(-100), "", ""}}};
+        auto one = core::suggestLinks(db, "simplefin", {ambiguous}, today);
+        CHECK(one.size() == 1 && !one[0].accountId &&
+              std::find(one[0].reasons.begin(), one[0].reasons.end(), "two candidates") != one[0].reasons.end());
+
+        core::FeedAccount checking{"checking", "Checking (1111)", {}};
+        core::FeedAccount savings{"savings", "Savings (2222)", {}};
+        const auto all = core::suggestLinks(db, "simplefin", {ambiguous, checking, savings}, today);
+        CHECK(all.size() == 3 && all[0].accountId == 3 && all[1].accountId == 1 && all[2].accountId == 2);
+        CHECK(std::find(all[0].reasons.begin(), all[0].reasons.end(), "only remaining compatible account") != all[0].reasons.end());
+        CHECK(*all[0].accountId != *all[1].accountId && *all[0].accountId != *all[2].accountId && *all[1].accountId != *all[2].accountId);
     }
 
     // Storing a download, live or from saved answers, reports the new accounts.

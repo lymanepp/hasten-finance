@@ -3353,10 +3353,10 @@ private slots:
         core::createLedger(QFileInfo(path).filesystemAbsoluteFilePath());
         core::Database db(path.toStdString());
         core::Ledger ledger(db);
-        db.exec("INSERT INTO account(id,name,kind) VALUES (1,'Checking','bank'),(2,'Savings','bank');"
+        db.exec("INSERT INTO account(id,name,kind) VALUES (1,'Everyday Checking','bank'),(2,'Savings','bank');"
                 "INSERT INTO feed_connection(id,kind,credential_name,created) VALUES ('simplefin','simplefin','Hasten/SimpleFIN','2026-01-01T00:00:00Z');"
                 "INSERT INTO feed_sync VALUES ('simplefin',strftime('%Y-%m-%dT%H:%M:%SZ','now'))");
-        core::FeedBatch batch{"simplefin", {{"a", "Everyday x1111", {}, "Some Bank", core::Money::fromCents(1000), ""},
+        core::FeedBatch batch{"simplefin", {{"a", "Everyday Checking x1111", {}, "Some Bank", core::Money::fromCents(1000), ""},
                                             {"b", "Rainy day x2222", {}, "Some Bank", core::Money::fromCents(2000), ""},
                                             {"c", "Card x3333", {}, "Some Bank", core::Money::fromCents(-300), ""}},
                               {}};
@@ -3394,6 +3394,10 @@ private slots:
             QVERIFY(a && b && comboFor(dialog, "c"));
             QCOMPARE(a->currentIndex(), 0); // Nothing is chosen for the person
             QCOMPARE(a->itemText(0), QStringLiteral("Decide later"));
+            QVERIFY2(dialog.findChild<QLabel*>(QStringLiteral("suggestion-a"))->text().startsWith(QStringLiteral("Everyday Checking (")),
+                     qPrintable(dialog.findChild<QLabel*>(QStringLiteral("suggestion-a"))->text()));
+            QCOMPARE(b->currentIndex(), 0);
+            QVERIFY(dialog.findChild<QLabel*>(QStringLiteral("suggestion-b"))->text().contains(QStringLiteral("kind unknown")));
             QCOMPARE(QApplication::focusWidget(), a);
             QTest::keyClick(a, Qt::Key_Down); // Ignore
             QTest::keyClick(a, Qt::Key_Down); // Create new account
@@ -3408,7 +3412,7 @@ private slots:
             QCOMPARE(dialog.result(), static_cast<int>(QDialog::Accepted));
         }
         QCOMPARE(links(), 2);
-        QCOMPARE(db.queryInt("SELECT count(*) FROM account WHERE name='Everyday x1111'"), 1);
+        QCOMPARE(db.queryInt("SELECT count(*) FROM account WHERE name='Everyday Checking x1111'"), 1);
         QCOMPARE(db.queryInt("SELECT count(*) FROM feed_link WHERE external_account_id='c'"), 0); // Left for later
         QCOMPARE(db.queryInt("SELECT count(*) FROM feed_account_ignore"), 0);
         // One step takes back both links and the new account.
@@ -3462,7 +3466,7 @@ private slots:
             QVERIFY(dialog.isVisible()); // Still there to choose again
             QCOMPARE(links(), 0);
             QCOMPARE(db.queryInt("SELECT count(*) FROM account"), 2);
-            QVERIFY(pick(comboFor(dialog, "b"), QStringLiteral("Link to Checking")));
+            QVERIFY(pick(comboFor(dialog, "b"), QStringLiteral("Link to Everyday Checking")));
             dialog.findChild<QPushButton*>(QStringLiteral("saveLinks"))->click();
             QCOMPARE(links(), 2);
         }
@@ -3481,10 +3485,10 @@ private slots:
             QVERIFY(show->isChecked());
             QVERIFY(comboFor(dialog, "b"));
             QCOMPARE(comboFor(dialog, "b")->itemText(0), QStringLiteral("Keep ignored"));
-            QVERIFY(pick(comboFor(dialog, "a"), QStringLiteral("Link to Checking"))); // Kept across the refill
+            QVERIFY(pick(comboFor(dialog, "a"), QStringLiteral("Link to Everyday Checking"))); // Kept across the refill
             show->setChecked(false);
             show->setChecked(true);
-            QCOMPARE(comboFor(dialog, "a")->currentText(), QStringLiteral("Link to Checking"));
+            QVERIFY(comboFor(dialog, "a")->currentText().startsWith(QStringLiteral("Link to Everyday Checking")));
             QVERIFY(pick(comboFor(dialog, "b"), QStringLiteral("Link to Savings")));
             dialog.findChild<QPushButton*>(QStringLiteral("saveLinks"))->click();
             QCOMPARE(db.queryInt("SELECT count(*) FROM feed_account_ignore"), 0);

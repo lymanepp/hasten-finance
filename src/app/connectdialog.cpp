@@ -124,6 +124,14 @@ void ConnectAccountsDialog::fill()
     while (accounts.step())
         if (!taken.count(accounts.integer(0)))
             open.emplace_back(accounts.integer(0), text(accounts.text(1)));
+    std::vector<core::FeedAccount> suggestible;
+    for (const auto& feed : batch_.accounts)
+        if (!linked.count(feed.externalId) && (!ignored.count(feed.externalId) || showIgnored_->isChecked()))
+            suggestible.push_back(feed);
+    const auto suggestionRows = core::suggestLinks(db, batch_.provider, suggestible, today);
+    std::map<std::string, core::LinkSuggestion> suggestionsById;
+    for (const auto& suggestion : suggestionRows)
+        suggestionsById.emplace(suggestion.externalId, suggestion);
 
     int shown = 0;
     for (const auto& feed : batch_.accounts) {
@@ -169,7 +177,9 @@ void ConnectAccountsDialog::fill()
             continue;
         ++row;
         ++shown;
-        const auto suggestion = wasIgnored ? std::nullopt : core::suggestLink(db, batch_.provider, feed, today);
+        const auto foundSuggestion = suggestionsById.find(feed.externalId);
+        const auto suggestion = wasIgnored || foundSuggestion == suggestionsById.end()
+            ? std::optional<core::LinkSuggestion>{} : foundSuggestion->second;
         grid_->addWidget(new QLabel(text(feed.institution)), row, 0);
         grid_->addWidget(new QLabel(text(feed.name)), row, 1);
         grid_->addWidget(new QLabel(text(core::lastFourDigits(feed.name))), row, 2);
@@ -181,11 +191,16 @@ void ConnectAccountsDialog::fill()
         if (suggestion) {
             for (const auto& reason : suggestion->reasons)
                 why += (why.isEmpty() ? QString() : QStringLiteral(", ")) + text(reason);
-            for (const auto& [id, name] : open)
-                if (id == suggestion->accountId)
-                    suggestedName = name;
+            if (suggestion->accountId)
+                for (const auto& [id, name] : open)
+                    if (id == *suggestion->accountId)
+                        suggestedName = name;
         }
-        grid_->addWidget(new QLabel(suggestion ? tr("%1 (%2)").arg(suggestedName, why) : QString()), row, 4);
+        const QString evidence = !suggestion ? QString() : suggestion->accountId
+            ? tr("%1 (%2)").arg(suggestedName, why) : tr("Decide later (%1)").arg(why);
+        auto* suggestionLabel = new QLabel(evidence);
+        suggestionLabel->setObjectName(QStringLiteral("suggestion-%1").arg(text(feed.externalId)));
+        grid_->addWidget(suggestionLabel, row, 4);
 
         auto* combo = new QComboBox;
         combo->setObjectName(QStringLiteral("choice-%1").arg(text(feed.externalId)));
@@ -198,10 +213,10 @@ void ConnectAccountsDialog::fill()
         if (!wasIgnored)
             add(tr("Ignore this account"), 1, 0);
         add(tr("Create new account “%1”").arg(text(feed.name)), 2, 0);
-        if (suggestion)
-            add(tr("Link to %1 (suggested)").arg(suggestedName), 3, suggestion->accountId);
+        if (suggestion && suggestion->accountId)
+            add(tr("Link to %1 (suggested)").arg(suggestedName), 3, *suggestion->accountId);
         for (const auto& [id, name] : open)
-            if (!suggestion || id != suggestion->accountId)
+            if (!suggestion || !suggestion->accountId || id != *suggestion->accountId)
                 add(tr("Link to %1").arg(name), 3, id);
         // Back to what was chosen before a refill. A suggestion is never chosen for the person.
         if (const auto chosen = choices_.find(feed.externalId); chosen != choices_.end()) {
