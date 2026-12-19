@@ -176,9 +176,12 @@ std::set<std::int64_t> linkedAccountIds(Database& db, const std::string& provide
 // A guess at which Hasten account a feed account feeds, with the evidence
 // in decision 9's order. Never linked without the person's choice.
 struct LinkSuggestion {
-    std::int64_t accountId = 0;
+    std::string externalId;
+    std::optional<std::int64_t> accountId;
     std::vector<std::string> reasons; // For display: "5 recent amounts match", ...
 };
+std::vector<LinkSuggestion> suggestLinks(Database& db, const std::string& provider,
+                                         const std::vector<FeedAccount>& accounts, Date today);
 std::optional<LinkSuggestion> suggestLink(Database& db, const std::string& provider, const FeedAccount& account,
                                           Date today);
 
