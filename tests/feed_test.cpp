@@ -26,7 +26,7 @@ int main()
     core::Database db(":memory:");
     core::openSchema(db);
     db.exec("INSERT INTO account(id,name,kind) VALUES (1,'Checking','bank'),(2,'Savings','bank')");
-    db.exec("INSERT INTO feed_link VALUES ('one','a',1,'2026-01-01'),('one','b',2,'2026-01-01'),"
+    db.exec("INSERT INTO feed_link(provider,external_account_id,account_id,start_date) VALUES ('one','a',1,'2026-01-01'),('one','b',2,'2026-01-01'),"
             "('two','a',1,'2026-01-01'),('two','b',2,'2026-01-01')");
     const auto download = [&](core::FeedProvider& provider) {
         const auto day = std::chrono::year{2026}/1/1;
@@ -52,7 +52,7 @@ int main()
     // Start dates: items posted before a link's start date are skipped, and
     // the first day itself is kept. Unlinked accounts stay out.
     db.exec("DELETE FROM feed_item; DELETE FROM feed_link");
-    db.exec("INSERT INTO feed_link VALUES ('one','a',1,'2026-01-02'),('one','b',2,'2026-01-01')");
+    db.exec("INSERT INTO feed_link(provider,external_account_id,account_id,start_date) VALUES ('one','a',1,'2026-01-02'),('one','b',2,'2026-01-01')");
     core::FeedBatch batch2{"one", {{"a", "Checking", {{"1", "2026-01-01", core::Money::fromCents(-1), "early", "r"},
                                                       {"2", "2026-01-02", core::Money::fromCents(-2), "first day", "r"},
                                                       {"3", "2026-02-01", core::Money::fromCents(-3), "later", "r"}}},

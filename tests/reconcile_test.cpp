@@ -118,7 +118,7 @@ void laterAndDownload()
     Fixture f;
     CHECK(core::openReconcile(f.db,1).candidates.size()==2);
     f.ledger.write([](auto& d){
-        d.exec("INSERT INTO feed_link VALUES('p','a',1,'2026-01-02');"
+        d.exec("INSERT INTO feed_link(provider,external_account_id,account_id,start_date) VALUES('p','a',1,'2026-01-02');"
                "INSERT INTO feed_item(account_id,provider,provider_txn_id,posted,amount,description,raw) "
                "VALUES(1,'p','x','2026-01-04',-10,'Download','raw');"
                "INSERT INTO feed_balance VALUES('p','a','2026-01-31',850)");
@@ -157,7 +157,7 @@ void bankBalanceAmountsAndTiming()
 {
     Fixture f;
     f.ledger.write([](auto& db) {
-        db.exec("INSERT INTO feed_link VALUES('p','card',1,'2025-01-01');"
+        db.exec("INSERT INTO feed_link(provider,external_account_id,account_id,start_date) VALUES('p','card',1,'2025-01-01');"
                 "INSERT INTO feed_balance VALUES('p','card','2026-01-31',740)");
         const std::vector<std::string> dates{
             "2025-03-01", "2025-04-01", "2025-05-01", "2025-06-01", "2025-07-01", "2025-08-01",
@@ -179,7 +179,7 @@ void bankBalanceAmountsAndTiming()
 
     Fixture early;
     early.ledger.write([](auto& db) {
-        db.exec("INSERT INTO feed_link VALUES('p','card',1,'2025-01-01');"
+        db.exec("INSERT INTO feed_link(provider,external_account_id,account_id,start_date) VALUES('p','card',1,'2025-01-01');"
                 "INSERT INTO feed_balance VALUES('p','card','2026-01-31',840);"
                 "INSERT INTO txn(id,account_id,date,payee,cleared) VALUES(6,1,'2026-02-01','Latest payment',0);"
                 "INSERT INTO split(txn_id,seq,amount) VALUES(6,0,-10);"
@@ -199,7 +199,7 @@ void bankBalanceAmountsAndTiming()
 
     Fixture late;
     late.ledger.write([](auto& db) {
-        db.exec("INSERT INTO feed_link VALUES('p','card',1,'2025-01-01');"
+        db.exec("INSERT INTO feed_link(provider,external_account_id,account_id,start_date) VALUES('p','card',1,'2025-01-01');"
                 "INSERT INTO feed_balance VALUES('p','card','2026-01-31',850);"
                 "INSERT INTO txn(id,account_id,date,payee,cleared) VALUES(6,1,'2026-01-30','Late posting',0);"
                 "INSERT INTO split(txn_id,seq,amount) VALUES(6,0,-10);"

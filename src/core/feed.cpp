@@ -374,7 +374,11 @@ void changeFeedLink(Ledger& ledger, const std::string& provider, const std::stri
             return;
         }
         const auto newId = replacementExternalId.value_or(externalId);
-        db.prepare("UPDATE feed_link SET external_account_id=?1,account_id=?2 WHERE provider=?3 AND external_account_id=?4")
+        db.prepare("UPDATE feed_link SET external_account_id=?1,account_id=?2,"
+                   "replaced_external_ids=CASE WHEN ?1<>external_account_id AND NOT EXISTS("
+                   "SELECT 1 FROM json_each(replaced_external_ids) WHERE value=external_account_id) "
+                   "THEN json_insert(replaced_external_ids,'$[#]',external_account_id) "
+                   "ELSE replaced_external_ids END WHERE provider=?3 AND external_account_id=?4")
             .bind(1, newId).bind(2, *destinationAccountId).bind(3, provider).bind(4, externalId).run();
         if (db.changes() != 1) throw std::invalid_argument("This feed account is no longer linked.");
         db.prepare("DELETE FROM feed_account_ignore WHERE provider=?1 AND external_account_id=?2")

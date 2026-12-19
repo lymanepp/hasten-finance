@@ -4543,7 +4543,7 @@ private slots:
             ledger.write([](auto& d) {
                 d.exec(R"(
                     INSERT INTO account(id,name,kind) VALUES(1,'Checking','bank'),(2,'Visa','credit_card');
-                    INSERT INTO feed_link VALUES('p','A',1,'2025-01-01'),('p','B',2,'2025-01-01');
+                    INSERT INTO feed_link(provider,external_account_id,account_id,start_date) VALUES('p','A',1,'2025-01-01'),('p','B',2,'2025-01-01');
                     INSERT INTO feed_item(id,account_id,provider,provider_txn_id,posted,amount,description,raw)
                       VALUES(1,1,'p','a','2026-01-01',-300,'Debit','raw'),
                             (2,2,'p','b','2026-01-03',300,'Payment','raw');
@@ -4602,7 +4602,7 @@ private slots:
                 INSERT INTO txn(id,account_id,date,payee,cleared) VALUES
                     (1,1,'2026-01-01','Opening',2),(2,1,'2026-01-15','Market',0);
                 INSERT INTO split(id,txn_id,seq,amount) VALUES(1,1,0,1000),(2,2,0,-150);
-                INSERT INTO feed_link VALUES('p','a',1,'2026-01-01');
+                INSERT INTO feed_link(provider,external_account_id,account_id,start_date) VALUES('p','a',1,'2026-01-01');
             )");
         },core::Ledger::Mode::Bulk);
         MainWindow window;
@@ -4898,7 +4898,7 @@ private slots:
             core::Ledger ledger(db);
             db.exec("INSERT INTO account(id,name,kind) VALUES (1,'Checking','bank')");
             db.exec("INSERT INTO feed_connection(id,kind,credential_name,created) VALUES ('simplefin','simplefin','Hasten/SimpleFIN','2026-01-01T00:00:00Z');"
-                    "INSERT INTO feed_link VALUES ('simplefin','a',1,'2026-01-01');"
+                    "INSERT INTO feed_link(provider,external_account_id,account_id,start_date) VALUES ('simplefin','a',1,'2026-01-01');"
                     "INSERT INTO feed_sync(provider,last_download) VALUES ('simplefin',strftime('%Y-%m-%dT%H:%M:%SZ','now'))");
         }
         QString unexpected;

@@ -320,7 +320,7 @@ int main()
             db.exec("PRAGMA user_version=7");
             db.exec("PRAGMA application_id=" + std::to_string(0x4873746e));
             db.exec("INSERT INTO account(id,name,kind) VALUES (1,'Checking','bank');"
-                    "INSERT INTO feed_link VALUES ('simplefin','a',1,'2026-01-01')");
+                    "INSERT INTO feed_link(provider,external_account_id,account_id,start_date) VALUES ('simplefin','a',1,'2026-01-01')");
         }
         {
             core::Database db(path);

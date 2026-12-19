@@ -28,7 +28,7 @@ struct Book {
     {
         db.exec("INSERT INTO account(id,name,kind) VALUES(1,'Home','bank'),(2,'Savings','bank');"
                 "INSERT INTO feed_connection(id,kind,credential_name,created) VALUES('p','simplefin','test','2026-01-01T00:00:00Z');"
-                "INSERT INTO feed_link VALUES('p','A',1,'2026-01-01')");
+                "INSERT INTO feed_link(provider,external_account_id,account_id,start_date) VALUES('p','A',1,'2026-01-01')");
         core::storeDownload(db, batch);
     }
     void learn()
@@ -153,7 +153,7 @@ void overlap()
         b.learn();
         if (!scenario) {
             b.db.exec("INSERT INTO feed_connection(id,kind,credential_name,created,name) VALUES('q','simplefin','second','2026-01-02T00:00:00Z','Second');"
-                      "INSERT INTO feed_link VALUES('q','A',1,'2026-01-01')");
+                      "INSERT INTO feed_link(provider,external_account_id,account_id,start_date) VALUES('q','A',1,'2026-01-01')");
             b.batch.provider = "q";
         } else {
             if (scenario == 2) {

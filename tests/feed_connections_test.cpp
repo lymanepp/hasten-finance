@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "core/database.h"
+#include "core/download.h"
 #include "core/feed.h"
 #include "core/history.h"
 #include "core/import_file.h"
@@ -35,7 +36,10 @@ int main()
         {
             core::Database oldDb(core::utf8Path(historyMigrationPath));
             core::Ledger oldLedger(oldDb);
-            oldDb.exec("DROP INDEX feed_connection_name_unique; "
+            oldDb.exec("DROP TRIGGER feed_link_log_delete; DROP TRIGGER feed_link_log_insert; "
+                       "DROP TRIGGER feed_link_log_update; DROP TRIGGER feed_link_move_pending_update; "
+                       "DROP TRIGGER feed_link_move_pending_insert; ALTER TABLE feed_link DROP COLUMN replaced_external_ids; "
+                       "DROP INDEX feed_connection_name_unique; "
                        "ALTER TABLE feed_account_snapshot DROP COLUMN account_generation; "
                        "ALTER TABLE feed_sync DROP COLUMN account_list_complete; "
                        "ALTER TABLE feed_sync DROP COLUMN account_generation");
@@ -57,12 +61,74 @@ int main()
             if (entry.path().filename().string().rfind(historyMigrationPath.filename().string(), 0) == 0)
                 std::filesystem::remove(entry.path());
 
+        {
+            core::Database linkDb(":memory:");
+            core::Ledger linkLedger(linkDb);
+            core::FeedConnection connection{"simplefin:link-scope", "simplefin", "cred:link-scope", "Link scope"};
+            core::addFeedConnection(linkLedger, connection);
+            linkDb.exec("INSERT INTO account(id,name,kind) VALUES"
+                        "(1,'First checking','bank'),(2,'Second checking','bank'),(3,'Third checking','bank')");
+            const auto today = 2026y/December/10;
+            const auto reach = 2026y/September/12;
+            core::linkFeedAccounts(linkLedger, connection.id,
+                {{"old-a", "Old account A", core::LinkChoice::Kind::Existing, 1, {}}}, today, reach);
+            CHECK(core::storeFeed(linkDb, {connection.id, {
+                {"old-a", "Old account A", {{"item-a", "2026-12-01", core::Money::fromCents(-100), "A purchase", "{}"}}}
+            }}) == 1);
+            core::changeFeedLink(linkLedger, connection.id, "old-a", std::nullopt);
+            core::linkFeedAccounts(linkLedger, connection.id,
+                {{"current-b", "Current account B", core::LinkChoice::Kind::Existing, 1, {}}}, today, reach);
+            CHECK(core::storeFeed(linkDb, {connection.id, {
+                {"current-b", "Current account B", {{"item-b", "2026-12-02", core::Money::fromCents(-200), "B purchase", "{}"}}}
+            }}) == 1);
+
+            core::changeFeedLink(linkLedger, connection.id, "current-b", 2);
+            CHECK(linkDb.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='item-a'") == 1);
+            CHECK(linkDb.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='item-b'") == 2);
+            CHECK(linkDb.queryInt("SELECT count(*) FROM feed_link_pending_origin") == 1);
+            core::undo(linkLedger);
+            CHECK(linkDb.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='item-a'") == 1);
+            CHECK(linkDb.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='item-b'") == 1);
+            core::redo(linkLedger);
+            CHECK(linkDb.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='item-a'") == 1);
+            CHECK(linkDb.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='item-b'") == 2);
+
+            core::changeFeedLink(linkLedger, connection.id, "current-b", 3);
+            CHECK(linkDb.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='item-a'") == 1);
+            CHECK(linkDb.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='item-b'") == 3);
+            CHECK(linkDb.queryInt("SELECT count(*) FROM feed_link_pending_origin") == 1);
+            core::undo(linkLedger);
+            CHECK(linkDb.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='item-b'") == 2);
+            core::redo(linkLedger);
+            CHECK(linkDb.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='item-b'") == 3);
+            CHECK(linkDb.queryInt("SELECT count(*) FROM feed_link_pending_origin") == 1);
+
+            CHECK(core::storeFeed(linkDb, {connection.id, {
+                {"current-b", "Current account B", {
+                    {"item-c", "2026-12-03", core::Money::fromCents(-300), "B accepted", "{}"},
+                    {"item-d", "2026-12-04", core::Money::fromCents(-400), "B ignored", "{}"}
+                }}
+            }}) == 2);
+            core::changeFeedLink(linkLedger, connection.id, "current-b", 2);
+            const auto itemC = linkDb.queryInt("SELECT id FROM feed_item WHERE provider_txn_id='item-c'");
+            const auto itemD = linkDb.queryInt("SELECT id FROM feed_item WHERE provider_txn_id='item-d'");
+            CHECK(linkDb.queryInt("SELECT count(*) FROM feed_link_pending_origin") == 3);
+            core::accept(linkLedger, itemC);
+            core::ignore(linkLedger, itemD);
+            CHECK(linkDb.queryInt("SELECT count(*) FROM feed_link_pending_origin") == 1);
+            core::changeFeedLink(linkLedger, connection.id, "current-b", std::nullopt);
+            CHECK(linkDb.queryInt("SELECT count(*) FROM feed_link_pending_origin") == 0);
+        }
+
         const auto migrationPath = std::filesystem::temp_directory_path() / "hasten-connection-names.hasten";
         std::filesystem::remove(migrationPath);
         {
             core::Database oldDb(core::utf8Path(migrationPath));
             core::Ledger oldLedger(oldDb);
-            oldDb.exec("DROP INDEX feed_connection_name_unique; "
+            oldDb.exec("DROP TRIGGER feed_link_log_delete; DROP TRIGGER feed_link_log_insert; "
+                       "DROP TRIGGER feed_link_log_update; DROP TRIGGER feed_link_move_pending_update; "
+                       "DROP TRIGGER feed_link_move_pending_insert; ALTER TABLE feed_link DROP COLUMN replaced_external_ids; "
+                       "DROP INDEX feed_connection_name_unique; "
                        "ALTER TABLE feed_account_snapshot DROP COLUMN account_generation; "
                        "ALTER TABLE feed_sync DROP COLUMN account_list_complete; "
                        "ALTER TABLE feed_sync DROP COLUMN account_generation");
