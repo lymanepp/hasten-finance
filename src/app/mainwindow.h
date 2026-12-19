@@ -115,7 +115,8 @@ private:
     // Feeds (phase 4, step 3). Downloading is fetch, then store, then the
     // notice about new accounts; the notice is a label in the status bar, never a box.
     void connectSimpleFin();
-    void openConnections(const std::string& provider = {}, bool newAccountsOnly = false);
+    void openConnections(const std::string& provider = {}, bool newAccountsOnly = false,
+                         const std::string& externalAccountId = {});
     bool blockedByFeed();
     void downloadNow(bool thenReview, bool older = false, const std::vector<std::string>& only = {},
                      std::optional<core::Date> from = {});

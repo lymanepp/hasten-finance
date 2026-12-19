@@ -26,6 +26,9 @@ public:
     void refresh();
     void setBusy(bool busy);
     void showNewAccounts(const std::string& provider);
+    void showFeedAccount(const std::string& provider, const std::string& externalAccountId);
+    static QString formatStatus(const core::FeedConnection& connection, core::FeedFailure failure,
+                                const CredentialCheck& credentialCheck);
 
 signals:
     void addRequested();

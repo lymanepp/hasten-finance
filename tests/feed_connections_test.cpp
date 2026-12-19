@@ -68,6 +68,16 @@ int main()
              {"undecided", "Travel Savings", core::LinkChoice::Kind::Skip, 0, {}}},
             today, reach) == 1);
 
+        const auto details = core::feedAccountDownloadInfos(db, 1);
+        CHECK(details.size() == 1 && details.front().connection.id == first.id &&
+              details.front().connection.name == "Main checking");
+        CHECK(details.front().externalAccountName == "Everyday Checking" &&
+              details.front().externalAccountId == "linked");
+        CHECK(details.front().startDate == "2026-09-04" &&
+              details.front().lastDownload == "2026-12-02T04:05:06Z");
+        CHECK(details.front().connection.active && details.front().lastFailure == core::FeedFailure::None);
+        CHECK(core::feedAccountDownloadInfos(db, 2).empty());
+
         auto summary = info(db, first.id);
         CHECK(summary.linked == 1 && summary.ignored == 1 && summary.undecided == 1);
         const auto accounts = core::savedFeedAccounts(db, first.id);
@@ -232,6 +242,14 @@ int main()
         CHECK(info(db, second.id).connection.name == "Travel" && info(db, second.id).connection.active);
         core::disconnectFeed(ledger, second, [](const auto&) {});
         CHECK(!info(db, second.id).connection.active);
+        ledger.write([](core::Database& file) {
+            file.exec("INSERT INTO account(id,name,kind) VALUES(9,'Legacy linked account','bank')");
+            file.exec("INSERT INTO feed_link(provider,external_account_id,account_id,start_date) "
+                      "VALUES('simplefin:closed','legacy-account',9,'2026-01-01')");
+        });
+        const auto legacyDetails = core::feedAccountDownloadInfos(db, 9);
+        CHECK(legacyDetails.size() == 1 && legacyDetails.front().externalAccountName.empty() &&
+              !legacyDetails.front().connection.active);
         CHECK(core::feedConnections(db).size() == 5);
         CHECK(ledger.violations().empty());
     } catch (const std::exception& error) {

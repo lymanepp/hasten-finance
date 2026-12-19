@@ -16,6 +16,7 @@
 
 #include <functional>
 #include <memory>
+#include <thread>
 #include <QAction>
 #include <QApplication>
 #include <QClipboard>
@@ -23,6 +24,7 @@
 #include <QComboBox>
 #include <QCompleter>
 #include <QDate>
+#include <QDateTime>
 #include <QDateEdit>
 #include <QDir>
 #include <QInputDialog>
@@ -296,6 +298,118 @@ private slots:
         emit tree->customContextMenuRequested(tree->visualItemRect(heading).center());
         QCoreApplication::processEvents();
         QVERIFY(!shown);
+    }
+
+    void accountDownloadDetails()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto path = dir.filePath(QStringLiteral("AccountDownloads.hasten"));
+        core::createLedger(QFileInfo(path).filesystemAbsoluteFilePath());
+        const core::FeedConnection connection{"simplefin:details", "simplefin", "Hasten/details", "Everyday", true};
+        const auto downloadedAt = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
+        {
+            core::Database db(path.toStdString());
+            core::Ledger ledger(db);
+            db.exec("INSERT INTO account(id,name,kind) VALUES(1,'Checking','bank'),(2,'Savings','bank')");
+            core::addFeedConnection(ledger, connection, std::chrono::sys_days{std::chrono::year{2026}/12/1});
+            const core::FeedBatch batch{connection.id, {
+                {"primary", "Everyday Checking 1111222233331234", {}, "Example Credit Union",
+                 core::Money::fromCents(120000), "2026-12-18"},
+                {"other", "Other Savings", {}, "Example Credit Union", std::nullopt, {}}
+            }};
+            core::storeDownload(db, batch, downloadedAt);
+            core::linkFeedAccounts(ledger, connection.id,
+                {{"primary", "Everyday Checking 1111222233331234", core::LinkChoice::Kind::Existing, 1, {}}},
+                std::chrono::year{2026}/12/19, std::chrono::year{2026}/9/21);
+        }
+
+        const auto detailFor = [](MainWindow& window, const QString& name) -> QPointer<AccountDialog> {
+            auto* tree = window.findChild<QTreeWidget*>();
+            const auto found = tree->findItems(name, Qt::MatchExactly | Qt::MatchRecursive);
+            if (found.size() != 1) return {};
+            QPointer<AccountDialog> result;
+            QTimer::singleShot(0, [&] {
+                if (auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget()))
+                    for (auto* action : menu->actions())
+                        if (action->objectName() == QStringLiteral("accountDetails")) {
+                            action->trigger();
+                            menu->close();
+                            result = window.findChild<AccountDialog*>();
+                            break;
+                        }
+            });
+            emit tree->customContextMenuRequested(tree->visualItemRect(found.first()).center());
+            return result;
+        };
+        const auto field = [](AccountDialog* dialog, const char* name) {
+            auto* label = dialog->findChild<QLabel*>(QString::fromLatin1(name));
+            return label ? label->text() : QStringLiteral("(missing)");
+        };
+
+        {
+            MainWindow window;
+        FeedServices services;
+        services.credentialState = [](const core::FeedConnection&) -> FeedCredentialState {
+            std::this_thread::sleep_for(std::chrono::milliseconds{500});
+            throw std::runtime_error("simulated credential error");
+        };
+        window.setFeedServices(std::move(services));
+            QVERIFY(window.openLedger(path));
+            window.show();
+            QVERIFY(QTest::qWaitForWindowExposed(&window));
+            auto linked = detailFor(window, QStringLiteral("Checking"));
+            QVERIFY(linked);
+            QCOMPARE(field(linked, "detailConnectionName"), QStringLiteral("Everyday"));
+            QCOMPARE(field(linked, "detailDownloadStatus"), QStringLiteral("Checking credential…"));
+            QTRY_COMPARE(field(linked, "detailDownloadStatus"), QStringLiteral("Credential unavailable"));
+            QVERIFY(!field(linked, "detailFeedAccount").contains(QStringLiteral("111122223333")));
+            QVERIFY(field(linked, "detailFeedAccount").endsWith(QStringLiteral("1234")));
+            QVERIFY(!field(linked, "detailLinkStart").isEmpty());
+            QCOMPARE(field(linked, "detailLastDownload"), QDateTime::fromSecsSinceEpoch(
+                downloadedAt.time_since_epoch().count()).toUTC().toString(QStringLiteral("yyyy-MM-dd HH:mm 'UTC'")));
+            linked->findChild<QPushButton*>(QStringLiteral("openFeedConnection"))->click();
+            auto* connections = window.findChild<ConnectionsDialog*>(QStringLiteral("connectionsWindow"));
+            QVERIFY(connections);
+            QVERIFY(connections->findChild<QComboBox*>(QStringLiteral("choice-primary")));
+            QVERIFY(!connections->findChild<QComboBox*>(QStringLiteral("choice-other")));
+            connections->close();
+            linked->close();
+            QTRY_VERIFY(linked.isNull());
+
+            {
+                core::Database db(path.toStdString());
+                db.exec("DELETE FROM feed_account_snapshot WHERE provider='simplefin:details' "
+                        "AND external_account_id='primary'");
+            }
+            auto migrated = detailFor(window, QStringLiteral("Checking"));
+            QVERIFY(migrated);
+            QCOMPARE(field(migrated, "detailFeedAccount"), QStringLiteral("Provider account (not yet downloaded)"));
+            migrated->close();
+            QTRY_VERIFY(migrated.isNull());
+
+            auto unlinked = detailFor(window, QStringLiteral("Savings"));
+            QVERIFY(unlinked);
+            QCOMPARE(field(unlinked, "detailDownloadStatus"), QStringLiteral("Not linked"));
+            QVERIFY(!unlinked->findChild<QPushButton*>(QStringLiteral("openFeedConnection")));
+            unlinked->close();
+            QTRY_VERIFY(unlinked.isNull());
+        }
+
+        {
+            core::Database db(path.toStdString());
+            core::Ledger ledger(db);
+            core::disconnectFeed(ledger, connection, [](const auto&) {});
+        }
+        MainWindow disconnected;
+        disconnected.setFeedServices({});
+        QVERIFY(disconnected.openLedger(path));
+        disconnected.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&disconnected));
+        auto details = detailFor(disconnected, QStringLiteral("Checking"));
+        QVERIFY(details);
+        QTRY_COMPARE(field(details, "detailDownloadStatus"), QStringLiteral("Disconnected"));
+        details->close();
     }
 
     // The shell design's acceptance checks, on a generated ledger, by keyboard.

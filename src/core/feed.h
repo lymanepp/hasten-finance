@@ -93,6 +93,15 @@ struct FeedAccountLink {
     std::string accountName;
 };
 
+struct FeedAccountDownloadInfo {
+    FeedConnection connection;
+    std::string externalAccountName;
+    std::string externalAccountId;
+    std::string startDate;
+    std::string lastDownload;
+    FeedFailure lastFailure = FeedFailure::None;
+};
+
 struct FeedRequest {
     FeedConnection connection;
     Date first;
@@ -111,6 +120,7 @@ struct FeedLinkRecovery {
 std::vector<FeedRequest> feedRequests(Database& db, Date today);
 // Connections for the manager, newest first, with provider account counts.
 std::vector<FeedConnectionInfo> feedConnections(Database& db);
+std::vector<FeedAccountDownloadInfo> feedAccountDownloadInfos(Database& db, std::int64_t accountId);
 std::vector<FeedAccount> savedFeedAccounts(Database& db, const std::string& provider);
 std::vector<FeedAccountLink> feedAccountLinks(Database& db, const std::string& provider);
 
