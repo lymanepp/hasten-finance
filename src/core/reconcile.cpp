@@ -213,7 +213,6 @@ std::vector<BankBalanceCheck> bankBalanceChecks(Database& db, std::int64_t accou
             JOIN feed_item f ON f.id=m.feed_item_id
             JOIN feed_link l ON l.account_id=r.account_id
                  AND l.provider=f.provider
-                 AND (f.external_account_id=l.external_account_id OR f.external_account_id IS NULL)
             WHERE f.amount=r.amount
               AND ((r.date>?2 AND r.date<=date(?2,'+5 days') AND f.posted>=date(?2,'-5 days') AND f.posted<=?2)
                 OR (r.date<=?2 AND r.date>=date(?2,'-5 days') AND f.posted>?2 AND f.posted<=date(?2,'+5 days')))
@@ -240,18 +239,18 @@ std::vector<BankBalanceCheck> bankBalanceChecks(Database& db, std::int64_t accou
 
         if (check.bank!=check.registerBalance) {
             auto pending = db.prepare("SELECT posted,description,amount FROM feed_item f WHERE account_id=?1 "
-                "AND provider=?2 AND (external_account_id=?3 OR external_account_id IS NULL) AND posted BETWEEN ?4 AND ?5 "
+                "AND provider=?2 AND posted BETWEEN ?3 AND ?4 "
                 "AND NOT EXISTS(SELECT 1 FROM feed_match WHERE feed_item_id=f.id) "
                 "AND NOT EXISTS(SELECT 1 FROM feed_ignore WHERE feed_item_id=f.id) ORDER BY posted,id");
-            pending.bind(1,account).bind(2,q.text(3)).bind(3,q.text(4)).bind(4,q.text(2)).bind(5,check.date);
+            pending.bind(1,account).bind(2,q.text(3)).bind(3,q.text(2)).bind(4,check.date);
             while (pending.step())
                 check.pending.push_back(pending.text(0)+" "+pending.text(1)+" "+Money::fromCents(pending.integer(2)).toString());
             auto unmatched = db.prepare("SELECT t.date,t.payee,coalesce(sum(s.amount),0) FROM txn t "
                 "LEFT JOIN split s ON s.txn_id=t.id WHERE t.account_id=?1 AND t.void=0 AND t.cleared<>0 "
                 "AND t.date BETWEEN ?2 AND ?3 AND NOT EXISTS(SELECT 1 FROM feed_match m JOIN feed_item f "
-                "ON f.id=m.feed_item_id WHERE m.txn_id=t.id AND f.provider=?4 AND (f.external_account_id=?5 OR f.external_account_id IS NULL) AND f.posted BETWEEN ?2 AND ?3) "
+                "ON f.id=m.feed_item_id WHERE m.txn_id=t.id AND f.provider=?4 AND f.posted BETWEEN ?2 AND ?3) "
                 "GROUP BY t.id ORDER BY t.date,t.id");
-            unmatched.bind(1,account).bind(2,q.text(2)).bind(3,check.date).bind(4,q.text(3)).bind(5,q.text(4));
+            unmatched.bind(1,account).bind(2,q.text(2)).bind(3,check.date).bind(4,q.text(3));
             while (unmatched.step())
                 check.unmatched.push_back(unmatched.text(0)+" "+unmatched.text(1)+" "+Money::fromCents(unmatched.integer(2)).toString());
         }

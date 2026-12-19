@@ -529,7 +529,6 @@ std::vector<ItemSuggestion> suggestMatches(Database& db, std::int64_t accountId)
         SELECT f.id,f.account_id,a.name,f.posted,f.description,f.amount
         FROM feed_item f JOIN account a ON a.id=f.account_id
         JOIN feed_link l ON l.provider=f.provider AND l.account_id=f.account_id
-            AND (f.external_account_id IS NULL OR f.external_account_id=l.external_account_id)
         WHERE f.amount<>0 AND NOT EXISTS (SELECT 1 FROM feed_match WHERE feed_item_id=f.id)
           AND NOT EXISTS (SELECT 1 FROM feed_ignore WHERE feed_item_id=f.id)
           AND NOT EXISTS (SELECT 1 FROM feed_conflict WHERE feed_item_id=f.id)

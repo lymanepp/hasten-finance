@@ -348,6 +348,19 @@ void hugeGroup()
     check(!silent, "oversized group goes to review");
 }
 
+void replacedFeedIdsKeepTransfersMatchable()
+{
+    Fixture f;
+    f.db.exec("INSERT INTO feed_link VALUES ('p','new-checking-id',1,'2020-01-01'),"
+              "('p','savings-id',2,'2020-01-01')");
+    f.db.exec("INSERT INTO feed_item(account_id,provider,provider_txn_id,posted,amount,description,raw,external_account_id) "
+              "VALUES (1,'p','old-checking-item','2020-02-01',-2500,'TRANSFER TO SAVINGS','r','old-checking-id'),"
+              "(2,'p','savings-item','2020-02-01',2500,'TRANSFER FROM CHECKING','r','savings-id')");
+    const auto all = core::suggestMatches(f.db, 1);
+    const auto found = find(all, f.db.queryInt("SELECT id FROM feed_item WHERE provider_txn_id='old-checking-item'"));
+    check(found && found->transfer, "pending downloads kept under a replaced provider ID remain transfer-matchable");
+}
+
 void speed()
 {
     Fixture f;
@@ -397,6 +410,7 @@ int main()
         ties();
         edges();
         hugeGroup();
+        replacedFeedIdsKeepTransfersMatchable();
         speed();
     } catch (const std::exception& e) {
         std::cerr << "exception: " << e.what() << "\n";

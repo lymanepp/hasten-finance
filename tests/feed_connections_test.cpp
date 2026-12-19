@@ -125,6 +125,10 @@ int main()
         core::undo(ledger);
         CHECK(db.queryInt("SELECT count(*) FROM feed_link WHERE provider='simplefin:main' AND external_account_id='linked'") == 1);
         core::redo(ledger);
+        core::changeFeedLink(ledger, first.id, "replacement-id", 3);
+        CHECK(db.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='move-1'") == 3);
+        core::undo(ledger);
+        CHECK(db.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='move-1'") == 2);
 
         bool refusedConflict = false;
         db.exec("INSERT INTO feed_conflict(feed_item_id,external_account_id,posted,amount,description,raw,received) "
@@ -142,6 +146,27 @@ int main()
         CHECK(db.queryInt("SELECT count(*) FROM feed_link WHERE provider='simplefin:main' AND external_account_id='replacement-id'") == 0);
         core::undo(ledger);
         CHECK(db.queryInt("SELECT count(*) FROM feed_link WHERE provider='simplefin:main' AND external_account_id='replacement-id'") == 1);
+
+        // Pending rows survive unlinking, then follow a later link to a new
+        // local account. Undoing and redoing that relink restores their owner.
+        CHECK(core::linkFeedAccounts(ledger, first.id,
+            {{"cycle-link", "Everyday Checking", core::LinkChoice::Kind::Existing, 1, {}}}, today, reach) == 1);
+        const core::FeedBatch cycleBatch{first.id, {{"cycle-link", "Everyday Checking", {
+            {"cycle-transaction", "2026-12-02", core::Money::fromCents(-25), "Cafe", "{}"}
+        }}}};
+        CHECK(core::storeFeed(db, cycleBatch) == 1);
+        core::changeFeedLink(ledger, first.id, "cycle-link", std::nullopt);
+        CHECK(db.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='cycle-transaction'") == 1);
+        CHECK(core::linkFeedAccounts(ledger, first.id,
+            {{"cycle-link", "Everyday Checking", core::LinkChoice::Kind::Existing, 3, {}}}, today, reach) == 1);
+        CHECK(db.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='cycle-transaction'") == 3);
+        CHECK(core::storeFeed(db, cycleBatch) == 0);
+        CHECK(db.queryInt("SELECT count(*) FROM feed_item WHERE provider_txn_id='cycle-transaction'") == 1);
+        core::undo(ledger);
+        CHECK(db.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='cycle-transaction'") == 1);
+        core::redo(ledger);
+        CHECK(db.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='cycle-transaction'") == 3);
+        CHECK(core::storeFeed(db, cycleBatch) == 0);
 
         core::FeedConnection health{"simplefin:health", "simplefin", "credential:health", "Health"};
         core::FeedConnection ambiguousHealth{"simplefin:ambiguous-health", "simplefin", "credential:ambiguous-health", "Other health"};
