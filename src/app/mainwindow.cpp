@@ -50,6 +50,7 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QScrollBar>
+#include <QSplitter>
 #include <QSettings>
 #include <QShortcut>
 #include <QStatusBar>
@@ -203,22 +204,22 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
     layout->addWidget(title_);
     model_ = new RegisterModel(page);
     table_ = new RegisterView(model_, page);
-    layout->addWidget(table_, 1);
+    table_->setObjectName(QStringLiteral("registerTable"));
     statementWarning_ = new QLabel(page);
     statementWarning_->setObjectName(QStringLiteral("statementWarning"));
     statementWarning_->setWordWrap(true);
-    layout->addWidget(statementWarning_);
     bankCheck_ = new QLabel(page);
     bankCheck_->setObjectName(QStringLiteral("bankBalanceCheck"));
     bankCheck_->setTextFormat(Qt::PlainText);
     bankCheck_->setWordWrap(true);
     bankCheck_->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
-    auto* bankFooter = new QHBoxLayout;
+    auto* bankFooterWidget = new QWidget(page);
+    auto* bankFooter = new QHBoxLayout(bankFooterWidget);
+    bankFooter->setContentsMargins(0, 0, 0, 0);
     bankFooter->addWidget(bankCheck_,1);
     bankDetails_ = new QPushButton(tr("Bank balance &details"),page);
     bankDetails_->setObjectName(QStringLiteral("bankBalanceDetails"));
     bankFooter->addWidget(bankDetails_);
-    layout->addLayout(bankFooter);
     connect(bankDetails_,&QPushButton::clicked,this,[this] {
         QDialog dialog(this);
         dialog.setWindowTitle(tr("Bank balance check"));
@@ -257,15 +258,34 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent)
         dialog.exec();
     });
     downloads_ = new DownloadPanel(page);
-    layout->addWidget(downloads_);
+    auto* registerPane = new QWidget(page);
+    auto* registerLayout = new QVBoxLayout(registerPane);
+    registerLayout->setContentsMargins(0, 0, 0, 0);
+    registerLayout->addWidget(table_, 1);
+    registerLayout->addWidget(statementWarning_);
+    registerLayout->addWidget(bankFooterWidget);
+    registerPane->setMinimumHeight(180);
+    auto* panes = new QSplitter(Qt::Vertical, page);
+    panes->setObjectName(QStringLiteral("registerDownloadSplitter"));
+    panes->addWidget(registerPane);
+    panes->addWidget(downloads_);
+    panes->setHandleWidth(6);
+    panes->setCollapsible(0, true);
+    panes->setCollapsible(1, true);
+    panes->setStretchFactor(0, 7);
+    panes->setStretchFactor(1, 3);
+    panes->setSizes({700, 300});
+    layout->addWidget(panes, 1);
     connect(downloads_, &DownloadPanel::requested, this, &MainWindow::handleDownload);
     connect(downloads_, &DownloadPanel::filterChanged, this, &MainWindow::refreshDownloads);
     auto* leaveDownloads = new QShortcut(QKeySequence(Qt::Key_Escape), downloads_);
     leaveDownloads->setContext(Qt::WidgetWithChildrenShortcut);
     connect(leaveDownloads, &QShortcut::activated, this, [this] { table_->setFocus(); });
     auto* focusDownloads = view->addAction(tr("&Downloaded"), this, [this] {
-        if (table_->settle())
+        if (table_->settle()) {
+            downloads_->show();
             downloads_->focusList();
+        }
     });
     focusDownloads->setObjectName(QStringLiteral("focusDownloads"));
     focusDownloads->setEnabled(false);
@@ -1278,7 +1298,14 @@ void MainWindow::handleDownload(DownloadPanel::Action action, qint64 item)
                         QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
                     return;
             }
-            txn = core::acceptReviewed(*ledger_, item, downloads_->partner(item));
+            if (const auto partner = downloads_->partner(item))
+                txn = core::acceptReviewed(*ledger_, item, partner);
+            else {
+                const auto details = downloads_->editAcceptance(*ledger_, item);
+                if (!details)
+                    return;
+                txn = core::acceptReviewed(*ledger_, item, std::nullopt, *details);
+            }
             break;
         case Action::RejectTransfer:
             core::rejectTransfer(*ledger_, item, downloads_->partner(item).value());
@@ -1287,7 +1314,20 @@ void MainWindow::handleDownload(DownloadPanel::Action action, qint64 item)
             if (!downloads_->chooseMatch(*ledger_, item))
                 return;
             break;
-        case Action::All: core::acceptAll(*ledger_, active_); break;
+        case Action::All: {
+            const auto suggestions = core::suggestMatches(*db_, active_);
+            const auto eligible = std::count_if(suggestions.begin(), suggestions.end(), [](const auto& s) {
+                return s.transfer || s.outcome == core::MatchOutcome::Suggested;
+            });
+            if (!eligible)
+                return;
+            if (QMessageBox::question(this, tr("Accept all downloads"),
+                    tr("Accept %1 downloaded transactions with clear matches or transfers?").arg(eligible),
+                    QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes)
+                return;
+            core::acceptAll(*ledger_, active_);
+            break;
+        }
         case Action::Ignore: core::ignore(*ledger_, item); break;
         case Action::Restore: core::restore(*ledger_, item); break;
         case Action::Unmatch: core::unmatch(*ledger_, txn); break;
@@ -1295,17 +1335,26 @@ void MainWindow::handleDownload(DownloadPanel::Action action, qint64 item)
             if (!downloads_->editRules(*ledger_))
                 return;
             break;
+        case Action::ReviewConflict:
+            if (!downloads_->reviewConflict(*ledger_, item))
+                return;
+            break;
+        case Action::FinishLater:
+            downloads_->hide();
+            table_->setFocus();
+            return;
         }
-        if (action == Action::RejectTransfer || action == Action::Ignore || action == Action::Restore || action == Action::Rules) {
+        if (action == Action::RejectTransfer || action == Action::Ignore || action == Action::Restore || action == Action::Rules || action == Action::ReviewConflict) {
             refreshDownloads();
             updateHistory();
         } else {
             model_->load(*ledger_, active_);
+            refreshDownloads();
             const int at = txn ? model_->findTransaction(txn) : model_->transactions();
             table_->setCurrentIndex(model_->index(at, RegisterModel::Date));
             refreshBalances();
         }
-        if (downloads_->isVisible() && action != Action::Rules && action != Action::Accept)
+        if (downloads_->isVisible() && action != Action::Rules)
             downloads_->focusList();
         else
             table_->setFocus();

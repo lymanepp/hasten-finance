@@ -97,7 +97,7 @@ std::size_t storeItems(Database& db, const FeedBatch& batch, std::chrono::system
         "ON CONFLICT(account_id, provider, provider_txn_id) DO NOTHING");
     auto conflict = db.prepare(
         "INSERT INTO feed_conflict(feed_item_id,external_account_id,posted,amount,description,raw,received) "
-        "SELECT id,?8,?4,?5,?6,?7,?9 FROM feed_item WHERE account_id=?1 AND provider=?2 AND provider_txn_id=?3 "
+        "SELECT id,?8,?4,?5,?6,?7,?9 FROM effective_feed_item WHERE account_id=?1 AND provider=?2 AND provider_txn_id=?3 "
         "AND (posted<>?4 OR amount<>?5 OR description<>?6 OR external_account_id<>?8) ON CONFLICT DO NOTHING");
     const auto received = isoUtc(when);
     const std::string today = received.substr(0, 10);
@@ -208,10 +208,10 @@ std::vector<FeedRequest> feedRequests(Database& db, Date today)
     const auto reach = end - days{kSimpleFinReachDays - 1};
     std::vector<FeedRequest> requests;
     auto q = db.prepare("SELECT c.id,c.kind,c.credential_name,c.name,max(f.posted),"
-                        "min(CASE WHEN NOT EXISTS (SELECT 1 FROM feed_item gap WHERE gap.provider=l.provider "
+                        "min(CASE WHEN NOT EXISTS (SELECT 1 FROM effective_feed_item gap WHERE gap.provider=l.provider "
                         "AND gap.account_id=l.account_id AND gap.posted>=l.start_date) THEN l.start_date END) "
                         "FROM feed_connection c LEFT JOIN feed_link l ON l.provider=c.id "
-                        "LEFT JOIN feed_item f ON f.provider=c.id AND f.account_id=l.account_id "
+                        "LEFT JOIN effective_feed_item f ON f.provider=c.id AND f.account_id=l.account_id "
                         "WHERE c.disconnected IS NULL GROUP BY c.id ORDER BY c.created DESC,c.rowid DESC");
     while (q.step()) {
         auto start = end - days{kSimpleFinWindowDays - 1};
@@ -351,8 +351,8 @@ FeedLinkPreview previewFeedLinkChange(Database& db, const std::string& provider,
     }
     auto counts = db.prepare("SELECT sum(CASE WHEN m.feed_item_id IS NULL THEN 1 ELSE 0 END), "
                              "sum(CASE WHEN m.feed_item_id IS NOT NULL THEN 1 ELSE 0 END), "
-                             "sum(CASE WHEN EXISTS(SELECT 1 FROM feed_conflict c WHERE c.feed_item_id=f.id) THEN 1 ELSE 0 END) "
-                             "FROM feed_item f LEFT JOIN feed_match m ON m.feed_item_id=f.id "
+                             "sum(CASE WHEN EXISTS(SELECT 1 FROM feed_conflict c WHERE c.feed_item_id=f.id AND c.resolved=0) THEN 1 ELSE 0 END) "
+                             "FROM effective_feed_item f LEFT JOIN feed_match m ON m.feed_item_id=f.id "
                              "WHERE f.provider=?1 AND f.account_id=?2");
     // A replacement ID may leave earlier downloads tagged with the old ID;
     // they still belong to the link's local account for the preview.

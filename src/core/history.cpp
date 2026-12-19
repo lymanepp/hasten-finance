@@ -9,7 +9,7 @@ namespace core {
 namespace {
 
 // The tables the edit history logs, the only ones a replay may change.
-const char* const kLogged[] = {"account", "category", "feed_account_ignore", "feed_connection", "feed_ignore", "feed_link", "feed_match", "feed_match_state",
+const char* const kLogged[] = {"account", "category", "feed_account_ignore", "feed_connection", "feed_conflict", "feed_ignore", "feed_item_review", "feed_link", "feed_match", "feed_match_state",
                                "invest", "memorized_line", "memorized_line_tag",
                                "memorized_payee", "price", "reconciliation", "rename_rule", "review", "security",
                                "split", "split_tag", "tag", "txn"};

@@ -21,9 +21,9 @@ struct Item {
 // An inbox item belongs to its original local account even after unlinking.
 Item pending(Database& db, Id item)
 {
-    auto q = db.prepare("SELECT account_id,posted,amount,description FROM feed_item WHERE id=?1 "
+    auto q = db.prepare("SELECT account_id,posted,amount,description FROM effective_feed_item WHERE id=?1 "
                         "AND NOT EXISTS (SELECT 1 FROM feed_match WHERE feed_item_id=?1) "
-                        "AND NOT EXISTS (SELECT 1 FROM feed_conflict WHERE feed_item_id=?1) "
+                        "AND NOT EXISTS (SELECT 1 FROM feed_conflict WHERE feed_item_id=?1 AND resolved=0) "
                         "AND NOT EXISTS (SELECT 1 FROM feed_ignore WHERE feed_item_id=?1)");
     q.bind(1, item);
     if (!q.step())
@@ -54,7 +54,7 @@ void applyMatch(Database& db, const ItemSuggestion& suggestion, Id txn)
     if (chosen->noAmount) {
         // A net-zero allocation isn't a blank amount. Never overwrite split
         // allocations, investment cash or one side of a paired transfer.
-        db.prepare("UPDATE split SET amount=(SELECT amount FROM feed_item WHERE id=?1) "
+        db.prepare("UPDATE split SET amount=(SELECT amount FROM effective_feed_item WHERE id=?1) "
                    "WHERE txn_id=?2 AND amount=0 AND transfer_account_id IS NULL "
                    "AND (SELECT count(*) FROM split WHERE txn_id=?2)=1 "
                    "AND NOT EXISTS (SELECT 1 FROM invest WHERE txn_id=?2)")
@@ -109,7 +109,119 @@ void requireChange(Database& db)
 }
 } // namespace
 
-static Id acceptItem(Ledger& ledger, Id item, const std::optional<Id>* expected)
+AcceptanceDetails downloadAcceptanceDetails(Database& db, Id item)
+{
+    const Item row = pending(db, item);
+    auto name = renameDownload(db, row.description);
+    if (!name.categoryId) {
+        auto memory = db.prepare("SELECT l.category_id FROM memorized_payee p JOIN memorized_line l "
+                                 "ON l.memorized_id=p.id WHERE p.payee=?1 ORDER BY l.seq LIMIT 1");
+        memory.bind(1, name.payee);
+        if (memory.step()) name.categoryId = memory.optionalInteger(0);
+    }
+    return {row.date, name.payee, {}, row.amount, name.categoryId, std::nullopt};
+}
+
+std::vector<DownloadListItem> downloadedItems(Database& db, Id account)
+{
+    std::vector<DownloadListItem> result;
+    auto query = db.prepare("SELECT f.id,f.posted,f.description,f.amount,g.feed_item_id FROM effective_feed_item f "
+        "LEFT JOIN feed_ignore g ON g.feed_item_id=f.id LEFT JOIN feed_match m ON m.feed_item_id=f.id "
+        "WHERE f.account_id=?1 AND m.feed_item_id IS NULL "
+        "AND NOT EXISTS(SELECT 1 FROM feed_conflict c WHERE c.feed_item_id=f.id AND c.resolved=0) ORDER BY f.posted,f.id");
+    query.bind(1, account);
+    while (query.step())
+        result.push_back({query.integer(0), query.text(1), query.text(2), query.integer(3), !query.isNull(4)});
+    return result;
+}
+
+std::vector<DownloadConflict> downloadConflicts(Database& db, Id account)
+{
+    std::vector<DownloadConflict> result;
+    auto items = db.prepare("SELECT e.id,e.posted,e.amount,e.description,e.external_account_id,m.txn_id,coalesce(t.cleared,0) "
+        "FROM effective_feed_item e JOIN feed_conflict c ON c.feed_item_id=e.id AND c.resolved=0 "
+        "LEFT JOIN feed_match m ON m.feed_item_id=e.id LEFT JOIN txn t ON t.id=m.txn_id "
+        "WHERE e.account_id=?1 GROUP BY e.id ORDER BY e.posted,e.id");
+    items.bind(1, account);
+    while (items.step()) {
+        DownloadConflict row;
+        row.feedItemId = items.integer(0);
+        row.posted = items.text(1);
+        row.amount = items.integer(2);
+        row.description = items.text(3);
+        row.sourceAccountId = items.text(4);
+        if (!items.isNull(5)) {
+            row.matchedTxn = items.integer(5);
+            row.matchedReconciled = items.integer(6) == 2;
+        }
+        auto versions = db.prepare("SELECT id,posted,amount,description,received,external_account_id FROM feed_conflict "
+            "WHERE feed_item_id=?1 AND resolved=0 ORDER BY received,id");
+        versions.bind(1, row.feedItemId);
+        while (versions.step())
+            row.versions.push_back({versions.integer(0), versions.text(1), versions.text(3), versions.text(4),
+                                    versions.integer(2), versions.text(5)});
+        result.push_back(std::move(row));
+    }
+    return result;
+}
+
+namespace {
+std::string checkedVersionIds(Database& db, Id item, const std::vector<Id>& displayed)
+{
+    if (displayed.empty())
+        throw std::invalid_argument("Refresh the download conflicts before resolving them.");
+    auto query = db.prepare("SELECT id FROM feed_conflict WHERE feed_item_id=?1 AND resolved=0 ORDER BY id");
+    query.bind(1, item);
+    std::vector<Id> current;
+    while (query.step()) current.push_back(query.integer(0));
+    auto expected = displayed;
+    std::sort(expected.begin(), expected.end());
+    if (std::adjacent_find(expected.begin(), expected.end()) != expected.end() || expected != current)
+        throw std::invalid_argument("The downloaded versions changed. Refresh the review list.");
+    std::string ids;
+    for (Id id : expected) {
+        if (id <= 0) throw std::invalid_argument("Invalid downloaded version.");
+        if (!ids.empty()) ids += ',';
+        ids += std::to_string(id);
+    }
+    return ids;
+}
+} // namespace
+
+void keepCurrentDownload(Ledger& ledger, Id item, const std::vector<Id>& displayedVersions)
+{
+    ledger.write([&](Database& db) {
+        const std::string ids = checkedVersionIds(db, item, displayedVersions);
+        db.exec("UPDATE feed_conflict SET resolved=1 WHERE feed_item_id=" + std::to_string(item) + " AND id IN (" + ids + ")");
+    });
+}
+
+void useLatestDownload(Ledger& ledger, Id item, const std::vector<Id>& displayedVersions)
+{
+    ledger.write([&](Database& db) {
+        const std::string ids = checkedVersionIds(db, item, displayedVersions);
+        auto latest = db.prepare("SELECT posted,amount,description FROM feed_conflict WHERE feed_item_id=?1 "
+                                 "AND resolved=0 ORDER BY received DESC,id DESC LIMIT 1");
+        latest.bind(1, item);
+        if (!latest.step()) throw std::invalid_argument("Refresh the download conflicts before resolving them.");
+        const std::string posted = latest.text(0), description = latest.text(2);
+        const auto amount = latest.integer(1);
+        auto match = db.prepare("SELECT m.txn_id,t.cleared FROM feed_match m JOIN txn t ON t.id=m.txn_id WHERE m.feed_item_id=?1");
+        match.bind(1, item);
+        if (match.step()) {
+            const Id txn = match.integer(0);
+            if (match.integer(1) == 2)
+                throw std::invalid_argument("This download is matched to a reconciled transaction and cannot be changed.");
+            releaseMatch(db, txn);
+        }
+        db.prepare("INSERT INTO feed_item_review(feed_item_id,posted,amount,description) VALUES(?1,?2,?3,?4) "
+                   "ON CONFLICT(feed_item_id) DO UPDATE SET posted=excluded.posted,amount=excluded.amount,description=excluded.description")
+            .bind(1, item).bind(2, posted).bind(3, amount).bind(4, description).run();
+        db.exec("UPDATE feed_conflict SET resolved=1 WHERE feed_item_id=" + std::to_string(item) + " AND id IN (" + ids + ")");
+    });
+}
+
+static Id acceptItem(Ledger& ledger, Id item, const std::optional<Id>* expected, const AcceptanceDetails* details = nullptr)
 {
     Id txn = 0;
     ledger.write([&](Database& db) {
@@ -118,6 +230,8 @@ static Id acceptItem(Ledger& ledger, Id item, const std::optional<Id>* expected)
         if (expected && partner != *expected)
             throw std::invalid_argument("This transfer suggestion has changed.");
         if (partner) {
+            if (details)
+                throw std::invalid_argument("Edit the transfer's paired entries from the register after accepting it.");
             txn = acceptTransfer(db, item, *partner);
             return;
         }
@@ -129,11 +243,37 @@ static Id acceptItem(Ledger& ledger, Id item, const std::optional<Id>* expected)
             if (memory.step())
                 name.categoryId = memory.optionalInteger(0);
         }
-        db.prepare("INSERT INTO txn(account_id,date,payee) VALUES(?1,?2,?3)")
-            .bind(1, row.account).bind(2, row.date).bind(3, name.payee).run();
+        const std::string date = details ? details->date : row.date;
+        const std::string payee = details ? details->payee : name.payee;
+        if (payee.empty())
+            throw std::invalid_argument("Enter a payee before accepting this download.");
+        db.prepare("INSERT INTO txn(account_id,date,payee,memo) VALUES(?1,?2,?3,?4)")
+            .bind(1, row.account).bind(2, date).bind(3, payee).bind(4, details ? details->memo : std::string{}).run();
         txn = db.lastInsertId();
-        db.prepare("INSERT INTO split(txn_id,seq,amount,category_id) VALUES(?1,0,?2,?3)")
-            .bind(1, txn).bind(2, row.amount).bind(3, name.categoryId).run();
+        const auto amount = details ? details->amount : row.amount;
+        auto category = name.categoryId;
+        std::optional<Id> transfer;
+        if (details) {
+            category = details->category;
+            transfer = details->transfer;
+        }
+        db.prepare("INSERT INTO split(txn_id,seq,amount,category_id,transfer_account_id) VALUES(?1,0,?2,?3,?4)")
+            .bind(1, txn).bind(2, amount).bind(3, category).bind(4, transfer).run();
+        if (transfer) {
+            auto destination = db.prepare("SELECT id FROM account WHERE id=?1 AND id<>?2");
+            destination.bind(1, *transfer).bind(2, row.account);
+            if (!destination.step())
+                throw std::invalid_argument("Choose a different existing account for the transfer.");
+            db.prepare("INSERT INTO txn(account_id,date,payee,memo) VALUES(?1,?2,?3,?4)")
+                .bind(1, *transfer).bind(2, date).bind(3, payee).bind(4, details ? details->memo : std::string{}).run();
+            const Id partnerTxn = db.lastInsertId();
+            db.prepare("INSERT INTO split(txn_id,seq,amount,transfer_account_id) VALUES(?1,0,?2,?3)")
+                .bind(1, partnerTxn).bind(2, -amount).bind(3, row.account).run();
+            const Id partnerSplit = db.lastInsertId();
+            db.prepare("UPDATE split SET partner_id=?2 WHERE txn_id=?1 AND seq=0").bind(1, txn).bind(2, partnerSplit).run();
+            db.prepare("UPDATE split SET partner_id=(SELECT id FROM split WHERE txn_id=?1 AND seq=0) WHERE id=?2")
+                .bind(1, txn).bind(2, partnerSplit).run();
+        }
         link(db, item, txn, true);
     });
     return txn;
@@ -147,6 +287,11 @@ Id accept(Ledger& ledger, Id item)
 Id acceptReviewed(Ledger& ledger, Id item, std::optional<Id> partner)
 {
     return acceptItem(ledger, item, &partner);
+}
+
+Id acceptReviewed(Ledger& ledger, Id item, std::optional<Id> partner, const AcceptanceDetails& details)
+{
+    return acceptItem(ledger, item, &partner, &details);
 }
 
 void rejectTransfer(Ledger& ledger, Id item, Id other)
@@ -234,7 +379,7 @@ void learnDownloadName(Database& db, Id txn, const std::string& payee)
     if (payee.empty())
         return;
     auto q = db.prepare("SELECT f.description FROM feed_match m JOIN feed_match_state s USING(feed_item_id) "
-                        "JOIN feed_item f ON f.id=m.feed_item_id WHERE m.txn_id=?1 AND s.accepted=1");
+                        "JOIN effective_feed_item f ON f.id=m.feed_item_id WHERE m.txn_id=?1 AND s.accepted=1");
     q.bind(1, txn);
     if (!q.step())
         return;
