@@ -143,7 +143,12 @@ AccountDialog::AccountDialog(core::Database& db, std::int64_t account, std::int6
             downloadForm->addRow(tr("Status:"), value(status, QStringLiteral("detailDownloadStatus") + suffix));
             downloadForm->addRow(tr("Bank account:"), value(privacySafeAccountName(QString::fromStdString(info.externalAccountName)),
                                       QStringLiteral("detailFeedAccount") + suffix));
+            if (info.stale)
+                downloadForm->addRow(tr("Feed account status:"), value(tr("No longer reported"),
+                                          QStringLiteral("detailFeedAccountStatus") + suffix));
             downloadForm->addRow(tr("Link starts:"), value(date(info.startDate), QStringLiteral("detailLinkStart") + suffix));
+            downloadForm->addRow(tr("Account last reported:"), value(info.lastSeen.empty() ? tr("Unknown") : date(info.lastSeen.substr(0, 10)),
+                                      QStringLiteral("detailAccountLastSeen") + suffix));
             downloadForm->addRow(tr("Connection's last successful download:"), value(downloadTime(info.lastDownload),
                                       QStringLiteral("detailLastDownload") + suffix));
             auto* openConnection = new QPushButton(tr("Open in Connections…"), downloadGroup);

@@ -245,7 +245,10 @@ std::vector<FeedAccountDownloadInfo> feedAccountDownloadInfos(Database& db, std:
     std::vector<FeedAccountDownloadInfo> result;
     auto query = db.prepare(
         "SELECT c.id,c.kind,c.credential_name,c.name,c.disconnected IS NULL,coalesce(s.name,''),"
-        "l.external_account_id,l.start_date,coalesce(d.last_download,''),coalesce(f.failure,'') "
+        "l.external_account_id,l.start_date,coalesce(s.last_seen,''),coalesce(d.last_download,''),coalesce(f.failure,''),"
+        "coalesce(d.account_list_complete=1 AND EXISTS(SELECT 1 FROM feed_account_snapshot current "
+        "WHERE current.provider=l.provider AND current.account_generation=d.account_generation) AND "
+        "(s.external_account_id IS NULL OR s.account_generation<d.account_generation),0) "
         "FROM feed_link l JOIN feed_connection c ON c.id=l.provider "
         "LEFT JOIN feed_account_snapshot s ON s.provider=l.provider AND s.external_account_id=l.external_account_id "
         "LEFT JOIN feed_sync d ON d.provider=c.id "
@@ -258,10 +261,12 @@ std::vector<FeedAccountDownloadInfo> feedAccountDownloadInfos(Database& db, std:
         info.externalAccountName = query.text(5);
         info.externalAccountId = query.text(6);
         info.startDate = query.text(7);
-        info.lastDownload = query.text(8);
-        const auto failure = query.text(9);
+        info.lastSeen = query.text(8);
+        info.lastDownload = query.text(9);
+        const auto failure = query.text(10);
         if (failure == "needs_sign_in") info.lastFailure = FeedFailure::NeedsSignIn;
         else if (failure == "download_failed") info.lastFailure = FeedFailure::DownloadFailed;
+        info.stale = query.integer(11) != 0;
         result.push_back(std::move(info));
     }
     return result;
@@ -374,7 +379,11 @@ void changeFeedLink(Ledger& ledger, const std::string& provider, const std::stri
             return;
         }
         const auto newId = replacementExternalId.value_or(externalId);
-        db.prepare("UPDATE feed_link SET external_account_id=?1,account_id=?2 WHERE provider=?3 AND external_account_id=?4")
+        db.prepare("UPDATE feed_link SET external_account_id=?1,account_id=?2,"
+                   "replaced_external_ids=CASE WHEN ?1<>external_account_id AND NOT EXISTS("
+                   "SELECT 1 FROM json_each(replaced_external_ids) WHERE value=external_account_id) "
+                   "THEN json_insert(replaced_external_ids,'$[#]',external_account_id) "
+                   "ELSE replaced_external_ids END WHERE provider=?3 AND external_account_id=?4")
             .bind(1, newId).bind(2, *destinationAccountId).bind(3, provider).bind(4, externalId).run();
         if (db.changes() != 1) throw std::invalid_argument("This feed account is no longer linked.");
         db.prepare("DELETE FROM feed_account_ignore WHERE provider=?1 AND external_account_id=?2")

@@ -320,7 +320,7 @@ int main()
             db.exec("PRAGMA user_version=7");
             db.exec("PRAGMA application_id=" + std::to_string(0x4873746e));
             db.exec("INSERT INTO account(id,name,kind) VALUES (1,'Checking','bank');"
-                    "INSERT INTO feed_link VALUES ('simplefin','a',1,'2026-01-01')");
+                    "INSERT INTO feed_link(provider,external_account_id,account_id,start_date) VALUES ('simplefin','a',1,'2026-01-01')");
         }
         {
             core::Database db(path);
@@ -500,6 +500,20 @@ int main()
         const auto result = core::suggestLinks(db, "simplefin", {feed}, today);
         CHECK(result.size() == 1 && !result[0].accountId);
         CHECK(std::find(result[0].reasons.begin(), result[0].reasons.end(), "two candidates") != result[0].reasons.end());
+    }
+
+    // Education 529 suggestions stay within the subtype and use the last four.
+    {
+        core::Database db(":memory:");
+        core::Ledger ledger(db);
+        connections(db);
+        db.exec("INSERT INTO account(id,name,kind,tax_treatment) VALUES "
+                "(1,'Northstar 529 College Plan (1111)','investment','tax_free'),"
+                "(2,'Northstar 529 College Plan (2222)','investment','tax_free'),"
+                "(3,'Northstar Roth IRA (2222)','investment','tax_free')");
+        core::FeedAccount plan{"edu", "Northstar Education Savings 529 (2222)", {}};
+        const auto suggestion = core::suggestLink(db, "simplefin", plan, today);
+        CHECK(suggestion && suggestion->accountId == 2);
     }
 
     // Recent amounts, balance and institution alone are never enough to suggest a link.

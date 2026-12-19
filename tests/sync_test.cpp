@@ -107,7 +107,7 @@ void syncLedger(const QString& path, const QString& tool)
     core::addFeedConnection(ledger, connection);
     ledger.write([](auto& d) {
         d.exec("INSERT INTO account(id,name,kind) VALUES(1,'House','bank');"
-               "INSERT INTO feed_link VALUES('simplefin:test','a',1,'2025-01-01')");
+               "INSERT INTO feed_link(provider,external_account_id,account_id,start_date) VALUES('simplefin:test','a',1,'2025-01-01')");
     });
     const auto today = 2026y/March/1;
     CHECK(core::feedRequests(db, today).front().first == core::Date(sys_days(today)-days{89}));

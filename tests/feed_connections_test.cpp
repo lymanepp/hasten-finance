@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "core/database.h"
+#include "core/download.h"
 #include "core/feed.h"
 #include "core/history.h"
 #include "core/import_file.h"
@@ -35,7 +36,10 @@ int main()
         {
             core::Database oldDb(core::utf8Path(historyMigrationPath));
             core::Ledger oldLedger(oldDb);
-            oldDb.exec("DROP INDEX feed_connection_name_unique; "
+            oldDb.exec("DROP TRIGGER feed_link_log_delete; DROP TRIGGER feed_link_log_insert; "
+                       "DROP TRIGGER feed_link_log_update; DROP TRIGGER feed_link_move_pending_update; "
+                       "DROP TRIGGER feed_link_move_pending_insert; ALTER TABLE feed_link DROP COLUMN replaced_external_ids; "
+                       "DROP INDEX feed_connection_name_unique; "
                        "ALTER TABLE feed_account_snapshot DROP COLUMN account_generation; "
                        "ALTER TABLE feed_sync DROP COLUMN account_list_complete; "
                        "ALTER TABLE feed_sync DROP COLUMN account_generation");
@@ -57,12 +61,107 @@ int main()
             if (entry.path().filename().string().rfind(historyMigrationPath.filename().string(), 0) == 0)
                 std::filesystem::remove(entry.path());
 
+        {
+            core::Database linkDb(":memory:");
+            core::Ledger linkLedger(linkDb);
+            core::FeedConnection connection{"simplefin:link-scope", "simplefin", "cred:link-scope", "Link scope"};
+            core::addFeedConnection(linkLedger, connection);
+            linkDb.exec("INSERT INTO account(id,name,kind) VALUES"
+                        "(1,'First checking','bank'),(2,'Second checking','bank'),(3,'Third checking','bank')");
+            const auto today = 2026y/December/10;
+            const auto reach = 2026y/September/12;
+            core::linkFeedAccounts(linkLedger, connection.id,
+                {{"old-a", "Old account A", core::LinkChoice::Kind::Existing, 1, {}}}, today, reach);
+            CHECK(core::storeFeed(linkDb, {connection.id, {
+                {"old-a", "Old account A", {{"item-a", "2026-12-01", core::Money::fromCents(-100), "A purchase", "{}"}}}
+            }}) == 1);
+            core::changeFeedLink(linkLedger, connection.id, "old-a", std::nullopt);
+            core::linkFeedAccounts(linkLedger, connection.id,
+                {{"current-b", "Current account B", core::LinkChoice::Kind::Existing, 1, {}}}, today, reach);
+            CHECK(core::storeFeed(linkDb, {connection.id, {
+                {"current-b", "Current account B", {
+                    {"item-b", "2026-12-02", core::Money::fromCents(-200), "B purchase", "{}"},
+                    {"item-ignored", "2026-12-02", core::Money::fromCents(-250), "Ignored purchase", "{}"}
+                }}
+            }}) == 2);
+            const auto itemIgnored = linkDb.queryInt("SELECT id FROM feed_item WHERE provider_txn_id='item-ignored'");
+            core::ignore(linkLedger, itemIgnored);
+
+            core::changeFeedLink(linkLedger, connection.id, "current-b", 2);
+            CHECK(linkDb.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='item-a'") == 1);
+            CHECK(linkDb.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='item-b'") == 2);
+            CHECK(linkDb.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='item-ignored'") == 2);
+            CHECK(linkDb.queryInt("SELECT count(*) FROM feed_ignore WHERE feed_item_id=" + std::to_string(itemIgnored)) == 1);
+            CHECK(linkDb.queryInt("SELECT count(*) FROM feed_link_pending_origin") == 2);
+            core::undo(linkLedger);
+            CHECK(linkDb.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='item-a'") == 1);
+            CHECK(linkDb.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='item-b'") == 1);
+            CHECK(linkDb.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='item-ignored'") == 1);
+            CHECK(linkDb.queryInt("SELECT count(*) FROM feed_ignore WHERE feed_item_id=" + std::to_string(itemIgnored)) == 1);
+            core::redo(linkLedger);
+            CHECK(linkDb.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='item-a'") == 1);
+            CHECK(linkDb.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='item-b'") == 2);
+            CHECK(linkDb.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='item-ignored'") == 2);
+
+            core::changeFeedLink(linkLedger, connection.id, "current-b", 3);
+            CHECK(linkDb.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='item-a'") == 1);
+            CHECK(linkDb.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='item-b'") == 3);
+            CHECK(linkDb.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='item-ignored'") == 3);
+            CHECK(linkDb.queryInt("SELECT count(*) FROM feed_link_pending_origin") == 2);
+            core::undo(linkLedger);
+            CHECK(linkDb.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='item-b'") == 2);
+            core::redo(linkLedger);
+            CHECK(linkDb.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='item-b'") == 3);
+            CHECK(linkDb.queryInt("SELECT count(*) FROM feed_link_pending_origin") == 2);
+
+            CHECK(core::storeFeed(linkDb, {connection.id, {
+                {"current-b", "Current account B", {
+                    {"item-c", "2026-12-03", core::Money::fromCents(-300), "B accepted", "{}"},
+                    {"item-d", "2026-12-04", core::Money::fromCents(-400), "B ignored", "{}"}
+                }}
+            }}) == 2);
+            core::changeFeedLink(linkLedger, connection.id, "current-b", 2);
+            const auto itemC = linkDb.queryInt("SELECT id FROM feed_item WHERE provider_txn_id='item-c'");
+            const auto itemD = linkDb.queryInt("SELECT id FROM feed_item WHERE provider_txn_id='item-d'");
+            CHECK(linkDb.queryInt("SELECT count(*) FROM feed_link_pending_origin") == 4);
+            core::accept(linkLedger, itemC);
+            core::ignore(linkLedger, itemD);
+            CHECK(linkDb.queryInt("SELECT count(*) FROM feed_link_pending_origin") == 4);
+            core::changeFeedLink(linkLedger, connection.id, "current-b", std::nullopt);
+            CHECK(linkDb.queryInt("SELECT count(*) FROM feed_link_pending_origin") == 0);
+        }
+
+        {
+            core::Database undoLinkDb(":memory:");
+            core::Ledger undoLinkLedger(undoLinkDb);
+            core::FeedConnection connection{"simplefin:undo-link-chain", "simplefin", "cred:undo-link-chain", "Undo chain"};
+            core::addFeedConnection(undoLinkLedger, connection);
+            undoLinkDb.exec("INSERT INTO account(id,name,kind) VALUES(1,'Before','bank'),(2,'After','bank')");
+            core::linkFeedAccounts(undoLinkLedger, connection.id,
+                {{"account", "Checking", core::LinkChoice::Kind::Existing, 1, {}}},
+                2026y/December/10, 2026y/September/12);
+            CHECK(core::storeFeed(undoLinkDb, {connection.id, {{"account", "Checking", {
+                {"accepted-item", "2026-12-01", core::Money::fromCents(-100), "Purchase", "{}"}
+            }}}}) == 1);
+            const auto acceptedItem = undoLinkDb.queryInt("SELECT id FROM feed_item WHERE provider_txn_id='accepted-item'");
+            core::changeFeedLink(undoLinkLedger, connection.id, "account", 2);
+            core::accept(undoLinkLedger, acceptedItem);
+            CHECK(undoLinkDb.queryInt("SELECT account_id FROM feed_item WHERE id=" + std::to_string(acceptedItem)) == 2);
+            core::undo(undoLinkLedger);
+            CHECK(undoLinkDb.queryInt("SELECT count(*) FROM feed_match WHERE feed_item_id=" + std::to_string(acceptedItem)) == 0);
+            core::undo(undoLinkLedger);
+            CHECK(undoLinkDb.queryInt("SELECT account_id FROM feed_item WHERE id=" + std::to_string(acceptedItem)) == 1);
+        }
+
         const auto migrationPath = std::filesystem::temp_directory_path() / "hasten-connection-names.hasten";
         std::filesystem::remove(migrationPath);
         {
             core::Database oldDb(core::utf8Path(migrationPath));
             core::Ledger oldLedger(oldDb);
-            oldDb.exec("DROP INDEX feed_connection_name_unique; "
+            oldDb.exec("DROP TRIGGER feed_link_log_delete; DROP TRIGGER feed_link_log_insert; "
+                       "DROP TRIGGER feed_link_log_update; DROP TRIGGER feed_link_move_pending_update; "
+                       "DROP TRIGGER feed_link_move_pending_insert; ALTER TABLE feed_link DROP COLUMN replaced_external_ids; "
+                       "DROP INDEX feed_connection_name_unique; "
                        "ALTER TABLE feed_account_snapshot DROP COLUMN account_generation; "
                        "ALTER TABLE feed_sync DROP COLUMN account_list_complete; "
                        "ALTER TABLE feed_sync DROP COLUMN account_generation");
@@ -125,11 +224,15 @@ int main()
             core::Ledger lifecycleLedger(lifecycleDb);
             core::FeedConnection connection{"simplefin:lifecycle", "simplefin", "cred:lifecycle", "Lifecycle"};
             core::addFeedConnection(lifecycleLedger, connection, sys_days{2026y/December/1});
-            lifecycleDb.exec("INSERT INTO account(id,name,kind) VALUES(1,'Fictional checking','bank')");
-            core::FeedBatch initial{connection.id, {{"old-id", "Fictional Checking x1111", {}, "Sample Bank", std::nullopt, {}}}, {}, true};
+            lifecycleDb.exec("INSERT INTO account(id,name,kind) VALUES(1,'Fictional checking','bank'),(2,'Fictional savings','bank')");
+            core::FeedBatch initial{connection.id, {
+                {"old-id", "Fictional Checking x1111", {}, "Sample Bank", std::nullopt, {}},
+                {"still-id", "Fictional Savings x2222", {}, "Sample Bank", std::nullopt, {}}
+            }, {}, true};
             core::storeDownload(lifecycleDb, initial, sys_days{2026y/December/2});
             core::linkFeedAccounts(lifecycleLedger, connection.id,
-                {{"old-id", "Fictional Checking x1111", core::LinkChoice::Kind::Existing, 1, {}}},
+                {{"old-id", "Fictional Checking x1111", core::LinkChoice::Kind::Existing, 1, {}},
+                 {"still-id", "Fictional Savings x2222", core::LinkChoice::Kind::Existing, 2, {}}},
                 2026y/December/2, 2026y/September/4);
 
             core::FeedBatch partial{connection.id, {
@@ -138,18 +241,28 @@ int main()
             const auto partialResult = core::storeDownload(lifecycleDb, partial, sys_days{2026y/December/3});
             CHECK(partialResult.staleLinks.empty());
 
-            core::FeedBatch complete{connection.id, partial.accounts, {}, true};
+            auto completeAccounts = partial.accounts;
+            completeAccounts.push_back({"still-id", "Fictional Savings x2222", {}, "Sample Bank", std::nullopt, {}});
+            core::FeedBatch complete{connection.id, completeAccounts, {}, true};
             const auto appeared = core::storeDownload(lifecycleDb, complete, sys_days{2026y/December/4});
             CHECK(appeared.staleLinks.size() == 1 && appeared.staleLinks.front().externalId == "old-id");
             CHECK(lifecycleDb.queryInt("SELECT count(*) FROM feed_link WHERE external_account_id='old-id'") == 1);
             const auto staleLinks = core::feedAccountLinks(lifecycleDb, connection.id);
-            CHECK(staleLinks.size() == 1 && staleLinks.front().stale);
+            CHECK(staleLinks.size() == 2 && staleLinks.front().stale && !staleLinks.back().stale);
+            const auto downloadInfo = core::feedAccountDownloadInfos(lifecycleDb, 1);
+            CHECK(downloadInfo.size() == 1 && downloadInfo.front().stale);
+            CHECK(downloadInfo.front().lastSeen == "2026-12-02T00:00:00Z");
+            CHECK(downloadInfo.front().lastDownload == "2026-12-04T00:00:00Z");
+            const auto stillReported = core::feedAccountDownloadInfos(lifecycleDb, 2);
+            CHECK(stillReported.size() == 1 && !stillReported.front().stale);
+            CHECK(stillReported.front().lastSeen == "2026-12-04T00:00:00Z");
             const auto repeated = core::storeDownload(lifecycleDb, complete, sys_days{2026y/December/5});
             CHECK(repeated.staleLinks.empty());
 
             core::FeedBatch reappeared{connection.id, {
                 {"old-id", "Fictional Checking x1111", {}, "Sample Bank", std::nullopt, {}},
-                {"replacement-id", "Fictional Checking x1234", {}, "Sample Bank", std::nullopt, {}}
+                {"replacement-id", "Fictional Checking x1234", {}, "Sample Bank", std::nullopt, {}},
+                {"still-id", "Fictional Savings x2222", {}, "Sample Bank", std::nullopt, {}}
             }, {}, true};
             const auto returned = core::storeDownload(lifecycleDb, reappeared, sys_days{2026y/December/6});
             CHECK(returned.staleLinks.empty());
@@ -323,6 +436,7 @@ int main()
         CHECK(details.front().externalAccountName == "Everyday Checking" &&
               details.front().externalAccountId == "linked");
         CHECK(details.front().startDate == "2026-09-04" &&
+              details.front().lastSeen == "2026-12-02T04:05:06Z" &&
               details.front().lastDownload == "2026-12-02T04:05:06Z");
         CHECK(details.front().connection.active && details.front().lastFailure == core::FeedFailure::None);
         CHECK(core::feedAccountDownloadInfos(db, 2).empty());
@@ -436,7 +550,8 @@ int main()
         db.exec("INSERT INTO account(id,name,kind,tax_treatment) VALUES"
                 "(4,'Family HSA primary','investment','tax_free'),(5,'Family HSA backup','investment','tax_free'),"
                 "(6,'Family HSA account one','investment','tax_free'),(7,'Family HSA account two','investment','tax_free'),"
-                "(8,'529 Plan account','investment','tax_free')");
+                "(8,'529 Plan account x3333','investment','tax_free'),"
+                "(10,'Retirement 529 College Plan x4444','investment','tax_free')");
         CHECK(core::linkFeedAccounts(ledger, health.id,
             {{"old-hsa-primary", "Family HSA primary x1111", core::LinkChoice::Kind::Existing, 4, {}},
              {"old-hsa-backup", "Family HSA backup x2222", core::LinkChoice::Kind::Existing, 5, {}}}, today, reach) == 2);
@@ -444,7 +559,8 @@ int main()
             {{"old-hsa-one", "Family HSA account one", core::LinkChoice::Kind::Existing, 6, {}},
              {"old-hsa-two", "Family HSA account two", core::LinkChoice::Kind::Existing, 7, {}}}, today, reach) == 2);
         CHECK(core::linkFeedAccounts(ledger, education.id,
-            {{"old-529", "529 Plan x3333", core::LinkChoice::Kind::Existing, 8, {}}}, today, reach) == 1);
+            {{"old-529", "529 Plan x3333", core::LinkChoice::Kind::Existing, 8, {}},
+             {"old-529-second", "Retirement 529 College Plan x4444", core::LinkChoice::Kind::Existing, 10, {}}}, today, reach) == 2);
         core::storeDownload(db, {health.id, {
             {"old-hsa-primary", "Family HSA primary x1111", {
                 {"hsa-duplicate", "2026-12-01", core::Money::fromCents(-100), "Contribution", "{}"}
@@ -454,6 +570,10 @@ int main()
         core::storeDownload(db, {ambiguousHealth.id, {
             {"old-hsa-one", "Family HSA account one", {}, "Fictional Trust", core::Money::fromCents(100000), "2026-12-01"},
             {"old-hsa-two", "Family HSA account two", {}, "Fictional Trust", core::Money::fromCents(100000), "2026-12-01"}
+        }});
+        core::storeDownload(db, {education.id, {
+            {"old-529", "529 Plan x3333", {}, "Fictional Trust", core::Money::fromCents(300000), "2026-12-01"},
+            {"old-529-second", "Retirement 529 College Plan x4444", {}, "Fictional Trust", core::Money::fromCents(400000), "2026-12-01"}
         }});
         const auto replacements = core::suggestFeedLinkReplacements(db, health.id, {
             {"new-hsa-primary", "Family HSA primary x9999", {}, "Fictional Trust", core::Money::fromCents(100000), "2026-12-02"},
@@ -485,6 +605,18 @@ int main()
             {"new-roth", "Roth IRA x3333", {}, "Fictional Trust", core::Money::fromCents(100000), "2026-12-02"}
         });
         CHECK(differentSubtype.empty());
+        const auto educationReplacements = core::suggestFeedLinkReplacements(db, education.id, {
+            {"new-529-a", "Cedar College Education 529 Plan x3333", {}, "Fictional Trust", core::Money::fromCents(300000), "2026-12-02"},
+            {"new-529-b", "Cedar Retirement 529 Plan x4444", {}, "Fictional Trust", core::Money::fromCents(400000), "2026-12-02"}
+        });
+        CHECK(educationReplacements.size() == 2);
+        CHECK(educationReplacements[0].oldExternalId == "old-529" && educationReplacements[0].newExternalId == "new-529-a");
+        CHECK(educationReplacements[1].oldExternalId == "old-529-second" && educationReplacements[1].newExternalId == "new-529-b");
+        const auto tiedEducation = core::suggestFeedLinkReplacements(db, education.id, {
+            {"new-529-tie-a", "529 Plan x3333", {}, "Fictional Trust", core::Money::fromCents(300000), "2026-12-02"},
+            {"new-529-tie-b", "529 Plan x3333", {}, "Fictional Trust", core::Money::fromCents(300000), "2026-12-02"}
+        });
+        CHECK(tiedEducation.empty());
 
         core::recordFeedFailure(db, first.id, core::FeedFailure::DownloadFailed);
         CHECK(info(db, first.id).lastFailure == core::FeedFailure::DownloadFailed);

@@ -29,7 +29,7 @@ struct Fixture {
             INSERT INTO category(id,name,kind) VALUES(1,'Food','expense'),(2,'Books','expense');
             INSERT INTO memorized_payee(id,payee) VALUES(1,'Shopmart.com');
             INSERT INTO memorized_line(memorized_id,seq,category_id) VALUES(1,0,1);
-            INSERT INTO feed_link VALUES('p','A',1,'2025-01-01');
+            INSERT INTO feed_link(provider,external_account_id,account_id,start_date) VALUES('p','A',1,'2025-01-01');
             INSERT INTO feed_item(id,account_id,provider,provider_txn_id,posted,amount,description,raw) VALUES
               (1,1,'p','a','2026-01-02',-300,'SQ *SHOPMART.COM','raw'),
               (2,1,'p','b','2026-01-02',-400,'SHOPMART MKTPL','raw'),
@@ -179,7 +179,7 @@ struct Transfers : Fixture {
     {
         db.exec(R"(
             UPDATE account SET kind='credit_card' WHERE id=2;
-            INSERT INTO feed_link VALUES('p','B',2,'2025-01-01');
+            INSERT INTO feed_link(provider,external_account_id,account_id,start_date) VALUES('p','B',2,'2025-01-01');
             INSERT INTO feed_item(id,account_id,provider,provider_txn_id,posted,amount,description,raw)
                 VALUES(5,2,'p','e','2026-01-04',300,'PAYMENT','raw');
         )");
@@ -229,7 +229,7 @@ void transferReview()
     Transfers f;
     f.db.exec("DELETE FROM feed_link WHERE account_id=2");
     CHECK(!f.first().transfer);
-    f.db.exec("INSERT INTO feed_link VALUES('p','B',2,'2025-01-01')");
+    f.db.exec("INSERT INTO feed_link(provider,external_account_id,account_id,start_date) VALUES('p','B',2,'2025-01-01')");
     core::ignore(f.ledger, 5);
     CHECK(!f.first().transfer);
     refused([&]{ core::acceptReviewed(f.ledger, 1, 5); });
@@ -247,7 +247,7 @@ void transferReview()
         Transfers g;
         g.db.exec("INSERT INTO account(id,name,kind) VALUES"
                   "(3,'Savings','bank')");
-        g.db.exec("INSERT INTO feed_link VALUES('p','C',3,'2025-01-01')");
+        g.db.exec("INSERT INTO feed_link(provider,external_account_id,account_id,start_date) VALUES('p','C',3,'2025-01-01')");
         g.db.prepare("INSERT INTO feed_item(id,account_id,provider,provider_txn_id,posted,amount,raw) "
                      "VALUES(6,?1,'p','f','2026-01-04',300,'raw')").bind(1, account).run();
         CHECK(g.first().outcome == core::MatchOutcome::Review);

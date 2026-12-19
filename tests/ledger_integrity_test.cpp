@@ -532,17 +532,17 @@ void links()
         Database db(":memory:");
         Ledger ledger(db);
         write(ledger, linkBase);
-        write(ledger, "INSERT INTO feed_link VALUES('P','x',1,'2024-01-01'); INSERT INTO feed_link VALUES('P','y',2,'2024-02-29')");
-        write(ledger, "INSERT INTO feed_link VALUES('Q','x',1,'2024-01-01')"); // Another provider.
+        write(ledger, "INSERT INTO feed_link(provider,external_account_id,account_id,start_date) VALUES('P','x',1,'2024-01-01'); INSERT INTO feed_link(provider,external_account_id,account_id,start_date) VALUES('P','y',2,'2024-02-29')");
+        write(ledger, "INSERT INTO feed_link(provider,external_account_id,account_id,start_date) VALUES('Q','x',1,'2024-01-01')"); // Another provider.
         for (const char* sql : {
-                 "INSERT INTO feed_link VALUES('P','x',2,'2024-01-01')",      // key taken
-                 "INSERT INTO feed_link VALUES('P','z',1,'2024-01-01')",      // account has one per provider
-                 "INSERT INTO feed_link VALUES('P','z',9,'2024-01-01')",      // no such account
-                 "INSERT INTO feed_link VALUES('P','z',2,'2023-02-29')",      // not a date
-                 "INSERT INTO feed_link VALUES('P','z',2,'2024-1-1')",
-                 "INSERT INTO feed_link VALUES('','z',2,'2024-01-01')",
-                 "INSERT INTO feed_link VALUES('P','','2','2024-01-01')",
-                 "INSERT INTO feed_link VALUES('R','z',2,NULL)",
+                 "INSERT INTO feed_link(provider,external_account_id,account_id,start_date) VALUES('P','x',2,'2024-01-01')",      // key taken
+                 "INSERT INTO feed_link(provider,external_account_id,account_id,start_date) VALUES('P','z',1,'2024-01-01')",      // account has one per provider
+                 "INSERT INTO feed_link(provider,external_account_id,account_id,start_date) VALUES('P','z',9,'2024-01-01')",      // no such account
+                 "INSERT INTO feed_link(provider,external_account_id,account_id,start_date) VALUES('P','z',2,'2023-02-29')",      // not a date
+                 "INSERT INTO feed_link(provider,external_account_id,account_id,start_date) VALUES('P','z',2,'2024-1-1')",
+                 "INSERT INTO feed_link(provider,external_account_id,account_id,start_date) VALUES('','z',2,'2024-01-01')",
+                 "INSERT INTO feed_link(provider,external_account_id,account_id,start_date) VALUES('P','','2','2024-01-01')",
+                 "INSERT INTO feed_link(provider,external_account_id,account_id,start_date) VALUES('R','z',2,NULL)",
                  "UPDATE feed_link SET start_date='nope'",
                  "UPDATE feed_link SET account_id=2 WHERE external_account_id='x' AND provider='P'",
                  "DELETE FROM account WHERE id=1",
@@ -583,7 +583,7 @@ void links()
             require(actual.at(table) == rows, "upgrade to 7 changed " + table);
         require(actual.at("feed_link").empty() && actual.at("rename_rule").empty(), "new tables not empty");
         require(fs::exists(book.path + ".before-upgrade-6"), "no backup before the upgrade");
-        write(ledger, "INSERT INTO feed_link VALUES('P','x',1,'2024-01-01')");
+        write(ledger, "INSERT INTO feed_link(provider,external_account_id,account_id,start_date) VALUES('P','x',1,'2024-01-01')");
     }
 
     // Undo and redo, for each table and each action.
@@ -597,7 +597,7 @@ void links()
             return query.step() ? query.text(0) : std::string("?");
         };
         const struct { const char* table; const char* insert; const char* update; const char* remove; } cases[] = {
-            {"feed_link", "INSERT INTO feed_link VALUES('P','x',1,'2024-01-01'),('P','y',2,'2024-01-05'),('Q','x',2,'2024-01-09')",
+            {"feed_link", "INSERT INTO feed_link(provider,external_account_id,account_id,start_date) VALUES('P','x',1,'2024-01-01'),('P','y',2,'2024-01-05'),('Q','x',2,'2024-01-09')",
              "UPDATE feed_link SET start_date='2024-03-01', account_id=1 WHERE provider='Q'",
              "DELETE FROM feed_link WHERE provider='P' AND external_account_id='y'"},
             {"feed_connection",
@@ -642,7 +642,7 @@ void links()
         Database db(":memory:");
         Ledger ledger(db);
         write(ledger, linkBase);
-        write(ledger, "INSERT INTO feed_link VALUES('P','x',1,'2024-01-01')");
+        write(ledger, "INSERT INTO feed_link(provider,external_account_id,account_id,start_date) VALUES('P','x',1,'2024-01-01')");
         write(ledger, "UPDATE feed_link SET start_date='2024-02-01'");
         write(ledger, "UPDATE feed_link SET start_date='2024-02-01'"); // Unchanged: still a group or none, never wrong.
         write(ledger, "UPDATE feed_link SET start_date='2024-03-01'");
@@ -653,7 +653,7 @@ void links()
         core::undo(ledger);
         require(db.queryInt("SELECT count(*) FROM feed_link WHERE start_date='2024-02-01'") == 1, "undo after outside restore");
         // Deleted and replaced outside the history.
-        write(ledger, "DELETE FROM feed_link; INSERT INTO feed_link VALUES('P','x',1,'2024-02-01')", Ledger::Mode::Bulk);
+        write(ledger, "DELETE FROM feed_link; INSERT INTO feed_link(provider,external_account_id,account_id,start_date) VALUES('P','x',1,'2024-02-01')", Ledger::Mode::Bulk);
         require(undoRefused(ledger), "undo of a link deleted and replaced outside the history");
         require(db.queryInt("SELECT count(*) FROM outside_delete WHERE table_name='feed_link' AND row_key='[\"P\",\"x\"]'") == 1,
                 "outside deletion of a link keyed by its whole key");
@@ -685,19 +685,19 @@ void links()
         Database db(":memory:");
         Ledger ledger(db);
         write(ledger, linkBase);
-        write(ledger, "INSERT INTO feed_link VALUES('P','x',1,'2024-01-01'); INSERT INTO feed_ignore VALUES(14);"
+        write(ledger, "INSERT INTO feed_link(provider,external_account_id,account_id,start_date) VALUES('P','x',1,'2024-01-01'); INSERT INTO feed_ignore VALUES(14);"
                       "INSERT INTO rename_rule(id,pattern,match_kind,payee) VALUES(1,'A','exact','B')");
         const auto logged = [&](const char* table) {
             return db.queryInt(std::string("SELECT count(*) FROM change_log WHERE table_name='") + table + "'");
         };
         const auto before = std::array{logged("feed_link"), logged("feed_ignore"), logged("rename_rule")};
         // OR REPLACE that removes a row: the deletion and the insertion are both logged.
-        write(ledger, "INSERT OR REPLACE INTO feed_link VALUES('P','x',2,'2024-05-01')");
-        write(ledger, "INSERT OR REPLACE INTO feed_link VALUES('P','w',2,'2024-06-01')"); // replaces via UNIQUE(account,provider)
+        write(ledger, "INSERT OR REPLACE INTO feed_link(provider,external_account_id,account_id,start_date) VALUES('P','x',2,'2024-05-01')");
+        write(ledger, "INSERT OR REPLACE INTO feed_link(provider,external_account_id,account_id,start_date) VALUES('P','w',2,'2024-06-01')"); // replaces via UNIQUE(account,provider)
         write(ledger, "UPDATE OR REPLACE rename_rule SET payee='D' WHERE id=1");
         write(ledger, "INSERT INTO rename_rule(pattern,match_kind,payee) VALUES('a','exact','E') "
                       "ON CONFLICT(match_kind,pattern) DO UPDATE SET payee='F'");
-        write(ledger, "INSERT INTO feed_link VALUES('P','w',2,'2024-07-01') "
+        write(ledger, "INSERT INTO feed_link(provider,external_account_id,account_id,start_date) VALUES('P','w',2,'2024-07-01') "
                       "ON CONFLICT(provider,external_account_id) DO UPDATE SET start_date=excluded.start_date");
         write(ledger, "INSERT OR REPLACE INTO feed_ignore VALUES(14)");
         require(db.queryInt("SELECT payee='F' FROM rename_rule") == 1 && db.queryInt("SELECT count(*) FROM rename_rule") == 1,
