@@ -183,6 +183,27 @@ int main()
             CHECK(snapshotDb.queryInt("SELECT count(*) FROM feed_account_snapshot WHERE provider='simplefin:snapshots' AND external_account_id IN ('linked','ignored')") == 2);
         }
 
+        {
+            core::Database countDb(":memory:");
+            core::Ledger countLedger(countDb);
+            core::FeedConnection connection{"simplefin:count", "simplefin", "cred:count", "Count"};
+            core::addFeedConnection(countLedger, connection);
+            auto countInfo = info(countDb, connection.id);
+            CHECK(!countInfo.accountsKnown && countInfo.undecided == 0);
+
+            core::FeedBatch empty{connection.id, {}, {}, true};
+            core::storeDownload(countDb, empty);
+            countInfo = info(countDb, connection.id);
+            CHECK(countInfo.accountsKnown && countInfo.undecided == 0);
+
+            core::FeedBatch populated{connection.id, {
+                {"new-account", "New savings x1234", {}, "Sample Bank", std::nullopt, {}}
+            }, {}, true};
+            core::storeDownload(countDb, populated);
+            countInfo = info(countDb, connection.id);
+            CHECK(countInfo.accountsKnown && countInfo.undecided == 1);
+        }
+
         core::Database db(":memory:");
         core::Ledger ledger(db);
         core::FeedConnection first{"simplefin:main", "simplefin", "credential:main", "Everyday"};

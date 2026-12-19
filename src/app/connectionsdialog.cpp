@@ -188,10 +188,12 @@ void ConnectionsDialog::refresh()
     const auto entries = core::feedConnections(db_);
     int selected = -1;
     for (const auto& info : entries) {
+        const auto undecided = info.accountsKnown
+            ? QString::number(static_cast<qulonglong>(info.undecided)) : tr("not downloaded yet");
         auto* item = new QListWidgetItem(QStringLiteral("%1\n%2 · %3 linked · %4 ignored · %5 undecided")
             .arg(text(info.connection.name), statusText(info))
             .arg(static_cast<qulonglong>(info.linked)).arg(static_cast<qulonglong>(info.ignored))
-            .arg(static_cast<qulonglong>(info.undecided)), connections_);
+            .arg(undecided), connections_);
         item->setData(Qt::UserRole, text(info.connection.id));
         item->setToolTip(QStringLiteral("%1\n%2").arg(text(info.connection.name), statusText(info)));
         if (info.connection.id == previous) selected = connections_->row(item);
@@ -237,9 +239,11 @@ void ConnectionsDialog::refreshSelected()
         lastError_->setText(tr("The last download failed. Try again."));
     else
         lastError_->setText(tr("None"));
+    const auto undecided = found->accountsKnown
+        ? QString::number(static_cast<qulonglong>(found->undecided)) : tr("not downloaded yet");
     counts_->setText(tr("%1 linked · %2 ignored · %3 undecided")
         .arg(static_cast<qulonglong>(found->linked)).arg(static_cast<qulonglong>(found->ignored))
-        .arg(static_cast<qulonglong>(found->undecided)));
+        .arg(undecided));
     auto batch = batchFor(selectedProvider_);
     if (!filteredProvider_.empty() && filteredProvider_ == selectedProvider_)
         accounts_->setAccountFilter(filter_);

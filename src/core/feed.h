@@ -86,6 +86,7 @@ struct FeedConnectionInfo {
     std::size_t linked = 0;
     std::size_t ignored = 0;
     std::size_t undecided = 0;
+    bool accountsKnown = false;
 };
 
 struct FeedAccountLink {

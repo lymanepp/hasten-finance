@@ -220,7 +220,8 @@ std::vector<FeedConnectionInfo> feedConnections(Database& db)
         "(SELECT count(*) FROM feed_account_ignore i WHERE i.provider=c.id),"
         "(SELECT count(*) FROM feed_account_snapshot a WHERE a.provider=c.id "
         "AND NOT EXISTS(SELECT 1 FROM feed_link l WHERE l.provider=c.id AND l.external_account_id=a.external_account_id) "
-        "AND NOT EXISTS(SELECT 1 FROM feed_account_ignore i WHERE i.provider=c.id AND i.external_account_id=a.external_account_id)) "
+        "AND NOT EXISTS(SELECT 1 FROM feed_account_ignore i WHERE i.provider=c.id AND i.external_account_id=a.external_account_id)),"
+        "coalesce(s.account_generation,0)>0 "
         "FROM feed_connection c LEFT JOIN feed_sync s ON s.provider=c.id "
         "LEFT JOIN feed_sync_failure e ON e.provider=c.id ORDER BY c.created DESC,c.rowid DESC");
     while (query.step()) {
@@ -233,6 +234,7 @@ std::vector<FeedConnectionInfo> feedConnections(Database& db)
         info.linked = static_cast<std::size_t>(query.integer(7));
         info.ignored = static_cast<std::size_t>(query.integer(8));
         info.undecided = static_cast<std::size_t>(query.integer(9));
+        info.accountsKnown = query.integer(10) != 0;
         result.push_back(std::move(info));
     }
     return result;

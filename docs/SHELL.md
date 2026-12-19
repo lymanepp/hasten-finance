@@ -44,6 +44,8 @@ If the reconciled balance differs from the last completed statement, the account
 
 **Stale links.** After a successful complete account-list response omits a linked provider account, Hasten asks whether to review its link in Connections. It does not change the link on its own. The row is marked **no longer reported** and offers any supported replacement suggestion, moving the link to another Hasten account, or removing it. Choosing No leaves all links unchanged; incomplete, failed and empty responses do not prompt. Complete account lists also remove saved details for accounts that are no longer reported and have not been linked or ignored. Linked accounts and ignored-account decisions are retained.
 
+Before the first complete account-list response for a connection, its undecided count is shown as **not downloaded yet**. A complete empty response establishes a known count of zero.
+
 ## Reviewing downloads
 
 The **Downloaded** panel appears below the register when the account has pending items, ignored items or conflicting bank records. In both keyboard schemes, use **View → Downloaded** to focus the list. Move with the arrow keys, Tab or Shift+Tab between controls, and press Space to activate a button or toggle **Show Ignored**. Escape returns to the register. Hover over a downloaded name for the bank's original wording.

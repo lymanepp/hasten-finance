@@ -4178,6 +4178,26 @@ private slots:
         QCOMPARE(verify.queryInt("SELECT count(*) FROM feed_link WHERE provider='p' AND external_account_id='new-id'"), 0);
     }
 
+    void connectionsShowUnknownAccountCountBeforeFirstCompleteDownload()
+    {
+        QTemporaryDir dir;
+        const auto path = dir.filePath(QStringLiteral("UnknownAccountCount.hasten"));
+        {
+            core::Database db(path.toStdString());
+            core::Ledger ledger(db);
+            core::addFeedConnection(ledger, {"p", "simplefin", "cred", "Count check"});
+        }
+        MainWindow window;
+        QVERIFY(window.openLedger(path));
+        window.findChild<QAction*>(QStringLiteral("connections"))->trigger();
+        auto* dialog = window.findChild<ConnectionsDialog*>(QStringLiteral("connectionsWindow"));
+        QVERIFY(dialog);
+        auto* counts = dialog->findChild<QLabel*>(QStringLiteral("connectionAccountCounts"));
+        QVERIFY(counts);
+        QVERIFY(counts->text().contains(QStringLiteral("not downloaded yet")));
+        QVERIFY(window.close());
+    }
+
     void disconnectReenablesFeedActions()
     {
         QTemporaryDir dir;
