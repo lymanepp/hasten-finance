@@ -12,6 +12,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace core {
@@ -199,8 +200,21 @@ struct LinkChoice {
     std::string externalName; // The feed's name, which a new account takes by default
     enum class Kind { Skip, Existing, New, Ignore } kind = Kind::Skip;
     std::int64_t accountId = 0; // Existing
-    std::string newName;        // New; empty means externalName
+    std::string newName;        // New; empty means the cleaned externalName
+    std::string newKind;        // New: bank, cash, credit_card, asset, liability or investment
+    std::string newTaxTreatment; // New investment: taxable, tax_deferred or tax_free
+
+    LinkChoice() = default;
+    LinkChoice(std::string id, std::string name, Kind choiceKind = Kind::Skip, std::int64_t existingAccount = 0,
+               std::string accountName = {}, std::string accountKind = {}, std::string taxTreatment = {})
+        : externalId(std::move(id)), externalName(std::move(name)), kind(choiceKind), accountId(existingAccount),
+          newName(std::move(accountName)), newKind(std::move(accountKind)), newTaxTreatment(std::move(taxTreatment)) {}
 };
+
+// Defaults shown when creating a ledger account from a provider account.
+std::string suggestedFeedAccountName(const std::string& providerName);
+std::string suggestedFeedAccountKind(const std::string& providerName);
+std::string suggestedFeedAccountTaxTreatment(const std::string& providerName);
 
 // If provided, the cached batch seeds newly linked accounts in the same write.
 // Links the chosen feed accounts, creating the new accounts, and remembers

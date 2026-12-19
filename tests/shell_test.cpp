@@ -3415,6 +3415,12 @@ private slots:
             QTest::keyClick(a, Qt::Key_Down); // Create new account
             QVERIFY(a->currentText().startsWith(QStringLiteral("Create new account")));
             QTest::keyClick(a, Qt::Key_Tab);
+            auto* createdName = dialog.findChild<QLineEdit*>(QStringLiteral("newName-a"));
+            QCOMPARE(QApplication::focusWidget(), createdName);
+            createdName->setText(QStringLiteral("Daily Checking"));
+            QTest::keyClick(QApplication::focusWidget(), Qt::Key_Tab);
+            QCOMPARE(QApplication::focusWidget(), dialog.findChild<QComboBox*>(QStringLiteral("newType-a")));
+            QTest::keyClick(QApplication::focusWidget(), Qt::Key_Tab);
             QCOMPARE(QApplication::focusWidget(), b);
             for (int i = 0; i < 4; ++i)
                 QTest::keyClick(b, Qt::Key_Down);
@@ -3424,7 +3430,7 @@ private slots:
             QCOMPARE(dialog.result(), static_cast<int>(QDialog::Accepted));
         }
         QCOMPARE(links(), 2);
-        QCOMPARE(db.queryInt("SELECT count(*) FROM account WHERE name='Everyday Checking x1111'"), 1);
+        QCOMPARE(db.queryInt("SELECT count(*) FROM account WHERE name='Daily Checking'"), 1);
         QCOMPARE(db.queryInt("SELECT count(*) FROM feed_link WHERE external_account_id='c'"), 0); // Left for later
         QCOMPARE(db.queryInt("SELECT count(*) FROM feed_account_ignore"), 0);
         // One step takes back both links and the new account.
@@ -3570,6 +3576,125 @@ private slots:
             core::redo(ledger);
         }
         QVERIFY2(unexpected.isEmpty(), qPrintable(unexpected));
+    }
+
+    void createFeedAccountDetails()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto path = dir.filePath(QStringLiteral("CreateFeedAccount.hasten"));
+        core::createLedger(QFileInfo(path).filesystemAbsoluteFilePath());
+        core::Database db(path.toStdString());
+        core::Ledger ledger(db);
+        db.exec("INSERT INTO feed_connection(id,kind,credential_name,created) VALUES "
+                "('simplefin','simplefin','Hasten/SimpleFIN','2026-01-01T00:00:00Z')");
+        core::FeedBatch batch{"simplefin", {
+            {"hsa", "Health Savings Account (1234)", {}},
+            {"visa", "Rewards Visa x5678", {}},
+            {"broker", "Personal Brokerage 9012", {}},
+            {"unknown", "Rainy Day", {}},
+            {"cash", "Travel Wallet", {}},
+            {"asset", "Home Value Asset", {}},
+            {"loan", "Mortgage Loan", {}},
+            {"plain", "Everyday Checking", {}},
+            {"plan", "Retirement Plan 2026", {}},
+            {"ira", "Traditional IRA ...3456", {}}
+        }};
+        ConnectAccountsDialog dialog(ledger, batch, nullptr);
+        dialog.show();
+        QVERIFY(QTest::qWaitForWindowActive(&dialog));
+        for (const auto* id : {"hsa", "visa", "broker", "unknown", "cash", "asset", "loan", "plain", "plan", "ira"}) {
+            auto* action = dialog.findChild<QComboBox*>(QStringLiteral("choice-%1").arg(QString::fromLatin1(id)));
+            QVERIFY(action);
+            int create = -1;
+            for (int i = 0; i < action->count(); ++i)
+                if (action->itemText(i).startsWith(QStringLiteral("Create new account"))) create = i;
+            QVERIFY(create >= 0);
+            action->setCurrentIndex(create);
+            auto* name = dialog.findChild<QLineEdit*>(QStringLiteral("newName-%1").arg(QString::fromLatin1(id)));
+            auto* type = dialog.findChild<QComboBox*>(QStringLiteral("newType-%1").arg(QString::fromLatin1(id)));
+            QVERIFY2(name && type, "creating a feed account must expose editable name and type");
+        }
+        auto* hsaName = dialog.findChild<QLineEdit*>(QStringLiteral("newName-hsa"));
+        auto* hsaType = dialog.findChild<QComboBox*>(QStringLiteral("newType-hsa"));
+        auto* hsaTax = dialog.findChild<QComboBox*>(QStringLiteral("newTax-hsa"));
+        QVERIFY(hsaName && hsaType && hsaTax);
+        QCOMPARE(hsaName->text(), QStringLiteral("Health Savings Account"));
+        QCOMPARE(hsaType->currentData().toString(), QStringLiteral("investment"));
+        QCOMPARE(hsaTax->currentData().toString(), QStringLiteral("tax_free"));
+        QVERIFY(hsaTax->isVisible());
+        hsaTax->setCurrentIndex(hsaTax->findData(QStringLiteral("tax_deferred")));
+        hsaName->setText(QStringLiteral("Family HSA"));
+        auto* visaName = dialog.findChild<QLineEdit*>(QStringLiteral("newName-visa"));
+        auto* visaType = dialog.findChild<QComboBox*>(QStringLiteral("newType-visa"));
+        QCOMPARE(visaName->text(), QStringLiteral("Rewards Visa"));
+        QCOMPARE(visaType->currentData().toString(), QStringLiteral("credit_card"));
+        auto* brokerName = dialog.findChild<QLineEdit*>(QStringLiteral("newName-broker"));
+        auto* brokerType = dialog.findChild<QComboBox*>(QStringLiteral("newType-broker"));
+        QCOMPARE(brokerName->text(), QStringLiteral("Personal Brokerage"));
+        QCOMPARE(brokerType->currentData().toString(), QStringLiteral("investment"));
+        auto* unknownType = dialog.findChild<QComboBox*>(QStringLiteral("newType-unknown"));
+        QCOMPARE(unknownType->currentData().toString(), QStringLiteral("bank"));
+        unknownType->setCurrentIndex(unknownType->findData(QStringLiteral("cash")));
+        QCOMPARE(dialog.findChild<QComboBox*>(QStringLiteral("newType-cash"))->currentData().toString(), QStringLiteral("cash"));
+        QCOMPARE(dialog.findChild<QComboBox*>(QStringLiteral("newType-asset"))->currentData().toString(), QStringLiteral("asset"));
+        QCOMPARE(dialog.findChild<QComboBox*>(QStringLiteral("newType-loan"))->currentData().toString(), QStringLiteral("liability"));
+        QCOMPARE(dialog.findChild<QLineEdit*>(QStringLiteral("newName-plain"))->text(), QStringLiteral("Everyday Checking"));
+        QCOMPARE(dialog.findChild<QLineEdit*>(QStringLiteral("newName-plan"))->text(), QStringLiteral("Retirement Plan 2026"));
+        QCOMPARE(dialog.findChild<QLineEdit*>(QStringLiteral("newName-ira"))->text(), QStringLiteral("Traditional IRA"));
+        QCOMPARE(dialog.findChild<QComboBox*>(QStringLiteral("newTax-ira"))->currentData().toString(), QStringLiteral("tax_deferred"));
+        dialog.findChild<QPushButton*>(QStringLiteral("saveLinks"))->click();
+        QVERIFY(!dialog.isVisible());
+        QCOMPARE(db.queryInt("SELECT count(*) FROM account WHERE name='Family HSA' AND kind='investment' AND tax_treatment='tax_deferred'"), 1);
+        QCOMPARE(db.queryInt("SELECT count(*) FROM account WHERE name='Rewards Visa' AND kind='credit_card'"), 1);
+        QCOMPARE(db.queryInt("SELECT count(*) FROM account WHERE name='Personal Brokerage' AND kind='investment' AND tax_treatment='taxable'"), 1);
+        QCOMPARE(db.queryInt("SELECT count(*) FROM account WHERE name='Rainy Day' AND kind='cash'"), 1);
+        QCOMPARE(db.queryInt("SELECT count(*) FROM account WHERE name='Travel Wallet' AND kind='cash'"), 1);
+        QCOMPARE(db.queryInt("SELECT count(*) FROM account WHERE name='Home Value Asset' AND kind='asset'"), 1);
+        QCOMPARE(db.queryInt("SELECT count(*) FROM account WHERE name='Mortgage Loan' AND kind='liability'"), 1);
+        QCOMPARE(db.queryInt("SELECT count(*) FROM account WHERE name='Retirement Plan 2026'"), 1);
+        QCOMPARE(db.queryInt("SELECT count(*) FROM account WHERE name='Traditional IRA' AND kind='investment' AND tax_treatment='tax_deferred'"), 1);
+        core::undo(ledger);
+        QCOMPARE(db.queryInt("SELECT count(*) FROM account"), 0);
+        QCOMPARE(db.queryInt("SELECT count(*) FROM feed_link"), 0);
+        core::redo(ledger);
+        QCOMPARE(db.queryInt("SELECT count(*) FROM account WHERE name='Family HSA' AND tax_treatment='tax_deferred'"), 1);
+    }
+
+    void duplicateCreatedFeedAccountName()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto path = dir.filePath(QStringLiteral("DuplicateFeedAccount.hasten"));
+        core::createLedger(QFileInfo(path).filesystemAbsoluteFilePath());
+        core::Database db(path.toStdString());
+        core::Ledger ledger(db);
+        db.exec("INSERT INTO account(name,kind) VALUES ('Existing Name','bank');"
+                "INSERT INTO feed_connection(id,kind,credential_name,created) VALUES "
+                "('simplefin','simplefin','Hasten/SimpleFIN','2026-01-01T00:00:00Z')");
+        ConnectAccountsDialog dialog(ledger, {"simplefin", {{"new", "New Savings", {}}}}, nullptr);
+        dialog.show();
+        auto* action = dialog.findChild<QComboBox*>(QStringLiteral("choice-new"));
+        QVERIFY(action);
+        for (int i = 0; i < action->count(); ++i)
+            if (action->itemText(i).startsWith(QStringLiteral("Create new account"))) action->setCurrentIndex(i);
+        auto* name = dialog.findChild<QLineEdit*>(QStringLiteral("newName-new"));
+        QVERIFY(name);
+        name->setText(QStringLiteral("Existing Name"));
+        QString message;
+        QTimer answer;
+        answer.callOnTimeout([&] {
+            if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+                message = box->text();
+                box->accept();
+            }
+        });
+        answer.start(5);
+        dialog.findChild<QPushButton*>(QStringLiteral("saveLinks"))->click();
+        QVERIFY2(message.contains(QStringLiteral("already exists")), qPrintable(message));
+        QVERIFY(dialog.isVisible());
+        QCOMPARE(db.queryInt("SELECT count(*) FROM account"), 1);
+        QCOMPARE(db.queryInt("SELECT count(*) FROM feed_link"), 0);
     }
 
     void failedClaimSave()
