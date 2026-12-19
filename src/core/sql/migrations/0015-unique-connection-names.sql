@@ -46,15 +46,28 @@ UPDATE session_state SET logging = 0;
 UPDATE feed_connection SET name = (SELECT name FROM connection_name_after WHERE id = feed_connection.id);
 UPDATE session_state SET logging = (SELECT logging FROM connection_name_logging);
 
--- Keep pre-migration edits replayable against the migrated connection names.
-UPDATE change_log SET before = json_set(before, '$.name',
-    (SELECT name FROM connection_name_after WHERE id = json_extract(change_log.before, '$.id')))
+-- Keep only snapshots of names this migration changed in step with their row.
+-- Historical names outside the migration's rename must remain undoable.
+UPDATE change_log SET before = json_set(before, '$.name', (
+    SELECT migrated.name FROM connection_name_before original
+    JOIN connection_name_after migrated USING (id)
+    WHERE original.id = json_extract(change_log.before, '$.id')))
 WHERE table_name = 'feed_connection' AND before IS NOT NULL
-  AND EXISTS (SELECT 1 FROM connection_name_after WHERE id = json_extract(change_log.before, '$.id'));
-UPDATE change_log SET after = json_set(after, '$.name',
-    (SELECT name FROM connection_name_after WHERE id = json_extract(change_log.after, '$.id')))
+  AND EXISTS (SELECT 1 FROM connection_name_before original
+              JOIN connection_name_after migrated USING (id)
+              WHERE original.id = json_extract(change_log.before, '$.id')
+                AND original.original <> migrated.name
+                AND json_extract(change_log.before, '$.name') = original.original);
+UPDATE change_log SET after = json_set(after, '$.name', (
+    SELECT migrated.name FROM connection_name_before original
+    JOIN connection_name_after migrated USING (id)
+    WHERE original.id = json_extract(change_log.after, '$.id')))
 WHERE table_name = 'feed_connection' AND after IS NOT NULL
-  AND EXISTS (SELECT 1 FROM connection_name_after WHERE id = json_extract(change_log.after, '$.id'));
+  AND EXISTS (SELECT 1 FROM connection_name_before original
+              JOIN connection_name_after migrated USING (id)
+              WHERE original.id = json_extract(change_log.after, '$.id')
+                AND original.original <> migrated.name
+                AND json_extract(change_log.after, '$.name') = original.original);
 
 CREATE UNIQUE INDEX feed_connection_name_unique
 ON feed_connection(trim(name, char(9)||char(10)||char(13)||' ') COLLATE NOCASE);

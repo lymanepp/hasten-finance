@@ -30,6 +30,33 @@ int main()
     try {
         // Version 14 allowed duplicates. Upgrading keeps unique names and
         // numbers duplicate SimpleFIN names oldest-first.
+        const auto historyMigrationPath = std::filesystem::temp_directory_path() / "hasten-connection-history.hasten";
+        std::filesystem::remove(historyMigrationPath);
+        {
+            core::Database oldDb(core::utf8Path(historyMigrationPath));
+            core::Ledger oldLedger(oldDb);
+            oldDb.exec("DROP INDEX feed_connection_name_unique; "
+                       "ALTER TABLE feed_account_snapshot DROP COLUMN account_generation; "
+                       "ALTER TABLE feed_sync DROP COLUMN account_list_complete; "
+                       "ALTER TABLE feed_sync DROP COLUMN account_generation");
+            core::addFeedConnection(oldLedger,
+                {"legacy:history", "simplefin", "cred:history", "Daily"},
+                sys_days{2026y/December/1});
+            core::renameFeedConnection(oldLedger, "legacy:history", "Earlier name");
+            core::renameFeedConnection(oldLedger, "legacy:history", "Daily");
+            oldDb.exec("PRAGMA user_version = 14");
+        }
+        {
+            core::Database upgradedDb(core::utf8Path(historyMigrationPath));
+            core::Ledger upgradedLedger(upgradedDb);
+            core::undo(upgradedLedger);
+            auto name = upgradedDb.prepare("SELECT name FROM feed_connection WHERE id='legacy:history'");
+            CHECK(name.step() && name.text(0) == "Earlier name");
+        }
+        for (const auto& entry : std::filesystem::directory_iterator(historyMigrationPath.parent_path()))
+            if (entry.path().filename().string().rfind(historyMigrationPath.filename().string(), 0) == 0)
+                std::filesystem::remove(entry.path());
+
         const auto migrationPath = std::filesystem::temp_directory_path() / "hasten-connection-names.hasten";
         std::filesystem::remove(migrationPath);
         {
