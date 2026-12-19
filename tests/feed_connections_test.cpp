@@ -517,7 +517,8 @@ int main()
         db.exec("INSERT INTO account(id,name,kind,tax_treatment) VALUES"
                 "(4,'Family HSA primary','investment','tax_free'),(5,'Family HSA backup','investment','tax_free'),"
                 "(6,'Family HSA account one','investment','tax_free'),(7,'Family HSA account two','investment','tax_free'),"
-                "(8,'529 Plan account','investment','tax_free')");
+                "(8,'529 Plan account x3333','investment','tax_free'),"
+                "(10,'Retirement 529 College Plan x4444','investment','tax_free')");
         CHECK(core::linkFeedAccounts(ledger, health.id,
             {{"old-hsa-primary", "Family HSA primary x1111", core::LinkChoice::Kind::Existing, 4, {}},
              {"old-hsa-backup", "Family HSA backup x2222", core::LinkChoice::Kind::Existing, 5, {}}}, today, reach) == 2);
@@ -525,7 +526,8 @@ int main()
             {{"old-hsa-one", "Family HSA account one", core::LinkChoice::Kind::Existing, 6, {}},
              {"old-hsa-two", "Family HSA account two", core::LinkChoice::Kind::Existing, 7, {}}}, today, reach) == 2);
         CHECK(core::linkFeedAccounts(ledger, education.id,
-            {{"old-529", "529 Plan x3333", core::LinkChoice::Kind::Existing, 8, {}}}, today, reach) == 1);
+            {{"old-529", "529 Plan x3333", core::LinkChoice::Kind::Existing, 8, {}},
+             {"old-529-second", "Retirement 529 College Plan x4444", core::LinkChoice::Kind::Existing, 10, {}}}, today, reach) == 2);
         core::storeDownload(db, {health.id, {
             {"old-hsa-primary", "Family HSA primary x1111", {
                 {"hsa-duplicate", "2026-12-01", core::Money::fromCents(-100), "Contribution", "{}"}
@@ -535,6 +537,10 @@ int main()
         core::storeDownload(db, {ambiguousHealth.id, {
             {"old-hsa-one", "Family HSA account one", {}, "Fictional Trust", core::Money::fromCents(100000), "2026-12-01"},
             {"old-hsa-two", "Family HSA account two", {}, "Fictional Trust", core::Money::fromCents(100000), "2026-12-01"}
+        }});
+        core::storeDownload(db, {education.id, {
+            {"old-529", "529 Plan x3333", {}, "Fictional Trust", core::Money::fromCents(300000), "2026-12-01"},
+            {"old-529-second", "Retirement 529 College Plan x4444", {}, "Fictional Trust", core::Money::fromCents(400000), "2026-12-01"}
         }});
         const auto replacements = core::suggestFeedLinkReplacements(db, health.id, {
             {"new-hsa-primary", "Family HSA primary x9999", {}, "Fictional Trust", core::Money::fromCents(100000), "2026-12-02"},
@@ -566,6 +572,18 @@ int main()
             {"new-roth", "Roth IRA x3333", {}, "Fictional Trust", core::Money::fromCents(100000), "2026-12-02"}
         });
         CHECK(differentSubtype.empty());
+        const auto educationReplacements = core::suggestFeedLinkReplacements(db, education.id, {
+            {"new-529-a", "Cedar College Education 529 Plan x3333", {}, "Fictional Trust", core::Money::fromCents(300000), "2026-12-02"},
+            {"new-529-b", "Cedar Retirement 529 Plan x4444", {}, "Fictional Trust", core::Money::fromCents(400000), "2026-12-02"}
+        });
+        CHECK(educationReplacements.size() == 2);
+        CHECK(educationReplacements[0].oldExternalId == "old-529" && educationReplacements[0].newExternalId == "new-529-a");
+        CHECK(educationReplacements[1].oldExternalId == "old-529-second" && educationReplacements[1].newExternalId == "new-529-b");
+        const auto tiedEducation = core::suggestFeedLinkReplacements(db, education.id, {
+            {"new-529-tie-a", "529 Plan x3333", {}, "Fictional Trust", core::Money::fromCents(300000), "2026-12-02"},
+            {"new-529-tie-b", "529 Plan x3333", {}, "Fictional Trust", core::Money::fromCents(300000), "2026-12-02"}
+        });
+        CHECK(tiedEducation.empty());
 
         core::recordFeedFailure(db, first.id, core::FeedFailure::DownloadFailed);
         CHECK(info(db, first.id).lastFailure == core::FeedFailure::DownloadFailed);
