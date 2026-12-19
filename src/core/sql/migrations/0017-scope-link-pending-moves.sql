@@ -29,15 +29,13 @@ BEGIN
     WHERE f.provider=NEW.provider
       AND (f.external_account_id IN (OLD.external_account_id,NEW.external_account_id)
            OR f.external_account_id IN (SELECT value FROM json_each(NEW.replaced_external_ids)))
-      AND NOT EXISTS (SELECT 1 FROM feed_match WHERE feed_item_id=f.id)
-      AND NOT EXISTS (SELECT 1 FROM feed_ignore WHERE feed_item_id=f.id);
+      AND NOT EXISTS (SELECT 1 FROM feed_match WHERE feed_item_id=f.id);
     UPDATE feed_item SET account_id=NEW.account_id
     WHERE provider=NEW.provider
       AND (external_account_id IN (OLD.external_account_id,NEW.external_account_id)
            OR external_account_id IN (SELECT value FROM json_each(NEW.replaced_external_ids)))
       AND account_id=OLD.account_id
-      AND NOT EXISTS (SELECT 1 FROM feed_match WHERE feed_item_id=feed_item.id)
-      AND NOT EXISTS (SELECT 1 FROM feed_ignore WHERE feed_item_id=feed_item.id);
+      AND NOT EXISTS (SELECT 1 FROM feed_match WHERE feed_item_id=feed_item.id);
     DELETE FROM feed_link_pending_origin
     WHERE account_id=NEW.account_id AND feed_item_id IN (
         SELECT f.id FROM feed_item f WHERE f.provider=NEW.provider
@@ -46,8 +44,7 @@ BEGIN
           AND f.account_id=NEW.account_id);
 END;
 
--- Ignored items are not pending, and an insert-move has the same undo
--- bookkeeping rules as an update-move.
+-- Ignored items keep their ignore marker and move with the linked account.
 DROP TRIGGER IF EXISTS feed_link_move_pending_insert;
 CREATE TRIGGER feed_link_move_pending_insert AFTER INSERT ON feed_link
 BEGIN
@@ -56,26 +53,15 @@ BEGIN
     WHERE f.provider=NEW.provider AND (f.external_account_id=NEW.external_account_id
       OR f.external_account_id IN (SELECT value FROM json_each(NEW.replaced_external_ids)))
       AND f.account_id<>NEW.account_id
-      AND NOT EXISTS (SELECT 1 FROM feed_match WHERE feed_item_id=f.id)
-      AND NOT EXISTS (SELECT 1 FROM feed_ignore WHERE feed_item_id=f.id);
+      AND NOT EXISTS (SELECT 1 FROM feed_match WHERE feed_item_id=f.id);
     UPDATE feed_item SET account_id=NEW.account_id
     WHERE provider=NEW.provider AND (external_account_id=NEW.external_account_id
       OR external_account_id IN (SELECT value FROM json_each(NEW.replaced_external_ids)))
       AND account_id<>NEW.account_id
-      AND NOT EXISTS (SELECT 1 FROM feed_match WHERE feed_item_id=feed_item.id)
-      AND NOT EXISTS (SELECT 1 FROM feed_ignore WHERE feed_item_id=feed_item.id);
+      AND NOT EXISTS (SELECT 1 FROM feed_match WHERE feed_item_id=feed_item.id);
 END;
 
--- Once a row is matched or ignored, its old pending location is no longer
--- needed for a future link replay.
+-- Preserve origin rows through match and ignore so undoing those actions, then
+-- undoing a link move, returns the item to its prior account.
 DROP TRIGGER IF EXISTS feed_link_pending_origin_match;
-CREATE TRIGGER feed_link_pending_origin_match AFTER INSERT ON feed_match
-BEGIN
-    DELETE FROM feed_link_pending_origin WHERE feed_item_id=NEW.feed_item_id;
-END;
-
 DROP TRIGGER IF EXISTS feed_link_pending_origin_ignore;
-CREATE TRIGGER feed_link_pending_origin_ignore AFTER INSERT ON feed_ignore
-BEGIN
-    DELETE FROM feed_link_pending_origin WHERE feed_item_id=NEW.feed_item_id;
-END;

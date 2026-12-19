@@ -79,29 +79,40 @@ int main()
             core::linkFeedAccounts(linkLedger, connection.id,
                 {{"current-b", "Current account B", core::LinkChoice::Kind::Existing, 1, {}}}, today, reach);
             CHECK(core::storeFeed(linkDb, {connection.id, {
-                {"current-b", "Current account B", {{"item-b", "2026-12-02", core::Money::fromCents(-200), "B purchase", "{}"}}}
-            }}) == 1);
+                {"current-b", "Current account B", {
+                    {"item-b", "2026-12-02", core::Money::fromCents(-200), "B purchase", "{}"},
+                    {"item-ignored", "2026-12-02", core::Money::fromCents(-250), "Ignored purchase", "{}"}
+                }}
+            }}) == 2);
+            const auto itemIgnored = linkDb.queryInt("SELECT id FROM feed_item WHERE provider_txn_id='item-ignored'");
+            core::ignore(linkLedger, itemIgnored);
 
             core::changeFeedLink(linkLedger, connection.id, "current-b", 2);
             CHECK(linkDb.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='item-a'") == 1);
             CHECK(linkDb.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='item-b'") == 2);
-            CHECK(linkDb.queryInt("SELECT count(*) FROM feed_link_pending_origin") == 1);
+            CHECK(linkDb.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='item-ignored'") == 2);
+            CHECK(linkDb.queryInt("SELECT count(*) FROM feed_ignore WHERE feed_item_id=" + std::to_string(itemIgnored)) == 1);
+            CHECK(linkDb.queryInt("SELECT count(*) FROM feed_link_pending_origin") == 2);
             core::undo(linkLedger);
             CHECK(linkDb.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='item-a'") == 1);
             CHECK(linkDb.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='item-b'") == 1);
+            CHECK(linkDb.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='item-ignored'") == 1);
+            CHECK(linkDb.queryInt("SELECT count(*) FROM feed_ignore WHERE feed_item_id=" + std::to_string(itemIgnored)) == 1);
             core::redo(linkLedger);
             CHECK(linkDb.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='item-a'") == 1);
             CHECK(linkDb.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='item-b'") == 2);
+            CHECK(linkDb.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='item-ignored'") == 2);
 
             core::changeFeedLink(linkLedger, connection.id, "current-b", 3);
             CHECK(linkDb.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='item-a'") == 1);
             CHECK(linkDb.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='item-b'") == 3);
-            CHECK(linkDb.queryInt("SELECT count(*) FROM feed_link_pending_origin") == 1);
+            CHECK(linkDb.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='item-ignored'") == 3);
+            CHECK(linkDb.queryInt("SELECT count(*) FROM feed_link_pending_origin") == 2);
             core::undo(linkLedger);
             CHECK(linkDb.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='item-b'") == 2);
             core::redo(linkLedger);
             CHECK(linkDb.queryInt("SELECT account_id FROM feed_item WHERE provider_txn_id='item-b'") == 3);
-            CHECK(linkDb.queryInt("SELECT count(*) FROM feed_link_pending_origin") == 1);
+            CHECK(linkDb.queryInt("SELECT count(*) FROM feed_link_pending_origin") == 2);
 
             CHECK(core::storeFeed(linkDb, {connection.id, {
                 {"current-b", "Current account B", {
@@ -112,12 +123,34 @@ int main()
             core::changeFeedLink(linkLedger, connection.id, "current-b", 2);
             const auto itemC = linkDb.queryInt("SELECT id FROM feed_item WHERE provider_txn_id='item-c'");
             const auto itemD = linkDb.queryInt("SELECT id FROM feed_item WHERE provider_txn_id='item-d'");
-            CHECK(linkDb.queryInt("SELECT count(*) FROM feed_link_pending_origin") == 3);
+            CHECK(linkDb.queryInt("SELECT count(*) FROM feed_link_pending_origin") == 4);
             core::accept(linkLedger, itemC);
             core::ignore(linkLedger, itemD);
-            CHECK(linkDb.queryInt("SELECT count(*) FROM feed_link_pending_origin") == 1);
+            CHECK(linkDb.queryInt("SELECT count(*) FROM feed_link_pending_origin") == 4);
             core::changeFeedLink(linkLedger, connection.id, "current-b", std::nullopt);
             CHECK(linkDb.queryInt("SELECT count(*) FROM feed_link_pending_origin") == 0);
+        }
+
+        {
+            core::Database undoLinkDb(":memory:");
+            core::Ledger undoLinkLedger(undoLinkDb);
+            core::FeedConnection connection{"simplefin:undo-link-chain", "simplefin", "cred:undo-link-chain", "Undo chain"};
+            core::addFeedConnection(undoLinkLedger, connection);
+            undoLinkDb.exec("INSERT INTO account(id,name,kind) VALUES(1,'Before','bank'),(2,'After','bank')");
+            core::linkFeedAccounts(undoLinkLedger, connection.id,
+                {{"account", "Checking", core::LinkChoice::Kind::Existing, 1, {}}},
+                2026y/December/10, 2026y/September/12);
+            CHECK(core::storeFeed(undoLinkDb, {connection.id, {{"account", "Checking", {
+                {"accepted-item", "2026-12-01", core::Money::fromCents(-100), "Purchase", "{}"}
+            }}}}) == 1);
+            const auto acceptedItem = undoLinkDb.queryInt("SELECT id FROM feed_item WHERE provider_txn_id='accepted-item'");
+            core::changeFeedLink(undoLinkLedger, connection.id, "account", 2);
+            core::accept(undoLinkLedger, acceptedItem);
+            CHECK(undoLinkDb.queryInt("SELECT account_id FROM feed_item WHERE id=" + std::to_string(acceptedItem)) == 2);
+            core::undo(undoLinkLedger);
+            CHECK(undoLinkDb.queryInt("SELECT count(*) FROM feed_match WHERE feed_item_id=" + std::to_string(acceptedItem)) == 0);
+            core::undo(undoLinkLedger);
+            CHECK(undoLinkDb.queryInt("SELECT account_id FROM feed_item WHERE id=" + std::to_string(acceptedItem)) == 1);
         }
 
         const auto migrationPath = std::filesystem::temp_directory_path() / "hasten-connection-names.hasten";

@@ -692,14 +692,12 @@ BEGIN
     WHERE f.provider=NEW.provider AND (f.external_account_id=NEW.external_account_id
       OR f.external_account_id IN (SELECT value FROM json_each(NEW.replaced_external_ids)))
       AND f.account_id<>NEW.account_id
-      AND NOT EXISTS (SELECT 1 FROM feed_match WHERE feed_item_id=f.id)
-      AND NOT EXISTS (SELECT 1 FROM feed_ignore WHERE feed_item_id=f.id);
+      AND NOT EXISTS (SELECT 1 FROM feed_match WHERE feed_item_id=f.id);
     UPDATE feed_item SET account_id=NEW.account_id
     WHERE provider=NEW.provider AND (external_account_id=NEW.external_account_id
       OR external_account_id IN (SELECT value FROM json_each(NEW.replaced_external_ids)))
       AND account_id<>NEW.account_id
-      AND NOT EXISTS (SELECT 1 FROM feed_match WHERE feed_item_id=feed_item.id)
-      AND NOT EXISTS (SELECT 1 FROM feed_ignore WHERE feed_item_id=feed_item.id);
+      AND NOT EXISTS (SELECT 1 FROM feed_match WHERE feed_item_id=feed_item.id);
 END;
 
 CREATE TRIGGER feed_link_move_pending_update AFTER UPDATE OF account_id ON feed_link
@@ -710,15 +708,13 @@ BEGIN
     WHERE f.provider=NEW.provider
       AND (f.external_account_id IN (OLD.external_account_id,NEW.external_account_id)
            OR f.external_account_id IN (SELECT value FROM json_each(NEW.replaced_external_ids)))
-      AND NOT EXISTS (SELECT 1 FROM feed_match WHERE feed_item_id=f.id)
-      AND NOT EXISTS (SELECT 1 FROM feed_ignore WHERE feed_item_id=f.id);
+      AND NOT EXISTS (SELECT 1 FROM feed_match WHERE feed_item_id=f.id);
     UPDATE feed_item SET account_id=NEW.account_id
     WHERE provider=NEW.provider
       AND (external_account_id IN (OLD.external_account_id,NEW.external_account_id)
            OR external_account_id IN (SELECT value FROM json_each(NEW.replaced_external_ids)))
       AND account_id=OLD.account_id
-      AND NOT EXISTS (SELECT 1 FROM feed_match WHERE feed_item_id=feed_item.id)
-      AND NOT EXISTS (SELECT 1 FROM feed_ignore WHERE feed_item_id=feed_item.id);
+      AND NOT EXISTS (SELECT 1 FROM feed_match WHERE feed_item_id=feed_item.id);
     DELETE FROM feed_link_pending_origin
     WHERE account_id=NEW.account_id AND feed_item_id IN (
         SELECT f.id FROM feed_item f WHERE f.provider=NEW.provider
@@ -732,16 +728,6 @@ WHEN (SELECT logging = 0 AND indexing = 0 FROM session_state)
 BEGIN
     INSERT OR REPLACE INTO outside_delete (table_name, row_key, group_id)
     SELECT 'feed_link', json_array(OLD.provider, OLD.external_account_id), group_id FROM session_state;
-END;
-
-CREATE TRIGGER feed_link_pending_origin_ignore AFTER INSERT ON feed_ignore
-BEGIN
-    DELETE FROM feed_link_pending_origin WHERE feed_item_id=NEW.feed_item_id;
-END;
-
-CREATE TRIGGER feed_link_pending_origin_match AFTER INSERT ON feed_match
-BEGIN
-    DELETE FROM feed_link_pending_origin WHERE feed_item_id=NEW.feed_item_id;
 END;
 
 CREATE TRIGGER feed_link_unlink_pending AFTER DELETE ON feed_link
