@@ -47,9 +47,25 @@ The [Windows CI job](../.github/workflows/ci.yml) lists the eight slowest GUI ch
 
 After building, run `tools/dev/run ctest --test-dir build/debug -L phase1 --output-on-failure` for the database subset. Use `build/checked` for sanitizers or `build/release` for speed checks.
 
+## Issues
+
+All remaining work is a [GitHub issue](https://github.com/lymanepp/hasten-finance/issues). Give every open issue:
+
+- **Exactly one type label:**
+  - `type: bug`: something works wrong;
+  - `type: feature`: new or changed behavior;
+  - `type: task`: refactoring, tests, CI or cleanup, with no change in behavior;
+  - `type: decision`: an open question, settled by recording the answer in the document that owns the topic;
+  - `type: verification`: a manual or real-data check;
+  - `type: docs`: documentation only.
+- **One or more area labels:** `area: ledger`, `import`, `register`, `feeds`, `reconcile`, `reports`, `investments`, `release` or `ci`.
+- **A milestone:** `Phase 4`–`Phase 7` (see [PLAN.md](PLAN.md#phases); Phase 7 holds everything needed before Quicken is retired), or `After cutover`.
+
+There are no priority labels: the milestone says when, and the order within it is the plan's. Close duplicates and dropped work with GitHub's "not planned" reason.
+
 ## Hand-offs
 
 - Instructions and reports go in `docs/TEMP_*.md`. They are never committed.
 - A report is short: what was built, choices the docs didn't settle, probe findings, pass counts for each build and CI job, and anything deferred. No logs.
-- All remaining work is a GitHub issue. Anything deferred, found while probing, or left out of a step gets an issue, never a note or checkbox in `docs/`.
+- All remaining work is an [issue](#issues), labelled and given a milestone. Anything deferred, found while probing, or left out of a step gets an issue, never a note or checkbox in `docs/`.
 - When work merges, close its issue (`Fixes #N` in the commit), move lasting behavior into the permanent document that owns it, and update `PLAN.md`'s phase status if a phase changed.
