@@ -70,6 +70,38 @@ int main()
     CHECK(core::lastFourDigits("Account 123") == "");
     CHECK(core::lastFourDigits("12345 Plan") == "2345");
     CHECK(core::lastFourDigits("") == "");
+    CHECK(core::suggestedFeedAccountName("Lyman HSA (7321)") == "Lyman HSA");
+    CHECK(core::suggestedFeedAccountName("Checking - 1234") == "Checking");
+    CHECK(core::suggestedFeedAccountName("Checking *1234") == "Checking");
+    CHECK(core::suggestedFeedAccountName("Checking:1234") == "Checking");
+    CHECK(core::suggestedFeedAccountName("Checking – 1234") == "Checking");
+    CHECK(core::suggestedFeedAccountName("Checking — 1234") == "Checking");
+    CHECK(core::suggestedFeedAccountName("Everyday Checking x1234") == "Everyday Checking");
+    CHECK(core::suggestedFeedAccountName("Personal Brokerage 5678") == "Personal Brokerage");
+    CHECK(core::suggestedFeedAccountName("Home Value Asset 9012") == "Home Value Asset");
+    CHECK(core::suggestedFeedAccountName("Plan 2026") == "Plan 2026");
+    CHECK(core::suggestedFeedAccountName("Christmas Savings 2026") == "Christmas Savings 2026");
+    CHECK(core::suggestedFeedAccountName("Fox 1234") == "Fox 1234");
+    CHECK(core::suggestedFeedAccountName("#1234") == "#1234");
+    CHECK(core::suggestedFeedAccountName("(7321)") == "(7321)");
+    CHECK(core::suggestedFeedAccountName("Everyday Checking") == "Everyday Checking");
+    CHECK(core::suggestedFeedAccountKind("Daily Checking") == "bank");
+    CHECK(core::suggestedFeedAccountKind("Travel Wallet") == "cash");
+    CHECK(core::suggestedFeedAccountKind("Rewards Visa") == "credit_card");
+    CHECK(core::suggestedFeedAccountKind("Home Value Asset") == "asset");
+    CHECK(core::suggestedFeedAccountKind("Home Value") == "asset");
+    CHECK(core::suggestedFeedAccountKind("Home Equity") == "asset");
+    CHECK(core::suggestedFeedAccountKind("Mortgage Loan") == "liability");
+    CHECK(core::suggestedFeedAccountKind("Line of Credit") == "liability");
+    CHECK(core::suggestedFeedAccountKind("Personal Brokerage") == "investment");
+    CHECK(core::suggestedFeedAccountKind("529 Plan") == "investment");
+    CHECK(core::suggestedFeedAccountKind("Rainy Day") == "bank");
+    CHECK(core::suggestedFeedAccountTaxTreatment("Family HSA") == "tax_free");
+    CHECK(core::suggestedFeedAccountTaxTreatment("Roth IRA") == "tax_free");
+    CHECK(core::suggestedFeedAccountTaxTreatment("Traditional IRA") == "tax_deferred");
+    CHECK(core::suggestedFeedAccountTaxTreatment("401(k)") == "tax_deferred");
+    CHECK(core::suggestedFeedAccountTaxTreatment("Brokerage") == "taxable");
+    CHECK(core::suggestedFeedAccountTaxTreatment("529 Plan") == "tax_free");
 
     // Linking.
     {

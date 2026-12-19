@@ -13,6 +13,7 @@
 #include <QDateEdit>
 #include <QGroupBox>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMessageBox>
 #include <QPainter>
 #include <QPushButton>
@@ -124,8 +125,20 @@ void ConnectionAccountsPane::remember()
 {
     for (auto* combo : rows_->findChildren<QComboBox*>()) {
         const auto id = combo->property("feedId").toString().toStdString();
-        choices_[id] = {combo->currentData().toList().value(0).toInt(), combo->currentData().toList().value(1).toLongLong(),
-                        combo->currentData(Qt::UserRole + 1).toString().toStdString()};
+        if (id.empty())
+            continue; // The type and tax selectors are not account-action rows.
+        Choice choice;
+        choice.kind = combo->currentData().toList().value(0).toInt();
+        choice.account = combo->currentData().toList().value(1).toLongLong();
+        choice.replacementExternalId = combo->currentData(Qt::UserRole + 1).toString().toStdString();
+        const auto suffix = QString::fromStdString(id);
+        if (auto* name = rows_->findChild<QLineEdit*>(QStringLiteral("newName-%1").arg(suffix)))
+            choice.newName = name->text().toStdString();
+        if (auto* type = rows_->findChild<QComboBox*>(QStringLiteral("newType-%1").arg(suffix)))
+            choice.newKind = type->currentData().toString().toStdString();
+        if (auto* tax = rows_->findChild<QComboBox*>(QStringLiteral("newTax-%1").arg(suffix)))
+            choice.newTaxTreatment = tax->currentData().toString().toStdString();
+        choices_[id] = std::move(choice);
     }
 }
 
@@ -208,8 +221,11 @@ void ConnectionAccountsPane::fill()
             group = institutionGroups.emplace(institution, layout).first;
         }
         auto* row = new QWidget(rows_);
-        auto* line = new QHBoxLayout(row);
+        auto* rowLayout = new QVBoxLayout(row);
+        rowLayout->setContentsMargins(0, 0, 0, 0);
+        auto* line = new QHBoxLayout;
         line->setContentsMargins(2, 2, 2, 2);
+        rowLayout->addLayout(line);
         auto* name = new ElidingLabel(text(feed.name), row);
         name->setObjectName(QStringLiteral("feedAccountName-%1").arg(text(feed.externalId)));
         name->setAccessibleName(tr("Bank account: %1").arg(text(feed.name)));
@@ -317,7 +333,7 @@ void ConnectionAccountsPane::fill()
                     if (id == *suggestion->accountId)
                         suggestedName = accountName;
         }
-        auto* combo = new QComboBox;
+        auto* combo = new QComboBox(row);
         combo->setObjectName(QStringLiteral("choice-%1").arg(text(feed.externalId)));
         combo->setProperty("feedId", text(feed.externalId));
         combo->setAccessibleName(tr("What to do with %1").arg(text(feed.name)));
@@ -327,7 +343,7 @@ void ConnectionAccountsPane::fill()
         add(wasIgnored ? tr("Keep ignored") : tr("Decide later"), 0, 0);
         if (!wasIgnored)
             add(tr("Ignore this account"), 1, 0);
-        add(tr("Create new account “%1”").arg(text(feed.name)), 2, 0);
+        add(tr("Create new account “%1”").arg(text(core::suggestedFeedAccountName(feed.name))), 2, 0);
         if (suggestion && suggestion->accountId) {
             QString evidence;
             for (const auto& reason : suggestion->reasons)
@@ -344,6 +360,66 @@ void ConnectionAccountsPane::fill()
         for (const auto& [id, accountName] : open)
             if (!suggestion || !suggestion->accountId || id != *suggestion->accountId)
                 add(tr("Link to %1").arg(accountName), 3, id);
+
+        auto* createOptions = new QWidget(row);
+        createOptions->setObjectName(QStringLiteral("createOptions-%1").arg(text(feed.externalId)));
+        auto* details = new QHBoxLayout(createOptions);
+        details->setContentsMargins(30, 0, 2, 2);
+        auto* nameLabel = new QLabel(tr("Name:"), createOptions);
+        auto* newName = new QLineEdit(createOptions);
+        nameLabel->setBuddy(newName);
+        newName->setObjectName(QStringLiteral("newName-%1").arg(text(feed.externalId)));
+        newName->setAccessibleName(tr("New account name for %1").arg(text(feed.name)));
+        newName->setText(text(core::suggestedFeedAccountName(feed.name)));
+        auto* typeLabel = new QLabel(tr("Type:"), createOptions);
+        auto* newType = new QComboBox(createOptions);
+        typeLabel->setBuddy(newType);
+        newType->setObjectName(QStringLiteral("newType-%1").arg(text(feed.externalId)));
+        newType->setAccessibleName(tr("New account type for %1").arg(text(feed.name)));
+        newType->addItem(tr("Bank"), QStringLiteral("bank"));
+        newType->addItem(tr("Cash"), QStringLiteral("cash"));
+        newType->addItem(tr("Credit card"), QStringLiteral("credit_card"));
+        newType->addItem(tr("Asset"), QStringLiteral("asset"));
+        newType->addItem(tr("Liability"), QStringLiteral("liability"));
+        newType->addItem(tr("Investment"), QStringLiteral("investment"));
+        const auto rememberedChoice = choices_.find(feed.externalId);
+        const auto initialKind = rememberedChoice != choices_.end() && !rememberedChoice->second.newKind.empty()
+            ? rememberedChoice->second.newKind : core::suggestedFeedAccountKind(feed.name);
+        newType->setCurrentIndex(std::max(0, newType->findData(text(initialKind))));
+        auto* taxLabel = new QLabel(tr("Tax treatment:"), createOptions);
+        auto* newTax = new QComboBox(createOptions);
+        taxLabel->setBuddy(newTax);
+        newTax->setObjectName(QStringLiteral("newTax-%1").arg(text(feed.externalId)));
+        newTax->setAccessibleName(tr("Investment tax treatment for %1").arg(text(feed.name)));
+        newTax->addItem(tr("Taxable"), QStringLiteral("taxable"));
+        newTax->addItem(tr("Tax-deferred"), QStringLiteral("tax_deferred"));
+        newTax->addItem(tr("Tax-free"), QStringLiteral("tax_free"));
+        const auto initialTax = rememberedChoice != choices_.end() && !rememberedChoice->second.newTaxTreatment.empty()
+            ? rememberedChoice->second.newTaxTreatment : core::suggestedFeedAccountTaxTreatment(feed.name);
+        newTax->setCurrentIndex(std::max(0, newTax->findData(text(initialTax))));
+        if (rememberedChoice != choices_.end() && !rememberedChoice->second.newName.empty())
+            newName->setText(text(rememberedChoice->second.newName));
+        details->addWidget(nameLabel);
+        details->addWidget(newName, 2);
+        details->addWidget(typeLabel);
+        details->addWidget(newType);
+        details->addWidget(taxLabel);
+        details->addWidget(newTax);
+        const auto updateTaxVisibility = [newType, newTax, taxLabel] {
+            const bool investment = newType->currentData().toString() == QStringLiteral("investment");
+            newTax->setVisible(investment);
+            taxLabel->setVisible(investment);
+        };
+        connect(newType, qOverload<int>(&QComboBox::currentIndexChanged), this,
+                [updateTaxVisibility] { updateTaxVisibility(); });
+        updateTaxVisibility();
+        const auto updateDetailsVisibility = [combo, createOptions] {
+            createOptions->setVisible(combo->currentData().toList().value(0).toInt() == 2);
+        };
+        connect(combo, qOverload<int>(&QComboBox::currentIndexChanged), this,
+                [updateDetailsVisibility] { updateDetailsVisibility(); });
+        updateDetailsVisibility();
+        rowLayout->addWidget(createOptions);
         // Back to what was chosen before a refill. A suggestion is never chosen for the person.
         if (const auto chosen = choices_.find(feed.externalId); chosen != choices_.end()) {
             for (int i = 0; i < combo->count(); ++i) {
@@ -423,6 +499,10 @@ bool ConnectionAccountsPane::saveChoices()
                       : chosen->second.kind == 2 ? core::LinkChoice::Kind::New
                                                  : core::LinkChoice::Kind::Existing;
         choice.accountId = chosen->second.account;
+        choice.newName = chosen->second.newName;
+        choice.newNameProvided = choice.kind == core::LinkChoice::Kind::New;
+        choice.newKind = chosen->second.newKind;
+        choice.newTaxTreatment = chosen->second.newTaxTreatment;
         choices.push_back(std::move(choice));
     }
     if (!edits.empty()) {

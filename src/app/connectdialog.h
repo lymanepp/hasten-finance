@@ -42,6 +42,9 @@ private:
         int kind = 0; // 0 later, 1 ignore, 2 new, 3 existing
         std::int64_t account = 0;
         std::string replacementExternalId;
+        std::string newName;
+        std::string newKind;
+        std::string newTaxTreatment;
     };
     void fill();
     void remember();
