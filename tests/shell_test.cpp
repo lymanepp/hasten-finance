@@ -4057,7 +4057,7 @@ private slots:
                     "('one','simplefin','c1','2026-01-01T00:00:00Z','One'),"
                     "('two','simplefin','c2','2026-01-02T00:00:00Z','Two'),"
                     "('three','simplefin','c3','2026-01-03T00:00:00Z','Three');"
-                    "INSERT INTO feed_sync SELECT id,strftime('%Y-%m-%dT%H:%M:%SZ','now') FROM feed_connection");
+                    "INSERT INTO feed_sync(provider,last_download) SELECT id,strftime('%Y-%m-%dT%H:%M:%SZ','now') FROM feed_connection");
         }
         QStringList calls;
         MainWindow window;
