@@ -3,6 +3,7 @@
 
 #include <QByteArray>
 #include <QEventLoop>
+#include <QHostAddress>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
@@ -23,10 +24,17 @@ struct Answer {
 
 // One request. Only the status and body are used: QNetworkReply's own error
 // text names the address, and the address holds the secret.
-Answer send(const QUrl& url, const QByteArray& authorization, bool post)
+Answer send(const QUrl& url, const QByteArray& authorization, bool post, const RequestUrlMapper& requestUrlMapper)
 {
     QNetworkAccessManager manager;
-    QNetworkRequest request(url);
+    const QUrl requestUrl = requestUrlMapper ? requestUrlMapper(url) : url;
+    if (requestUrlMapper) {
+        QHostAddress host;
+        if (requestUrl.scheme() != QStringLiteral("http") || requestUrl.port() < 1 ||
+            !host.setAddress(requestUrl.host()) || !host.isLoopback())
+            throw core::FeedError("The test endpoint must be a local HTTP server.");
+    }
+    QNetworkRequest request(requestUrl);
     request.setHeader(QNetworkRequest::UserAgentHeader, QString::fromLatin1(core::kSimpleFinUserAgent));
     if (!authorization.isEmpty())
         request.setRawHeader("Authorization", authorization);
@@ -69,10 +77,11 @@ Answer send(const QUrl& url, const QByteArray& authorization, bool post)
 
 } // namespace
 
-void SimpleFinClient::claim(const std::string& setupToken, core::CredentialStore& credentials)
+void SimpleFinClient::claim(const std::string& setupToken, core::CredentialStore& credentials,
+                            RequestUrlMapper requestUrlMapper)
 {
     const std::string claimUrl = core::claimUrlFromToken(setupToken);
-    const Answer answer = send(QUrl(QString::fromStdString(claimUrl)), {}, true);
+    const Answer answer = send(QUrl(QString::fromStdString(claimUrl)), {}, true, requestUrlMapper);
     if (answer.status != 200)
         refuse(answer, "SimpleFIN refused the token: it has been used already, or was revoked. Create a new one.");
     std::string accessUrl = answer.body.trimmed().toStdString();
@@ -99,7 +108,7 @@ FeedDownload SimpleFinClient::download(core::Date first, core::Date last)
         const core::UnixRange range = core::requestRange(window);
         QUrl url(QString::fromStdString(access.base + "/accounts"));
         url.setQuery(QStringLiteral("start-date=%1&end-date=%2").arg(range.start).arg(range.end));
-        const Answer answer = send(url, authorization, false);
+        const Answer answer = send(url, authorization, false, requestUrlMapper_);
         if (answer.status != 200)
             refuse(answer, "SimpleFIN refused the stored access: the connection was removed or revoked.");
         result.responses.push_back(answer.body.toStdString());
